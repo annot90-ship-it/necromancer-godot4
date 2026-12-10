@@ -20,10 +20,20 @@ func configure(title: String, health: float, hit_damage: float, speed: float, is
 	damage = hit_damage
 	move_speed = speed
 	boss = is_boss
+	if is_instance_valid(visual):
+		visual.queue_free()
+		visual = null
 	_build_visual(tint)
 
 func _ready() -> void:
 	add_to_group("enemies")
+	var body_shape := CollisionShape3D.new()
+	var capsule := CapsuleShape3D.new()
+	capsule.radius = 0.58 if boss else 0.38
+	capsule.height = 2.3 if boss else 1.5
+	body_shape.shape = capsule
+	body_shape.position.y = capsule.height * 0.5
+	add_child(body_shape)
 	floor_snap_length = 0.3
 	if visual == null:
 		_build_visual(Color(0.48, 0.28, 0.18))

@@ -24,6 +24,13 @@ var attack_cooldown := 0.0
 
 func _ready() -> void:
 	add_to_group("player")
+	var body_shape := CollisionShape3D.new()
+	var capsule := CapsuleShape3D.new()
+	capsule.radius = 0.38
+	capsule.height = 1.8
+	body_shape.shape = capsule
+	body_shape.position.y = 0.9
+	add_child(body_shape)
 	_build_visual()
 	_build_camera()
 	floor_snap_length = 0.35

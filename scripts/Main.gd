@@ -23,7 +23,7 @@ func _ready() -> void:
 	_create_world()
 	player = PLAYER_SCENE.instantiate() as NecromancerPlayer
 	add_child(player)
-	player.position = Vector3(0, 1.0, 0)
+	player.position = Vector3.ZERO
 	hud = HUD_SCENE.instantiate() as CanvasLayer
 	add_child(hud)
 	hud.summon_requested.connect(_summon)

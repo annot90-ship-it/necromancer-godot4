@@ -40,6 +40,13 @@ func setup(kind: String, owner: Node3D, index: int) -> void:
 
 func _ready() -> void:
 	add_to_group("minions")
+	var body_shape := CollisionShape3D.new()
+	var capsule := CapsuleShape3D.new()
+	capsule.radius = 0.32
+	capsule.height = 1.55
+	body_shape.shape = capsule
+	body_shape.position.y = 0.78
+	add_child(body_shape)
 	var packed := load(MODELS.get(unit_type, MODELS.minion)) as PackedScene
 	if packed:
 		model_root = packed.instantiate() as Node3D
