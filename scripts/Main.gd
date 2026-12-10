@@ -95,7 +95,7 @@ func _spawn_zone_encounters() -> void:
 	for i in range(ZONES.size()):
 		var data: Dictionary = ZONES[i]
 		var angle := float(i) * TAU / float(ZONES.size())
-		var center := Vector3(cos(angle),0,sin(angle)) * (data.radius * 0.62)
+		var center: Vector3 = Vector3(cos(angle), 0.0, sin(angle)) * (float(data.radius) * 0.62)
 		for j in range(4):
 			var enemy := ENEMY_SCENE.instantiate() as ZoneEnemy
 			add_child(enemy)
