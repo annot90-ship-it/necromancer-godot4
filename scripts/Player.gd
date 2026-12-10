@@ -85,10 +85,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if mouse_look else Input.MOUSE_MODE_VISIBLE
 		elif event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			zoom = maxf(3.0, zoom - 0.65)
-			spring_arm.spring_length = zoom
+			var zoom_tween := create_tween()
+			zoom_tween.tween_property(spring_arm, "spring_length", zoom, 0.18)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			zoom = minf(15.0, zoom + 0.65)
-			spring_arm.spring_length = zoom
+			var zoom_tween := create_tween()
+			zoom_tween.tween_property(spring_arm, "spring_length", zoom, 0.18)
 	elif event is InputEventMouseMotion and mouse_look:
 		yaw -= event.relative.x * 0.004
 		pitch = clampf(pitch - event.relative.y * 0.003, -0.95, 0.25)

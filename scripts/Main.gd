@@ -26,10 +26,10 @@ func _ready() -> void:
 	player.position = Vector3.ZERO
 	hud = HUD_SCENE.instantiate() as CanvasLayer
 	add_child(hud)
-	hud.summon_requested.connect(_summon)
-	hud.skull_requested.connect(player.cast_skull)
-	hud.nova_requested.connect(player.cast_bone_blast)
-	hud.talent_allocated.connect(_on_talent_allocated)
+	hud.connect("summon_requested", _summon)
+	hud.connect("skull_requested", player.cast_skull)
+	hud.connect("nova_requested", player.cast_bone_blast)
+	hud.connect("talent_allocated", _on_talent_allocated)
 	player.stats_changed.connect(_update_hud)
 	_spawn_zone_encounters()
 	_update_hud(player.hp, player.max_hp, player.mana, player.max_mana)
@@ -155,7 +155,7 @@ func _on_talent_allocated(id: String) -> void:
 
 func _update_hud(hp: float, max_hp: float, mana: float, max_mana: float) -> void:
 	if is_instance_valid(hud):
-		hud.update_stats(hp,max_hp,mana,max_mana,minions.size())
+		hud.call("update_stats", hp,max_hp,mana,max_mana,minions.size())
 
 func _process(delta: float) -> void:
 	mob_spawn_timer += delta
