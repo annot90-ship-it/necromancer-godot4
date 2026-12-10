@@ -17,9 +17,9 @@ var owner_player: Node3D
 var model_root: Node3D
 var anim_player: AnimationPlayer
 
-func setup(kind: String, owner: Node3D, index: int) -> void:
+func setup(kind: String, player_node: Node3D, index: int) -> void:
 	unit_type = kind
-	owner_player = owner
+	owner_player = player_node
 	follow_index = index
 	match unit_type:
 		"tank":
@@ -90,7 +90,7 @@ func _physics_process(delta: float) -> void:
 	_update_animation(Vector2(velocity.x, velocity.z).length(), moving)
 
 func _formation_offset() -> Vector3:
-	var row := int(follow_index / 6)
+	var row := floori(float(follow_index) / 6.0)
 	var col := follow_index % 6
 	return Vector3((col - 2.5) * 1.45, 0, 2.8 + row * 1.8)
 

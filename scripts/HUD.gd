@@ -2,7 +2,6 @@ extends CanvasLayer
 signal summon_requested(kind: String)
 signal skull_requested
 signal nova_requested
-signal talents_requested
 signal talent_allocated(id: String)
 
 var hp_bar: ProgressBar
