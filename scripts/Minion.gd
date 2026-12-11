@@ -9,10 +9,10 @@ const MODEL_PATHS: Dictionary = {
 }
 
 const MODEL_SCALES: Dictionary = {
-	"minion": 0.86,
-	"tank": 0.96,
-	"mage": 0.92,
-	"crossbow": 0.90
+	"minion": 0.645,
+	"tank": 0.72,
+	"mage": 0.69,
+	"crossbow": 0.675
 }
 
 const RING_COLORS: Dictionary = {
@@ -107,7 +107,7 @@ func _ready() -> void:
 	if packed != null:
 		model_root = packed.instantiate() as Node3D
 		if model_root != null:
-			var sc: float = float(MODEL_SCALES.get(unit_type, 0.86))
+			var sc: float = float(MODEL_SCALES.get(unit_type, 0.645))
 			model_root.scale = Vector3.ONE * sc
 			visual_pivot.add_child(model_root)
 			_disable_shadows(model_root)
@@ -180,8 +180,8 @@ func _configure_animations() -> void:
 func _build_ring() -> void:
 	var ring_inst: MeshInstance3D = MeshInstance3D.new()
 	var torus: TorusMesh = TorusMesh.new()
-	torus.inner_radius = 0.52
-	torus.outer_radius = 0.60
+	torus.inner_radius = 0.40
+	torus.outer_radius = 0.46
 	torus.rings = 18
 	torus.ring_segments = 6
 	ring_inst.mesh = torus
@@ -201,7 +201,7 @@ func _build_ring() -> void:
 
 func _build_hp_bar() -> void:
 	hp_bar_holder = Node3D.new()
-	hp_bar_holder.position = Vector3(0.0, 1.92, 0.0)
+	hp_bar_holder.position = Vector3(0.0, 1.48, 0.0)
 	hp_bar_holder.visible = false
 	add_child(hp_bar_holder)
 
@@ -360,6 +360,8 @@ func _execute_attack(target: ZoneEnemy) -> void:
 	else:
 		if global_position.distance_to(target.global_position) <= attack_range + 1.1:
 			target.take_damage(damage)
+			if is_instance_valid(owner_player):
+				owner_player.on_minion_dealt_damage(damage)
 
 func _fire_projectile(target_pos: Vector3, color: Color, is_bolt: bool, target: ZoneEnemy) -> void:
 	if not is_inside_tree():
@@ -390,7 +392,7 @@ func _fire_projectile(target_pos: Vector3, color: Color, is_bolt: bool, target: 
 	proj.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	scene_root.add_child(proj)
-	var start_pos: Vector3 = global_position + Vector3(0.0, 1.15, 0.0)
+	var start_pos: Vector3 = global_position + Vector3(0.0, 0.92, 0.0)
 	var end_pos: Vector3 = target_pos + Vector3(0.0, 0.85, 0.0)
 	proj.global_position = start_pos
 	if is_bolt:
@@ -403,13 +405,15 @@ func _fire_projectile(target_pos: Vector3, color: Color, is_bolt: bool, target: 
 	var travel_t: float = clampf(dist / (24.0 if is_bolt else 18.0), 0.10, 0.75)
 	var tween: Tween = proj.create_tween()
 	tween.tween_property(proj, "global_position", end_pos, travel_t)
-	tween.tween_callback(UndeadMinion._finish_projectile.bind(proj, target, damage))
+	tween.tween_callback(UndeadMinion._finish_projectile.bind(proj, target, damage, owner_player))
 
-static func _finish_projectile(proj: Node3D, target: ZoneEnemy, dmg_amount: float) -> void:
+static func _finish_projectile(proj: Node3D, target: ZoneEnemy, dmg_amount: float, p_owner: NecromancerPlayer) -> void:
 	if is_instance_valid(proj):
 		proj.queue_free()
 	if is_instance_valid(target) and not target.dead:
 		target.take_damage(dmg_amount)
+		if is_instance_valid(p_owner):
+			p_owner.on_minion_dealt_damage(dmg_amount)
 
 func _nearest_enemy(limit: float) -> ZoneEnemy:
 	if not is_inside_tree():

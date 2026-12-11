@@ -93,39 +93,49 @@ static func get_biome_color(r: float, x: float, z: float, y: float) -> Color:
 	var theta: float = atan2(z, x)
 	var road_zone1: float = get_cardinal_road_factor(theta, 0.085)
 	var pass_zone5: float = get_cardinal_road_factor(theta, 0.19)
-	var noise: float = sin(x * 0.05 + z * 0.04) * 0.032 + cos(x * 0.022 - z * 0.028) * 0.024
+	var noise: float = sin(x * 0.045 + z * 0.038) * 0.024 + cos(x * 0.019 - z * 0.025) * 0.018
 
-	if r <= SAFE_ZONE_RADIUS + 1.0:
-		return Color(0.39, 0.45, 0.55)
-	if r <= 268.0:
-		var grass: Color = Color(0.30, 0.55, 0.23).lerp(Color(0.36, 0.62, 0.27), clampf(0.5 + noise * 6.0, 0.0, 1.0))
-		var road: Color = Color(0.55, 0.47, 0.34)
-		return grass.lerp(road, road_zone1 * 0.78)
-	if r <= 748.0:
-		var ember: float = maxf(0.0, sin(x * 0.05) * cos(z * 0.05)) * 0.14
-		return Color(clampf(0.38 + ember + noise, 0.0, 1.0), clampf(0.22 + ember * 0.35 + noise * 0.6, 0.0, 1.0), clampf(0.18 + noise * 0.5, 0.0, 1.0))
-	if r <= 1228.0:
-		return Color(clampf(0.16 + noise * 0.5, 0.0, 1.0), clampf(0.40 + noise, 0.0, 1.0), clampf(0.24 + noise * 0.5, 0.0, 1.0))
-	if r <= 1708.0:
-		return Color(clampf(0.38 + noise, 0.0, 1.0), clampf(0.44 + noise, 0.0, 1.0), clampf(0.52 + noise, 0.0, 1.0))
-	if r <= 2188.0:
-		var snow: float = smoothstep_val(9.0, 15.5, y) * (1.0 - pass_zone5 * 0.85)
-		var rock_r: float = 0.42 + snow * 0.48 + noise
-		var rock_g: float = 0.46 + snow * 0.46 + noise
-		var rock_b: float = 0.53 + snow * 0.44 + noise
-		var trail_r: float = 0.54 + noise * 0.4
-		var trail_g: float = 0.50 + noise * 0.4
-		var trail_b: float = 0.42 + noise * 0.3
-		var k: float = pass_zone5 * 0.65
-		return Color(clampf(lerpf(rock_r, trail_r, k), 0.0, 1.0), clampf(lerpf(rock_g, trail_g, k), 0.0, 1.0), clampf(lerpf(rock_b, trail_b, k), 0.0, 1.0))
-	if r <= 2668.0:
-		var t: float = smoothstep_val(2188.0, 2668.0, r)
-		var green_near: float = (1.0 - smoothstep_val(2188.0, 2460.0, r)) * 0.18
-		return Color(clampf(0.38 - green_near * 0.35 + t * 0.42 + noise, 0.0, 1.0), clampf(0.46 + green_near * 0.35 + t * 0.24 + noise, 0.0, 1.0), clampf(0.30 + t * 0.12 + noise, 0.0, 1.0))
+	var safe_col: Color = Color(0.39, 0.45, 0.55)
+	var grass_raw: Color = Color(0.30, 0.55, 0.23).lerp(Color(0.37, 0.62, 0.27), clampf(0.5 + noise * 7.0, 0.0, 1.0))
+	var road_col: Color = Color(0.55, 0.47, 0.34)
+	var steppe_col: Color = grass_raw.lerp(road_col, road_zone1 * 0.78)
+
+	var ember: float = maxf(0.0, sin(x * 0.05) * cos(z * 0.05)) * 0.12
+	var waste_col: Color = Color(clampf(0.38 + ember + noise, 0.0, 1.0), clampf(0.22 + ember * 0.35 + noise * 0.6, 0.0, 1.0), clampf(0.18 + noise * 0.5, 0.0, 1.0))
+	var swamp_col: Color = Color(clampf(0.16 + noise * 0.5, 0.0, 1.0), clampf(0.40 + noise, 0.0, 1.0), clampf(0.24 + noise * 0.5, 0.0, 1.0))
+	var foothill_col: Color = Color(clampf(0.38 + noise, 0.0, 1.0), clampf(0.44 + noise, 0.0, 1.0), clampf(0.52 + noise, 0.0, 1.0))
+
+	var snow: float = smoothstep_val(9.0, 15.5, y) * (1.0 - pass_zone5 * 0.85)
+	var rock_col: Color = Color(clampf(0.42 + snow * 0.48 + noise, 0.0, 1.0), clampf(0.46 + snow * 0.46 + noise, 0.0, 1.0), clampf(0.53 + snow * 0.44 + noise, 0.0, 1.0))
+	var trail_col: Color = Color(clampf(0.54 + noise * 0.4, 0.0, 1.0), clampf(0.50 + noise * 0.4, 0.0, 1.0), clampf(0.42 + noise * 0.3, 0.0, 1.0))
+	var mountain_col: Color = rock_col.lerp(trail_col, pass_zone5 * 0.65)
+
+	var t_coast: float = smoothstep_val(2188.0, 2668.0, r)
+	var green_near: float = (1.0 - smoothstep_val(2188.0, 2460.0, r)) * 0.18
+	var coast_col: Color = Color(clampf(0.38 - green_near * 0.35 + t_coast * 0.42 + noise, 0.0, 1.0), clampf(0.46 + green_near * 0.35 + t_coast * 0.24 + noise, 0.0, 1.0), clampf(0.30 + t_coast * 0.12 + noise, 0.0, 1.0))
+
+	var wet: float = smoothstep_val(2870.0, ISLAND_SHORE_RADIUS + 8.0, r)
+	var beach_col: Color = Color(clampf(0.93 - wet * 0.26 + noise, 0.0, 1.0), clampf(0.80 - wet * 0.22 + noise, 0.0, 1.0), clampf(0.49 - wet * 0.14 + noise, 0.0, 1.0))
+	var sea_col: Color = Color(0.08, 0.36, 0.52)
+
+	if r <= SAFE_ZONE_RADIUS:
+		return safe_col
+	if r < 268.0:
+		var c0: Color = safe_col.lerp(steppe_col, smoothstep_val(SAFE_ZONE_RADIUS, 34.0, r))
+		return c0.lerp(waste_col, smoothstep_val(238.0, 268.0, r))
+	if r < 748.0:
+		return waste_col.lerp(swamp_col, smoothstep_val(714.0, 748.0, r))
+	if r < 1228.0:
+		return swamp_col.lerp(foothill_col, smoothstep_val(1194.0, 1228.0, r))
+	if r < 1708.0:
+		return foothill_col.lerp(mountain_col, smoothstep_val(1674.0, 1708.0, r))
+	if r < 2188.0:
+		return mountain_col.lerp(coast_col, smoothstep_val(2154.0, 2188.0, r))
+	if r < 2668.0:
+		return coast_col.lerp(beach_col, smoothstep_val(2634.0, 2668.0, r))
 	if r <= ISLAND_SHORE_RADIUS + 10.0:
-		var wet: float = smoothstep_val(2870.0, ISLAND_SHORE_RADIUS + 8.0, r)
-		return Color(clampf(0.93 - wet * 0.26 + noise, 0.0, 1.0), clampf(0.80 - wet * 0.22 + noise, 0.0, 1.0), clampf(0.49 - wet * 0.14 + noise, 0.0, 1.0))
-	return Color(0.08, 0.36, 0.52)
+		return beach_col.lerp(sea_col, smoothstep_val(ISLAND_SHORE_RADIUS - 4.0, ISLAND_SHORE_RADIUS + 10.0, r))
+	return sea_col
 
 static func get_zone_specs() -> Array:
 	var specs: Array = [
@@ -322,19 +332,28 @@ static func get_zone_info_by_radius(r: float) -> Dictionary:
 
 static func get_talent_defs() -> Array:
 	var defs: Array = [
-		{"id": "minion_ranks", "branch": "army", "name": "Призыв миньонов", "desc": "Ранг 1 даёт 3 миньона, далее +1 за ранг (макс. 6).", "max_rank": 4, "min_level": 1, "req_id": "", "req_rank": 0},
-		{"id": "tank_ranks", "branch": "army", "name": "Авангард: Танки", "desc": "Открывает призыв 1, затем 2 скелетов-танков.", "max_rank": 2, "min_level": 2, "req_id": "minion_ranks", "req_rank": 1},
-		{"id": "crossbow_ranks", "branch": "army", "name": "Арбалетчики", "desc": "Призывает от 1 до 5 скелетов-арбалетчиков сзади.", "max_rank": 5, "min_level": 2, "req_id": "minion_ranks", "req_rank": 1},
-		{"id": "mage_ranks", "branch": "army", "name": "Скелеты-маги", "desc": "Призывает от 1 до 5 скелетов-магов для залпов с тыла.", "max_rank": 5, "min_level": 2, "req_id": "minion_ranks", "req_rank": 1},
-		{"id": "bone_armor", "branch": "army", "name": "Костяной бастион", "desc": "+25% к здоровью всей призванной нежити за ранг.", "max_rank": 3, "min_level": 2, "req_id": "tank_ranks", "req_rank": 1},
-		{"id": "legion", "branch": "army", "name": "Легион Нежити", "desc": "+2 скелета-миньона (до 18 всего) и +50% урона нежити.", "max_rank": 1, "min_level": 3, "req_id": "bone_armor", "req_rank": 1},
+		# Ветка 1: Повелитель нежити (army)
+		{"id": "minion_ranks", "branch": "army", "row": 0, "col": 1, "name": "Призыв миньонов", "desc": "Ранг 1 даёт 3 миньона, далее +1 скелет за ранг (до 6).", "per_rank": "+1 скелет-воин к отряду", "max_rank": 4, "min_level": 1, "req_id": "", "req_rank": 0},
+		{"id": "tank_ranks", "branch": "army", "row": 1, "col": 0, "name": "Авангард: Танки", "desc": "Открывает призыв 1, затем 2 бронированных скелетов-танков.", "per_rank": "+1 слот танка в строю", "max_rank": 2, "min_level": 2, "req_id": "minion_ranks", "req_rank": 1},
+		{"id": "crossbow_ranks", "branch": "army", "row": 1, "col": 2, "name": "Арбалетчики Плети", "desc": "Открывает от 1 до 5 стрелков-арбалетчиков дальнего боя.", "per_rank": "+1 слот арбалетчика", "max_rank": 5, "min_level": 2, "req_id": "minion_ranks", "req_rank": 1},
+		{"id": "mage_ranks", "branch": "army", "row": 2, "col": 1, "name": "Скелеты-маги", "desc": "Призывает от 1 до 5 скелетов-магов для огненных залпов.", "per_rank": "+1 слот мага", "max_rank": 5, "min_level": 2, "req_id": "minion_ranks", "req_rank": 2},
+		{"id": "unholy_might", "branch": "army", "row": 3, "col": 0, "name": "Нечестивая мощь", "desc": "Увеличивает силу атаки всей призванной нежити на 15% за ранг.", "per_rank": "+15% урона миньонов", "max_rank": 3, "min_level": 3, "req_id": "tank_ranks", "req_rank": 1},
+		{"id": "legion", "branch": "army", "row": 4, "col": 1, "name": "Легион Нежити", "desc": "+2 миньона к армии (до 18 всего) и +35% урона армии.", "per_rank": "+2 миньона и +35% урона", "max_rank": 1, "min_level": 4, "req_id": "mage_ranks", "req_rank": 2},
 
-		{"id": "bone_shield", "branch": "joint", "name": "Костяной щит [R]", "desc": "Рёбра и позвоночник сзади: -45%/55% урона и +18% скорости.", "max_rank": 2, "min_level": 2, "req_id": "", "req_rank": 0},
-		{"id": "soul_harvest", "branch": "joint", "name": "Жатва душ", "desc": "Убийство врага восполняет +14 маны и +16 ОЗ за ранг.", "max_rank": 2, "min_level": 2, "req_id": "bone_shield", "req_rank": 1},
-		{"id": "dark_pact", "branch": "joint", "name": "Тёмный пакт", "desc": "Заклинания лечат некроманта на 15% / 30% от нанесённого урона.", "max_rank": 2, "min_level": 3, "req_id": "soul_harvest", "req_rank": 1},
+		# Ветка 2: Тёмная магия (magic)
+		{"id": "skull_mastery", "branch": "magic", "row": 0, "col": 1, "name": "Власть синего черепа", "desc": "+18% к силе заклинаний и -2 маны за бросок Синего черепа.", "per_rank": "+18% магии и -2 маны", "max_rank": 3, "min_level": 1, "req_id": "", "req_rank": 0},
+		{"id": "mana_well", "branch": "magic", "row": 1, "col": 0, "name": "Источник Бездны", "desc": "+45 к макс. мане и +30% скорости восстановления маны.", "per_rank": "+45 маны и +30% реген", "max_rank": 3, "min_level": 1, "req_id": "skull_mastery", "req_rank": 1},
+		{"id": "dark_crit", "branch": "magic", "row": 1, "col": 2, "name": "Леденящий крит", "desc": "+6% шанса критического удара заклинаний (1.75x урона) за ранг.", "per_rank": "+6% крит. удара закл.", "max_rank": 5, "min_level": 2, "req_id": "skull_mastery", "req_rank": 1},
+		{"id": "bone_nova_power", "branch": "magic", "row": 2, "col": 1, "name": "Мощь Кост. взрыва", "desc": "+22% урона Костяного взрыва и -0.8 сек. перезарядки за ранг.", "per_rank": "+22% урона и -0.8с КД", "max_rank": 3, "min_level": 2, "req_id": "mana_well", "req_rank": 1},
+		{"id": "mana_efficiency", "branch": "magic", "row": 3, "col": 2, "name": "Тёмная экономия", "desc": "Снижает затраты маны на все способности на 10% за ранг.", "per_rank": "-10% расхода маны", "max_rank": 3, "min_level": 3, "req_id": "dark_crit", "req_rank": 2},
+		{"id": "frost_nova_skull", "branch": "magic", "row": 4, "col": 1, "name": "Леденящий череп", "desc": "Синий череп взрывается при попадании в радиусе 4.5 м и замедляет.", "per_rank": "АоЕ-взрыв черепа 4.5 м", "max_rank": 1, "min_level": 4, "req_id": "bone_nova_power", "req_rank": 1},
 
-		{"id": "skull_mastery", "branch": "magic", "name": "Власть синего черепа", "desc": "+25% к силе заклинаний и -2 маны за бросок черепа.", "max_rank": 3, "min_level": 1, "req_id": "", "req_rank": 0},
-		{"id": "mana_well", "branch": "magic", "name": "Источник Бездны", "desc": "+45 макс. маны и +35% к восстановлению маны за ранг.", "max_rank": 3, "min_level": 1, "req_id": "skull_mastery", "req_rank": 1},
-		{"id": "frost_nova_skull", "branch": "magic", "name": "Леденящий череп", "desc": "Синий череп взрывается при попадании в радиусе 4.5 м и замедляет.", "max_rank": 1, "min_level": 4, "req_id": "mana_well", "req_rank": 1}
+		# Ветка 3: Кровь и Кость (blood)
+		{"id": "bone_armor", "branch": "blood", "row": 0, "col": 1, "name": "Костяной бастион", "desc": "+8% ОЗ и +15 брони некроманту, +15% ОЗ миньонам за ранг.", "per_rank": "+8% ОЗ, +15 брони, +15% ОЗ армии", "max_rank": 5, "min_level": 1, "req_id": "", "req_rank": 0},
+		{"id": "bone_shield", "branch": "blood", "row": 1, "col": 1, "name": "Костяной щит", "desc": "Снижает урон на 45%/55% и ускоряет бег на 18%.", "per_rank": "Открывает / усиливает Щит", "max_rank": 2, "min_level": 2, "req_id": "bone_armor", "req_rank": 1},
+		{"id": "soul_harvest", "branch": "blood", "row": 2, "col": 0, "name": "Жатва душ", "desc": "Убийство врага восполняет +14 маны и +18 ОЗ за ранг.", "per_rank": "+14 маны и +18 ОЗ за убийство", "max_rank": 3, "min_level": 2, "req_id": "bone_shield", "req_rank": 1},
+		{"id": "heal_mastery", "branch": "blood", "row": 2, "col": 2, "name": "Узы смерти", "desc": "Усиливает Тёмное лечение на 20% за ранг.", "per_rank": "+20% силы лечения", "max_rank": 3, "min_level": 2, "req_id": "bone_shield", "req_rank": 1},
+		{"id": "minion_vampirism", "branch": "blood", "row": 3, "col": 1, "name": "Кровавый пакт", "desc": "Некромант исцеляется на 6% от урона своей армии за ранг.", "per_rank": "+6% вампиризма от армии", "max_rank": 3, "min_level": 3, "req_id": "soul_harvest", "req_rank": 1},
+		{"id": "dark_pact", "branch": "blood", "row": 4, "col": 1, "name": "Тёмный властелин", "desc": "Заклинания лечат на 25% от урона и дают +120 макс. ОЗ.", "per_rank": "25% вампиризм закл. и +120 ОЗ", "max_rank": 1, "min_level": 4, "req_id": "minion_vampirism", "req_rank": 1}
 	]
 	return defs

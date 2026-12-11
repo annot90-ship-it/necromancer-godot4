@@ -4,6 +4,8 @@ class_name NecromancerPlayer
 signal stats_changed(hp: float, max_hp: float, mana: float, max_mana: float)
 signal message_logged(text: String)
 signal loot_clicked(pickup: LootPickup)
+signal merchant_clicked
+signal buffs_changed
 
 const MODEL_PATH: String = "res://assets/models/Necromancer.gltf"
 const WALK_SPEED: float = 7.4
@@ -24,6 +26,12 @@ var skull_mastery_rank: int = 0
 var frost_nova_skull_rank: int = 0
 var bone_shield_rank: int = 0
 var dark_pact_rank: int = 0
+var spell_crit_chance: float = 0.0
+var mana_cost_mult: float = 1.0
+var nova_power_mult: float = 1.0
+var nova_cd_reduction: float = 0.0
+var heal_mult: float = 1.0
+var minion_vampirism_ratio: float = 0.0
 
 var mouse_look: bool = false
 var cam_yaw: float = 0.0
@@ -39,6 +47,8 @@ var shield_cooldown: float = 0.0
 var heal_cooldown: float = 0.0
 var recall_cooldown: float = 0.0
 var bone_shield_timer: float = 0.0
+var scroll_power_timer: float = 0.0
+var scroll_armor_timer: float = 0.0
 var action_lock_timer: float = 0.0
 
 var visual_pivot: Node3D
@@ -53,8 +63,8 @@ func _ready() -> void:
 	add_to_group("player")
 	collision_layer = 2
 	collision_mask = 1
-	floor_max_angle = deg_to_rad(55.0)
-	floor_snap_length = 0.45
+	floor_max_angle = deg_to_rad(50.0)
+	floor_snap_length = 0.35
 	floor_stop_on_slope = true
 	motion_mode = CharacterBody3D.MOTION_MODE_GROUNDED
 
@@ -311,6 +321,9 @@ func _try_click_loot(screen_pos: Vector2) -> void:
 	var collider: Object = hit.get("collider")
 	if collider is Area3D:
 		var area: Area3D = collider as Area3D
+		if area.has_meta("merchant_npc"):
+			merchant_clicked.emit()
+			return
 		if area.has_meta("loot_pickup"):
 			var pickup: LootPickup = area.get_meta("loot_pickup") as LootPickup
 			if pickup != null and is_instance_valid(pickup):
@@ -333,13 +346,25 @@ func _physics_process(delta: float) -> void:
 	bone_shield_timer = maxf(0.0, bone_shield_timer - delta)
 	action_lock_timer = maxf(0.0, action_lock_timer - delta)
 
+	var buff_expired: bool = false
+	if scroll_power_timer > 0.0:
+		scroll_power_timer = maxf(0.0, scroll_power_timer - delta)
+		if scroll_power_timer <= 0.0:
+			buff_expired = true
+	if scroll_armor_timer > 0.0:
+		scroll_armor_timer = maxf(0.0, scroll_armor_timer - delta)
+		if scroll_armor_timer <= 0.0:
+			buff_expired = true
+	if buff_expired:
+		buffs_changed.emit()
+
 	if dead:
 		respawn_timer -= delta
 		if respawn_timer <= 0.0:
 			dead = false
 			hp = max_hp
 			mana = max_mana
-			global_position = Vector3(0.0, WorldData.get_terrain_height(0.0, 0.0) + 0.1, 0.0)
+			global_position = Vector3(0.0, WorldData.get_terrain_height(0.0, 0.0) + 0.05, 0.0)
 			velocity = Vector3.ZERO
 			_play_clip("Idle_Weapon", 1.0)
 			message_logged.emit("Некромант возрождён в Святилище")
@@ -353,10 +378,14 @@ func _physics_process(delta: float) -> void:
 	if in_safe and hp < max_hp:
 		hp = minf(max_hp, hp + 22.0 * delta)
 
-	if not is_on_floor():
+	var jump_pressed: bool = Input.is_action_just_pressed("jump")
+	if is_on_floor():
+		if jump_pressed:
+			velocity.y = JUMP_VELOCITY
+		else:
+			velocity.y = 0.0
+	else:
 		velocity.y -= GRAVITY * delta
-	elif Input.is_action_just_pressed("jump"):
-		velocity.y = JUMP_VELOCITY
 
 	var fb_input: float = Input.get_action_strength("move_forward") - Input.get_action_strength("move_back")
 	var lr_input: float = Input.get_action_strength("move_right") - Input.get_action_strength("move_left")
@@ -400,6 +429,9 @@ func _physics_process(delta: float) -> void:
 		visual_pivot.rotation.y = model_yaw
 
 	move_and_slide()
+	if not jump_pressed and is_on_floor():
+		velocity.y = 0.0
+		apply_floor_snap()
 
 	# Keep inside island shore boundary and prevent falling below terrain surface
 	var pos_xz: Vector2 = Vector2(global_position.x, global_position.z)
@@ -408,8 +440,8 @@ func _physics_process(delta: float) -> void:
 		global_position.x = clamped_xz.x
 		global_position.z = clamped_xz.y
 	var terrain_y: float = WorldData.get_terrain_height(global_position.x, global_position.z)
-	if global_position.y < terrain_y - 0.15:
-		global_position.y = terrain_y + 0.05
+	if global_position.y < terrain_y - 0.65:
+		global_position.y = terrain_y + 0.02
 		if velocity.y < 0.0:
 			velocity.y = 0.0
 
@@ -477,14 +509,47 @@ func take_damage(amount: float) -> void:
 		_play_clip("RecieveHit", 1.2, true)
 	stats_changed.emit(hp, max_hp, mana, max_mana)
 
+func on_minion_dealt_damage(dmg_amount: float) -> void:
+	if dead or minion_vampirism_ratio <= 0.0:
+		return
+	hp = minf(max_hp, hp + dmg_amount * minion_vampirism_ratio)
+
+func consume_item(effect_id: String) -> bool:
+	if dead:
+		return false
+	if effect_id == "potion_hp":
+		hp = minf(max_hp, hp + max_hp * 0.55)
+		_spawn_pulse_ring(global_position, Color(0.92, 0.24, 0.30), 2.5)
+		message_logged.emit("Здоровье восстановлено зельем!")
+		return true
+	if effect_id == "potion_mana":
+		mana = minf(max_mana, mana + max_mana * 0.60)
+		_spawn_pulse_ring(global_position, Color(0.22, 0.62, 0.98), 2.5)
+		message_logged.emit("Мана восстановлена флаконом!")
+		return true
+	if effect_id == "scroll_power":
+		scroll_power_timer = 60.0
+		_spawn_pulse_ring(global_position, Color(0.75, 0.42, 0.98), 3.0)
+		message_logged.emit("Свиток тёмной мощи активен (60с)!")
+		buffs_changed.emit()
+		return true
+	if effect_id == "scroll_armor":
+		scroll_armor_timer = 60.0
+		_spawn_pulse_ring(global_position, Color(0.92, 0.78, 0.28), 3.0)
+		message_logged.emit("Свиток костяной брони активен (60с)!")
+		buffs_changed.emit()
+		return true
+	return false
+
 func spend_mana(amount: float) -> bool:
 	var r: float = Vector2(global_position.x, global_position.z).length()
 	if r <= WorldData.SAFE_ZONE_RADIUS:
 		return true
-	if mana < amount:
+	var final_cost: float = amount * mana_cost_mult
+	if mana < final_cost:
 		message_logged.emit("Недостаточно маны!")
 		return false
-	mana -= amount
+	mana -= final_cost
 	return true
 
 func cast_skull() -> void:
@@ -508,7 +573,10 @@ func cast_skull() -> void:
 		var forward_dir: Vector3 = Vector3(sin(model_yaw), 0.0, cos(model_yaw))
 		target_pos = global_position + forward_dir * 16.0
 
-	var dmg: float = spell_power * 1.15
+	var is_crit: bool = spell_crit_chance > 0.0 and randf() < spell_crit_chance
+	var dmg: float = spell_power * 1.15 * (1.75 if is_crit else 1.0)
+	if is_crit and target != null:
+		message_logged.emit("Крит! Синий череп (%d)" % roundi(dmg))
 	_spawn_blue_skull_projectile(target, target_pos, dmg)
 	stats_changed.emit(hp, max_hp, mana, max_mana)
 
@@ -517,11 +585,12 @@ func cast_bone_blast() -> void:
 		return
 	if not spend_mana(26.0):
 		return
-	nova_cooldown = 6.0
+	nova_cooldown = maxf(2.5, 6.0 - nova_cd_reduction)
 	play_cast_animation()
 	_spawn_pulse_ring(global_position, Color(0.51, 0.55, 0.97), 7.5)
 
-	var dmg: float = spell_power * 1.45
+	var is_crit: bool = spell_crit_chance > 0.0 and randf() < spell_crit_chance
+	var dmg: float = spell_power * 1.45 * nova_power_mult * (1.75 if is_crit else 1.0)
 	var hit_total: float = 0.0
 	var enemies: Array[Node] = get_tree().get_nodes_in_group("active_enemies")
 	for enemy_node in enemies:
@@ -530,8 +599,10 @@ func cast_bone_blast() -> void:
 			enemy.apply_slow(4.0)
 			enemy.take_damage(dmg)
 			hit_total += dmg
+	if is_crit and hit_total > 0.0:
+		message_logged.emit("Крит! Костяной взрыв (%d)" % roundi(dmg))
 	if dark_pact_rank > 0 and hit_total > 0.0:
-		hp = minf(max_hp, hp + hit_total * (0.15 * float(dark_pact_rank)))
+		hp = minf(max_hp, hp + hit_total * (0.25 * float(dark_pact_rank)))
 	stats_changed.emit(hp, max_hp, mana, max_mana)
 
 func cast_bone_shield() -> void:
@@ -557,13 +628,13 @@ func cast_dark_heal() -> void:
 		return
 	heal_cooldown = 8.0
 	play_cast_animation()
-	var heal_amt: float = max_hp * 0.35 + spell_power * 0.8
+	var heal_amt: float = (max_hp * 0.35 + spell_power * 0.8) * heal_mult
 	hp = minf(max_hp, hp + heal_amt)
 	var minions: Array[Node] = get_tree().get_nodes_in_group("minions")
 	for ally_node in minions:
 		var minion: UndeadMinion = ally_node as UndeadMinion
 		if minion != null:
-			minion.heal(minion.max_hp * 0.45)
+			minion.heal(minion.max_hp * 0.45 * heal_mult)
 	_spawn_pulse_ring(global_position, Color(0.29, 0.87, 0.50), 4.4)
 	message_logged.emit("Тёмное лечение применено")
 	stats_changed.emit(hp, max_hp, mana, max_mana)
@@ -690,7 +761,7 @@ func _on_skull_impact(skull_root: Node3D, target: ZoneEnemy, impact_pos: Vector3
 	else:
 		_spawn_pulse_ring(impact_pos, Color(0.22, 0.74, 0.97), 1.6)
 	if dark_pact_rank > 0 and hit_total > 0.0:
-		hp = minf(max_hp, hp + hit_total * (0.15 * float(dark_pact_rank)))
+		hp = minf(max_hp, hp + hit_total * (0.25 * float(dark_pact_rank)))
 
 func _spawn_pulse_ring(center: Vector3, color: Color, max_radius: float) -> void:
 	if not is_inside_tree():

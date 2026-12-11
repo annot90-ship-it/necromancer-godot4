@@ -35,19 +35,26 @@ var talent_ranks: Dictionary = {
 	"tank_ranks": 0,
 	"crossbow_ranks": 0,
 	"mage_ranks": 0,
-	"bone_armor": 0,
+	"unholy_might": 0,
 	"legion": 0,
-	"bone_shield": 0,
-	"soul_harvest": 0,
-	"dark_pact": 0,
 	"skull_mastery": 0,
 	"mana_well": 0,
-	"frost_nova_skull": 0
+	"dark_crit": 0,
+	"bone_nova_power": 0,
+	"mana_efficiency": 0,
+	"frost_nova_skull": 0,
+	"bone_armor": 0,
+	"bone_shield": 0,
+	"soul_harvest": 0,
+	"heal_mastery": 0,
+	"minion_vampirism": 0,
+	"dark_pact": 0
 }
 
 var equipped_gear: Dictionary = {}
 var bag_slots: Array = []
 var inventory: Array = []
+var merchant_stock: Array = []
 var current_stats_summary: Dictionary = {}
 
 var hud_timer: float = 0.0
@@ -59,6 +66,7 @@ func _ready() -> void:
 	for i: int in range(EXTRA_BAG_SLOTS):
 		bag_slots[i] = null
 	_sync_inventory_size()
+	merchant_stock = LootSystem.generate_merchant_stock(player_level)
 
 	audio_sys = ProceduralAudio.new()
 	add_child(audio_sys)
@@ -77,6 +85,8 @@ func _ready() -> void:
 	player.stats_changed.connect(_on_player_stats_changed)
 	player.message_logged.connect(_on_player_message)
 	player.loot_clicked.connect(_on_loot_clicked)
+	player.merchant_clicked.connect(_on_merchant_clicked)
+	player.buffs_changed.connect(_on_player_buffs_changed)
 
 	hud = HUD_SCENE.instantiate() as GameHUD
 	add_child(hud)
@@ -93,6 +103,11 @@ func _ready() -> void:
 	hud.loot_nearby_requested.connect(_collect_nearby_loot)
 	hud.graphics_settings_changed.connect(_on_graphics_settings_changed)
 	hud.audio_settings_changed.connect(_on_audio_settings_changed)
+	hud.buy_merchant_item_requested.connect(_on_buy_merchant_item)
+	hud.buy_consumable_requested.connect(_on_buy_consumable)
+	hud.refresh_merchant_requested.connect(_on_refresh_merchant)
+	hud.upgrade_equipped_requested.connect(_on_upgrade_equipped)
+	hud.sell_all_junk_requested.connect(_on_sell_all_junk)
 
 	Engine.max_fps = 60
 	_apply_player_stats(true)
@@ -134,17 +149,40 @@ func _create_environment_and_lights() -> void:
 	sun_light.shadow_enabled = false
 	add_child(sun_light)
 
+func _hash2(ix: int, iy: int) -> float:
+	var n: int = (ix * 374761393 + iy * 668265263) & 0x7fffffff
+	n = (n ^ (n >> 13)) * 1274126177
+	n = (n ^ (n >> 16)) & 0x7fffffff
+	return float(n) / 2147483647.0
+
+func _tile_value_noise(fx: float, fy: float, period: int) -> float:
+	var x0: int = posmod(int(floor(fx)), period)
+	var y0: int = posmod(int(floor(fy)), period)
+	var x1: int = (x0 + 1) % period
+	var y1: int = (y0 + 1) % period
+	var tx: float = fx - floor(fx)
+	var ty: float = fy - floor(fy)
+	var sx: float = tx * tx * (3.0 - 2.0 * tx)
+	var sy: float = ty * ty * (3.0 - 2.0 * ty)
+	var n00: float = _hash2(x0, y0)
+	var n10: float = _hash2(x1, y0)
+	var n01: float = _hash2(x0, y1)
+	var n11: float = _hash2(x1, y1)
+	return lerpf(lerpf(n00, n10, sx), lerpf(n01, n11, sx), sy)
+
 func _create_terrain_detail_texture() -> ImageTexture:
-	var tex_size: int = 128
+	var tex_size: int = 256
 	var img: Image = Image.create(tex_size, tex_size, false, Image.FORMAT_RGBA8)
 	for py: int in range(tex_size):
-		var v: float = (float(py) / float(tex_size)) * TAU
+		var fy: float = float(py) / float(tex_size)
 		for px: int in range(tex_size):
-			var u: float = (float(px) / float(tex_size)) * TAU
-			var n1: float = sin(u * 2.0 + cos(v * 3.0)) * cos(v * 2.0 - sin(u * 2.0))
-			var n2: float = sin(u * 5.0 + v * 5.0) * 0.5 + cos(u * 7.0 - v * 6.0) * 0.5
-			var n3: float = sin(u * 13.0 + v * 11.0) * cos(u * 11.0 - v * 13.0)
-			var shade: float = clampf(0.92 + n1 * 0.09 + n2 * 0.06 + n3 * 0.05, 0.70, 1.0)
+			var fx: float = float(px) / float(tex_size)
+			var n_macro: float = _tile_value_noise(fx * 8.0, fy * 8.0, 8)
+			var n_mid: float = _tile_value_noise(fx * 24.0, fy * 24.0, 24)
+			var n_fine: float = _tile_value_noise(fx * 64.0, fy * 64.0, 64)
+			var blade: float = _hash2(px, py)
+			var shade: float = 0.85 + n_macro * 0.08 + n_mid * 0.06 + n_fine * 0.04 + (blade - 0.5) * 0.04
+			shade = clampf(shade, 0.78, 1.04)
 			img.set_pixel(px, py, Color(shade, shade * 1.01, shade * 0.99, 1.0))
 	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
@@ -172,7 +210,7 @@ func _create_terrain_mesh_and_collision() -> void:
 			var idx: int = ri * stride + si
 			verts[idx] = Vector3(x, y, z)
 			colors[idx] = WorldData.get_biome_color(r, x, z, y)
-			uvs[idx] = Vector2(x * 0.045, z * 0.045)
+			uvs[idx] = Vector2(x * 0.006, z * 0.006)
 
 	var st: SurfaceTool = SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -218,9 +256,9 @@ func _create_terrain_mesh_and_collision() -> void:
 	var terrain_mat: StandardMaterial3D = StandardMaterial3D.new()
 	terrain_mat.vertex_color_use_as_albedo = true
 	terrain_mat.albedo_texture = _create_terrain_detail_texture()
-	terrain_mat.uv1_scale = Vector3(3.5, 3.5, 1.0)
-	terrain_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-	terrain_mat.roughness = 0.92
+	terrain_mat.uv1_scale = Vector3(60.0, 60.0, 60.0)
+	terrain_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	terrain_mat.roughness = 0.94
 	terrain_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	terrain_inst.material_override = terrain_mat
 	add_child(terrain_inst)
@@ -427,6 +465,101 @@ func _create_sanctuary() -> void:
 		pillar.add_child(ember)
 
 		_add_cylinder_collider(Vector3(px, 0.0, pz), 0.75, 4.2)
+
+	_create_merchant_npc()
+
+func _create_merchant_npc() -> void:
+	var npc: Node3D = Node3D.new()
+	npc.name = "QuartermasterNPC"
+	var npc_pos: Vector3 = Vector3(6.8, 0.0, 4.2)
+	npc.position = npc_pos
+	npc.rotation.y = atan2(-npc_pos.x, -npc_pos.z)
+	add_child(npc)
+
+	var loaded: bool = false
+	var mage_path: String = "res://assets/models/Skeleton_Mage_GameReady.glb"
+	if ResourceLoader.exists(mage_path):
+		var packed: PackedScene = load(mage_path) as PackedScene
+		if packed != null:
+			var model: Node3D = packed.instantiate() as Node3D
+			if model != null:
+				model.scale = Vector3.ONE * 1.02
+				npc.add_child(model)
+				var meshes: Array[Node] = model.find_children("*", "MeshInstance3D", true, false)
+				for m_node in meshes:
+					var mi: MeshInstance3D = m_node as MeshInstance3D
+					if mi != null:
+						mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				var ap_found: Array[Node] = model.find_children("*", "AnimationPlayer", true, false)
+				for ap_node in ap_found:
+					var ap: AnimationPlayer = ap_node as AnimationPlayer
+					if ap != null:
+						if ap.has_animation("Weapon_Ready"):
+							var anim: Animation = ap.get_animation("Weapon_Ready")
+							if anim != null:
+								anim.loop_mode = Animation.LOOP_LINEAR
+							ap.play("Weapon_Ready")
+						break
+				loaded = true
+
+	if not loaded:
+		var body: MeshInstance3D = MeshInstance3D.new()
+		var cap: CapsuleMesh = CapsuleMesh.new()
+		cap.radius = 0.42
+		cap.height = 1.9
+		body.mesh = cap
+		body.position = Vector3(0.0, 0.95, 0.0)
+		body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var body_mat: StandardMaterial3D = StandardMaterial3D.new()
+		body_mat.albedo_color = Color(0.55, 0.36, 0.18)
+		body.material_override = body_mat
+		npc.add_child(body)
+
+	var ring: MeshInstance3D = MeshInstance3D.new()
+	var torus: TorusMesh = TorusMesh.new()
+	torus.inner_radius = 0.72
+	torus.outer_radius = 0.84
+	torus.rings = 24
+	torus.ring_segments = 6
+	ring.mesh = torus
+	ring.position = Vector3(0.0, 0.05, 0.0)
+	ring.scale = Vector3(1.0, 0.15, 1.0)
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var ring_mat: StandardMaterial3D = StandardMaterial3D.new()
+	ring_mat.albedo_color = Color(0.98, 0.78, 0.22, 0.88)
+	ring_mat.emission_enabled = true
+	ring_mat.emission = Color(0.98, 0.78, 0.22)
+	ring_mat.emission_energy_multiplier = 1.4
+	ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	ring.material_override = ring_mat
+	npc.add_child(ring)
+
+	var lbl: Label3D = Label3D.new()
+	lbl.text = "Интендант Моргрейн\n[Лавка · ЛКМ]"
+	lbl.font_size = 26
+	lbl.pixel_size = 0.006
+	lbl.modulate = Color(0.99, 0.86, 0.38)
+	lbl.outline_size = 6
+	lbl.outline_modulate = Color(0.04, 0.05, 0.08)
+	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lbl.position = Vector3(0.0, 2.45, 0.0)
+	npc.add_child(lbl)
+
+	var click_area: Area3D = Area3D.new()
+	click_area.collision_layer = 16
+	click_area.collision_mask = 0
+	click_area.monitoring = false
+	click_area.monitorable = true
+	click_area.set_meta("merchant_npc", true)
+	var col_shape: CollisionShape3D = CollisionShape3D.new()
+	var cyl: CylinderShape3D = CylinderShape3D.new()
+	cyl.radius = 1.1
+	cyl.height = 2.6
+	col_shape.shape = cyl
+	col_shape.position = Vector3(0.0, 1.25, 0.0)
+	click_area.add_child(col_shape)
+	npc.add_child(click_area)
 
 func _create_zone_boundary_rings() -> void:
 	var specs: Array = WorldData.get_zone_specs()
@@ -978,7 +1111,7 @@ func _on_enemy_died(enemy: ZoneEnemy) -> void:
 	var harvest_rank: int = int(talent_ranks.get("soul_harvest", 0))
 	if harvest_rank > 0 and is_instance_valid(player):
 		player.mana = minf(player.max_mana, player.mana + float(harvest_rank) * 14.0)
-		player.hp = minf(player.max_hp, player.hp + float(harvest_rank) * 16.0)
+		player.hp = minf(player.max_hp, player.hp + float(harvest_rank) * 18.0)
 
 	var gold: int = LootSystem.roll_gold_for_kill(enemy.zone_level, enemy.tier)
 	var drops: Array = LootSystem.roll_drops_for_kill(enemy.zone_level, enemy.tier)
@@ -1011,6 +1144,15 @@ func _on_loot_clicked(pickup: LootPickup) -> void:
 			hud.show_toast("Подойдите ближе, чтобы забрать трофей!")
 		return
 	_collect_pickup(pickup)
+
+func _on_merchant_clicked() -> void:
+	if is_instance_valid(hud):
+		hud.open_shop_modal()
+
+func _on_player_buffs_changed() -> void:
+	_apply_player_stats(false)
+	_on_summon_squad_requested()
+	_push_hud_snapshot()
 
 func _collect_nearby_loot() -> void:
 	if not is_instance_valid(player):
@@ -1079,6 +1221,21 @@ func _sync_inventory_size() -> void:
 func _add_item_to_inventory(item: Dictionary) -> bool:
 	var cap: int = _get_inventory_capacity()
 	_sync_inventory_size()
+	if str(item.get("kind", "")) == "consumable":
+		var eff_id: String = str(item.get("effect_id", ""))
+		var add_cnt: int = maxi(1, int(item.get("count", 1)))
+		for i: int in range(cap):
+			if inventory[i] is Dictionary:
+				var existing: Dictionary = inventory[i] as Dictionary
+				if str(existing.get("kind", "")) == "consumable" and str(existing.get("effect_id", "")) == eff_id:
+					var cur_cnt: int = int(existing.get("count", 1))
+					if cur_cnt < 20:
+						var take: int = mini(add_cnt, 20 - cur_cnt)
+						existing["count"] = cur_cnt + take
+						add_cnt -= take
+						if add_cnt <= 0:
+							return true
+		item["count"] = add_cnt
 	for i: int in range(cap):
 		if inventory[i] == null:
 			inventory[i] = item
@@ -1093,6 +1250,22 @@ func _on_equip_or_use_item(inv_idx: int) -> void:
 		return
 	var item: Dictionary = item_raw as Dictionary
 	var kind: String = str(item.get("kind", "equipment"))
+
+	if kind == "consumable":
+		if not is_instance_valid(player):
+			return
+		var eff_id: String = str(item.get("effect_id", ""))
+		if player.consume_item(eff_id):
+			var cnt: int = int(item.get("count", 1)) - 1
+			if cnt <= 0:
+				inventory[inv_idx] = null
+			else:
+				item["count"] = cnt
+			if audio_sys != null:
+				audio_sys.play_cast()
+			_apply_player_stats(false)
+			_push_hud_snapshot()
+		return
 
 	if kind == "bag":
 		var empty_bag_idx: int = -1
@@ -1198,6 +1371,111 @@ func _on_discard_item(inv_idx: int) -> void:
 		audio_sys.play_ui_click()
 	_push_hud_snapshot()
 
+func _on_buy_merchant_item(stock_idx: int) -> void:
+	if stock_idx < 0 or stock_idx >= merchant_stock.size():
+		return
+	var item_raw: Variant = merchant_stock[stock_idx]
+	if not (item_raw is Dictionary):
+		return
+	var item: Dictionary = item_raw as Dictionary
+	var price: int = int(item.get("buy_price", 50))
+	if player_gold < price:
+		if is_instance_valid(hud):
+			hud.show_toast("Недостаточно золота (%d зол.)!" % price)
+		return
+	if not _add_item_to_inventory(item):
+		if is_instance_valid(hud):
+			hud.show_toast("Нет свободного места в сумках!")
+		return
+	player_gold -= price
+	merchant_stock.remove_at(stock_idx)
+	if audio_sys != null:
+		audio_sys.play_loot()
+	if is_instance_valid(hud):
+		hud.show_toast("Куплено: %s (-%d зол.)" % [str(item.get("name", "Вещь")), price])
+	_push_hud_snapshot()
+
+func _on_buy_consumable(effect_id: String) -> void:
+	var item: Dictionary = LootSystem.make_consumable(effect_id, 1)
+	var price: int = int(item.get("buy_price", 25))
+	if player_gold < price:
+		if is_instance_valid(hud):
+			hud.show_toast("Недостаточно золота (%d зол.)!" % price)
+		return
+	if not _add_item_to_inventory(item):
+		if is_instance_valid(hud):
+			hud.show_toast("Нет свободного места в сумках!")
+		return
+	player_gold -= price
+	if audio_sys != null:
+		audio_sys.play_loot()
+	if is_instance_valid(hud):
+		hud.show_toast("Куплено: %s (-%d зол.)" % [str(item.get("name", "Зелье")), price])
+	_push_hud_snapshot()
+
+func _on_refresh_merchant() -> void:
+	var cost: int = 15
+	if player_gold < cost:
+		if is_instance_valid(hud):
+			hud.show_toast("Нужно %d золота для обновления лавки!" % cost)
+		return
+	player_gold -= cost
+	merchant_stock = LootSystem.generate_merchant_stock(player_level)
+	if audio_sys != null:
+		audio_sys.play_ui_click()
+	if is_instance_valid(hud):
+		hud.show_toast("Ассортимент лавки обновлён (-%d зол.)" % cost)
+	_push_hud_snapshot()
+
+func _on_upgrade_equipped(slot_id: String) -> void:
+	if not equipped_gear.has(slot_id):
+		return
+	var item_raw: Variant = equipped_gear[slot_id]
+	if not (item_raw is Dictionary):
+		return
+	var item: Dictionary = item_raw as Dictionary
+	var cur_upg: int = int(item.get("upgrade_level", 0))
+	if cur_upg >= 3:
+		if is_instance_valid(hud):
+			hud.show_toast("Предмет уже улучшен до максимума (+3)!")
+		return
+	var cost: int = LootSystem.get_upgrade_cost(item)
+	if player_gold < cost:
+		if is_instance_valid(hud):
+			hud.show_toast("Недостаточно золота для заточки (%d зол.)!" % cost)
+		return
+	player_gold -= cost
+	LootSystem.apply_upgrade_to_item(item)
+	if audio_sys != null:
+		audio_sys.play_level_up()
+	_apply_player_stats(false)
+	_on_summon_squad_requested()
+	if is_instance_valid(hud):
+		hud.show_toast("Улучшено: %s (-%d зол.)" % [str(item.get("name", "Вещь")), cost])
+	_push_hud_snapshot()
+
+func _on_sell_all_junk() -> void:
+	var gained: int = 0
+	var sold_cnt: int = 0
+	for i: int in range(inventory.size()):
+		if inventory[i] is Dictionary:
+			var item: Dictionary = inventory[i] as Dictionary
+			var r: String = str(item.get("rarity", "common"))
+			if str(item.get("kind", "")) == "equipment" and (r == "poor" or r == "common"):
+				gained += int(item.get("gold_value", 3))
+				inventory[i] = null
+				sold_cnt += 1
+	if sold_cnt == 0:
+		if is_instance_valid(hud):
+			hud.show_toast("В сумках нет серых/белых вещей для продажи")
+		return
+	player_gold += gained
+	if audio_sys != null:
+		audio_sys.play_loot()
+	if is_instance_valid(hud):
+		hud.show_toast("Продано %d вещей (+%d зол.)" % [sold_cnt, gained])
+	_push_hud_snapshot()
+
 func _on_auto_loot_toggled(enabled: bool) -> void:
 	auto_loot_enabled = enabled
 	if audio_sys != null:
@@ -1214,6 +1492,7 @@ func _award_xp(amount: int) -> void:
 		player_xp_next = roundi(float(player_xp_next) * 1.32 + 35.0)
 		leveled = true
 	if leveled:
+		merchant_stock = LootSystem.generate_merchant_stock(player_level)
 		_apply_player_stats(true)
 		if audio_sys != null:
 			audio_sys.play_level_up()
@@ -1422,13 +1701,15 @@ func _minion_hp_mult() -> float:
 	var armor_rank: int = int(talent_ranks.get("bone_armor", 0))
 	var gear: Dictionary = LootSystem.compute_gear_bonuses(equipped_gear)
 	var stam_bonus: float = float(gear.get("stamina", 0)) * 0.015
-	return 1.0 + float(armor_rank) * 0.25 + float(player_level - 1) * 0.05 + stam_bonus
+	return 1.0 + float(armor_rank) * 0.15 + float(player_level - 1) * 0.05 + stam_bonus
 
 func _minion_dmg_mult() -> float:
+	var unholy_rank: int = int(talent_ranks.get("unholy_might", 0))
 	var legion_rank: int = int(talent_ranks.get("legion", 0))
 	var gear: Dictionary = LootSystem.compute_gear_bonuses(equipped_gear)
 	var sp_bonus: float = float(gear.get("spell_power", 0)) * 0.008
-	return 1.0 + (0.5 if legion_rank > 0 else 0.0) + float(player_level - 1) * 0.04 + sp_bonus
+	var scroll_bonus: float = 0.25 if (is_instance_valid(player) and player.scroll_power_timer > 0.0) else 0.0
+	return 1.0 + float(unholy_rank) * 0.15 + (0.35 if legion_rank > 0 else 0.0) + float(player_level - 1) * 0.04 + sp_bonus + scroll_bonus
 
 func _on_talent_allocated(id: String) -> void:
 	if talent_points <= 0:
@@ -1454,18 +1735,30 @@ func _on_talent_allocated(id: String) -> void:
 
 	talent_ranks[id] = cur + 1
 	talent_points -= 1
+	if audio_sys != null:
+		audio_sys.play_ui_click()
 	_apply_player_stats(false)
 	_on_summon_squad_requested()
 
 func _on_talents_respec() -> void:
 	var spent: int = 0
 	for k_raw in talent_ranks.keys():
-		var k: String = str(k_raw)
-		spent += int(talent_ranks[k])
-		talent_ranks[k] = 0
+		spent += int(talent_ranks[str(k_raw)])
 	if spent == 0:
 		return
+	var respec_cost: int = 0 if player_level <= 2 else 25
+	if player_gold < respec_cost:
+		if is_instance_valid(hud):
+			hud.show_toast("Недостаточно золота для сброса (%d зол.)!" % respec_cost)
+		return
+	player_gold -= respec_cost
+	for k_raw in talent_ranks.keys():
+		talent_ranks[str(k_raw)] = 0
 	talent_points += spent
+	if audio_sys != null:
+		audio_sys.play_ui_click()
+	if is_instance_valid(hud):
+		hud.show_toast("Таланты сброшены!" if respec_cost == 0 else "Таланты сброшены (-%d зол.)" % respec_cost)
 	_apply_player_stats(false)
 	_on_summon_squad_requested()
 	_push_hud_snapshot()
@@ -1476,32 +1769,50 @@ func _apply_player_stats(restore_full: bool) -> void:
 	var lvl_bonus: int = maxi(0, player_level - 1)
 	var skull_rank: int = int(talent_ranks.get("skull_mastery", 0))
 	var mana_rank: int = int(talent_ranks.get("mana_well", 0))
+	var dark_crit_rank: int = int(talent_ranks.get("dark_crit", 0))
+	var nova_rank: int = int(talent_ranks.get("bone_nova_power", 0))
+	var eff_rank: int = int(talent_ranks.get("mana_efficiency", 0))
+	var armor_rank: int = int(talent_ranks.get("bone_armor", 0))
+	var heal_rank: int = int(talent_ranks.get("heal_mastery", 0))
+	var vamp_rank: int = int(talent_ranks.get("minion_vampirism", 0))
+	var pact_rank: int = int(talent_ranks.get("dark_pact", 0))
 	var gear: Dictionary = LootSystem.compute_gear_bonuses(equipped_gear)
 
 	var intellect: int = 10 + lvl_bonus * 2 + int(gear["intellect"])
 	var stamina: int = 12 + lvl_bonus * 2 + int(gear["stamina"])
-	var armor_val: int = int(gear["armor"])
+	var armor_val: int = int(gear["armor"]) + armor_rank * 15 + (65 if player.scroll_armor_timer > 0.0 else 0)
 	var gear_sp: int = int(gear["spell_power"])
 	var gear_minions: int = int(gear["max_minions"])
 
 	var prev_max_hp: float = player.max_hp
 	var prev_max_mana: float = player.max_mana
 
-	player.max_hp = 160.0 + float(stamina) * 14.0
+	var hp_mult: float = (1.0 + float(armor_rank) * 0.08) * (1.20 if player.scroll_armor_timer > 0.0 else 1.0)
+	var hp_flat: float = 120.0 if pact_rank > 0 else 0.0
+	player.max_hp = roundf((160.0 + float(stamina) * 14.0 + hp_flat) * hp_mult)
 	player.max_mana = 40.0 + float(intellect) * 12.0 + float(mana_rank) * 45.0
-	player.mana_regen = (4.5 + float(intellect) * 0.12 + float(lvl_bonus) * 0.25) * (1.0 + float(mana_rank) * 0.35)
-	player.spell_power = roundf((36.0 + float(intellect) * 1.2 + float(gear_sp) + float(lvl_bonus) * 3.5) * (1.0 + float(skull_rank) * 0.25))
+	player.mana_regen = (4.5 + float(intellect) * 0.12 + float(lvl_bonus) * 0.25) * (1.0 + float(mana_rank) * 0.30)
+
+	var sp_scroll_mult: float = 1.25 if player.scroll_power_timer > 0.0 else 1.0
+	player.spell_power = roundf((36.0 + float(intellect) * 1.2 + float(gear_sp) + float(lvl_bonus) * 3.5) * (1.0 + float(skull_rank) * 0.18) * sp_scroll_mult)
 	player.armor_rating = armor_val
 	player.skull_mastery_rank = skull_rank
 	player.frost_nova_skull_rank = int(talent_ranks.get("frost_nova_skull", 0))
 	player.bone_shield_rank = int(talent_ranks.get("bone_shield", 0))
-	player.dark_pact_rank = int(talent_ranks.get("dark_pact", 0))
+	player.dark_pact_rank = pact_rank
+	player.spell_crit_chance = minf(0.65, 0.05 + float(dark_crit_rank) * 0.06)
+	player.mana_cost_mult = maxf(0.55, 1.0 - float(eff_rank) * 0.10)
+	player.nova_power_mult = 1.0 + float(nova_rank) * 0.22
+	player.nova_cd_reduction = float(nova_rank) * 0.8
+	player.heal_mult = 1.0 + float(heal_rank) * 0.20
+	player.minion_vampirism_ratio = float(vamp_rank) * 0.06
 
 	current_stats_summary = {
 		"intellect": intellect,
 		"stamina": stamina,
 		"spell_power": player.spell_power,
 		"armor": armor_val,
+		"crit_pct": roundi(player.spell_crit_chance * 100.0),
 		"max_minions_bonus": gear_minions
 	}
 
@@ -1677,6 +1988,12 @@ func _push_hud_snapshot() -> void:
 		"bag_slots": bag_slots,
 		"inventory": inventory,
 		"inv_capacity": _get_inventory_capacity(),
-		"auto_loot": auto_loot_enabled
+		"auto_loot": auto_loot_enabled,
+		"merchant_stock": merchant_stock,
+		"respec_cost": 0 if player_level <= 2 else 25,
+		"buffs": {
+			"power": player.scroll_power_timer,
+			"armor": player.scroll_armor_timer
+		}
 	}
 	hud.update_hud_state(state)
