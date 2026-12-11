@@ -66,7 +66,7 @@ func _ready() -> void:
 	_apply_player_stats(false)
 	_summon_unit_type("minion", false)
 	_spawn_all_zone_encounters()
-	_update_distance_culling()
+	_update_distance_culling(0.0)
 	_push_hud_snapshot()
 
 func _create_environment_and_lights() -> void:
@@ -85,8 +85,11 @@ func _create_environment_and_lights() -> void:
 	env.ambient_light_color = Color(0.68, 0.74, 0.76)
 	env.ambient_light_energy = 0.85
 	env.fog_enabled = true
+	env.fog_mode = Environment.FOG_MODE_DEPTH
 	env.fog_light_color = Color(0.55, 0.72, 0.66)
-	env.fog_density = 0.0028
+	env.fog_depth_begin = 65.0
+	env.fog_depth_end = 95.0
+	env.fog_aerial_perspective = 0.0
 	world_env.environment = env
 	add_child(world_env)
 
@@ -131,17 +134,18 @@ func _create_terrain_mesh_and_collision() -> void:
 			var c: int = (ri + 1) * stride + (si + 1)
 			var d: int = ri * stride + (si + 1)
 
-			st.set_color(colors[a])
-			st.set_uv(uvs[a])
-			st.add_vertex(verts[a])
+			if ri > 0:
+				st.set_color(colors[a])
+				st.set_uv(uvs[a])
+				st.add_vertex(verts[a])
 
-			st.set_color(colors[b])
-			st.set_uv(uvs[b])
-			st.add_vertex(verts[b])
+				st.set_color(colors[b])
+				st.set_uv(uvs[b])
+				st.add_vertex(verts[b])
 
-			st.set_color(colors[d])
-			st.set_uv(uvs[d])
-			st.add_vertex(verts[d])
+				st.set_color(colors[d])
+				st.set_uv(uvs[d])
+				st.add_vertex(verts[d])
 
 			st.set_color(colors[b])
 			st.set_uv(uvs[b])
@@ -160,6 +164,7 @@ func _create_terrain_mesh_and_collision() -> void:
 	var terrain_inst: MeshInstance3D = MeshInstance3D.new()
 	terrain_inst.name = "IslandTerrain"
 	terrain_inst.mesh = terrain_mesh
+	terrain_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	var terrain_mat: StandardMaterial3D = StandardMaterial3D.new()
 	terrain_mat.vertex_color_use_as_albedo = true
@@ -196,6 +201,7 @@ func _create_ocean_and_swamp() -> void:
 	ocean_cyl.radial_segments = 64
 	ocean.mesh = ocean_cyl
 	ocean.position = Vector3(0.0, -0.35, 0.0)
+	ocean.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var ocean_mat: StandardMaterial3D = StandardMaterial3D.new()
 	ocean_mat.albedo_color = Color(0.09, 0.50, 0.68)
 	ocean_mat.roughness = 0.45
@@ -224,6 +230,7 @@ func _create_ocean_and_swamp() -> void:
 	swamp_st.generate_normals()
 	swamp.mesh = swamp_st.commit()
 	swamp.position = Vector3(0.0, -0.04, 0.0)
+	swamp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var swamp_mat: StandardMaterial3D = StandardMaterial3D.new()
 	swamp_mat.albedo_color = Color(0.15, 0.38, 0.30, 0.72)
 	swamp_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -240,6 +247,7 @@ func _create_sanctuary() -> void:
 	floor_cyl.radial_segments = 48
 	floor_inst.mesh = floor_cyl
 	floor_inst.position = Vector3(0.0, 0.02, 0.0)
+	floor_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var floor_mat: StandardMaterial3D = StandardMaterial3D.new()
 	floor_mat.albedo_color = Color(0.32, 0.38, 0.46)
 	floor_mat.roughness = 0.9
@@ -255,6 +263,7 @@ func _create_sanctuary() -> void:
 	safe_ring.mesh = safe_torus
 	safe_ring.position = Vector3(0.0, 0.06, 0.0)
 	safe_ring.scale = Vector3(1.0, 0.12, 1.0)
+	safe_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var safe_mat: StandardMaterial3D = StandardMaterial3D.new()
 	safe_mat.albedo_color = Color(0.18, 0.83, 0.75, 0.82)
 	safe_mat.emission_enabled = true
@@ -273,6 +282,7 @@ func _create_sanctuary() -> void:
 	dais_cyl.radial_segments = 28
 	dais_inst.mesh = dais_cyl
 	dais_inst.position = Vector3(0.0, 0.07, 0.0)
+	dais_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var plinth_mat: StandardMaterial3D = StandardMaterial3D.new()
 	plinth_mat.albedo_color = Color(0.62, 0.67, 0.74)
 	plinth_mat.roughness = 0.85
@@ -288,6 +298,7 @@ func _create_sanctuary() -> void:
 	dais_ring.mesh = dais_torus
 	dais_ring.position = Vector3(0.0, 0.16, 0.0)
 	dais_ring.scale = Vector3(1.0, 0.2, 1.0)
+	dais_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	dais_ring.material_override = safe_mat
 	add_child(dais_ring)
 
@@ -329,30 +340,35 @@ func _create_sanctuary() -> void:
 		base.mesh = cap_mesh
 		base.position = Vector3(0.0, 0.18, 0.0)
 		base.material_override = plinth_mat
+		base.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		pillar.add_child(base)
 
 		var shaft: MeshInstance3D = MeshInstance3D.new()
 		shaft.mesh = shaft_mesh
 		shaft.position = Vector3(0.0, 2.06, 0.0)
 		shaft.material_override = plinth_mat
+		shaft.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		pillar.add_child(shaft)
 
 		var capital: MeshInstance3D = MeshInstance3D.new()
 		capital.mesh = cap_mesh
 		capital.position = Vector3(0.0, 3.94, 0.0)
 		capital.material_override = plinth_mat
+		capital.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		pillar.add_child(capital)
 
 		var bowl: MeshInstance3D = MeshInstance3D.new()
 		bowl.mesh = bowl_mesh
 		bowl.position = Vector3(0.0, 4.30, 0.0)
 		bowl.material_override = bronze_mat
+		bowl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		pillar.add_child(bowl)
 
 		var ember: MeshInstance3D = MeshInstance3D.new()
 		ember.mesh = ember_mesh
 		ember.position = Vector3(0.0, 4.56, 0.0)
 		ember.material_override = ember_mat
+		ember.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		pillar.add_child(ember)
 
 		_add_cylinder_collider(Vector3(px, 0.0, pz), 0.75, 4.2)
@@ -378,6 +394,7 @@ func _add_terrain_ring_ribbon(radius: float, color: Color) -> void:
 	im.surface_end()
 	var inst: MeshInstance3D = MeshInstance3D.new()
 	inst.mesh = im
+	inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var mat: StandardMaterial3D = StandardMaterial3D.new()
 	mat.albedo_color = Color(color.r, color.g, color.b, 0.6)
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -418,6 +435,7 @@ func _create_wasteland_spires() -> void:
 	var mm_inst: MultiMeshInstance3D = MultiMeshInstance3D.new()
 	mm_inst.multimesh = mm
 	mm_inst.material_override = spire_mat
+	mm_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mm_inst)
 
 func _populate_nature_fbx() -> void:
@@ -493,6 +511,7 @@ func _populate_nature_fbx() -> void:
 
 			var mmi: MultiMeshInstance3D = MultiMeshInstance3D.new()
 			mmi.multimesh = mm
+			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			zone_parent.add_child(mmi)
 
 func _extract_nature_meshes(asset_id: String, spec: Dictionary) -> Array:
@@ -536,6 +555,8 @@ func _extract_nature_meshes(asset_id: String, spec: Dictionary) -> Array:
 
 	for mi: MeshInstance3D in mesh_nodes:
 		var dup_mesh: Mesh = mi.mesh.duplicate() as Mesh
+		if dup_mesh == null:
+			continue
 		for s: int in range(dup_mesh.get_surface_count()):
 			var src_mat: Material = mi.get_active_material(s)
 			var mat: StandardMaterial3D = StandardMaterial3D.new()
@@ -568,7 +589,8 @@ func _extract_nature_meshes(asset_id: String, spec: Dictionary) -> Array:
 						if sz.y > maxf(sz.x, sz.z) * 1.35:
 							chosen = trunk_col
 					mat.albedo_color = chosen
-			dup_mesh.surface_set_material(s, mat)
+			if dup_mesh is ArrayMesh:
+				(dup_mesh as ArrayMesh).surface_set_material(s, mat)
 
 		out.append({
 			"mesh": dup_mesh,
@@ -727,40 +749,86 @@ func _spawn_all_zone_encounters() -> void:
 		var boss_variant: String = str(spec["boss_variant"])
 		var tiers: Array[String] = ["light", "medium", "heavy", "elite"]
 
-		for i: int in range(mob_count):
-			var band_idx: int = mini(3, int(float(i) / float(mob_count) * 4.0))
-			var tier_id: String = tiers[band_idx]
-			var r0: float = min_r + span * (float(band_idx) * 0.22 + 0.04)
+		# Spawn cohesive packs of 12-20 enemies per zone
+		var pack_count: int = maxi(8, mob_count / 20)
+		var pack_total: int = 0
+		for p_idx: int in range(pack_count):
+			var band_idx: int = p_idx % 4
+			var pack_size: int = 12 + ((p_idx * 3 + z_level * 2) % 9)
+			var r_center: float
+			var a_center: float
+			if p_idx == 0:
+				r_center = min_r + minf(16.0, span * 0.12)
+				a_center = -PI * 0.5
+			else:
+				var r0: float = min_r + span * (float(band_idx) * 0.21 + 0.08)
+				var r1: float = min_r + span * (float(band_idx + 1) * 0.21 + 0.04)
+				r_center = lerpf(r0, r1, fmod(float(p_idx) * 0.37, 1.0))
+				a_center = (float(p_idx) / float(pack_count)) * TAU + float(z_level) * 0.42
+			var pack_cx: float = cos(a_center) * r_center
+			var pack_cz: float = sin(a_center) * r_center
+			var pack_variant: String = str(normal_variants[p_idx % normal_variants.size()])
+
+			for m_idx: int in range(pack_size):
+				var local_a: float = float(m_idx) * golden + float(p_idx) * 0.7
+				var local_r: float = 2.0 + sqrt(float(m_idx + 1)) * 2.4
+				var mx: float = pack_cx + cos(local_a) * local_r
+				var mz: float = pack_cz + sin(local_a) * local_r
+				var clamped_xz: Vector2 = Vector2(mx, mz)
+				var cur_r: float = clamped_xz.length()
+				if cur_r > 0.01:
+					var target_r: float = clampf(cur_r, min_r + 2.0, max_r - 2.0)
+					if absf(target_r - cur_r) > 0.01:
+						clamped_xz = clamped_xz.normalized() * target_r
+						mx = clamped_xz.x
+						mz = clamped_xz.y
+				var tier_id: String = "elite" if m_idx == 0 and band_idx >= 2 else tiers[mini(3, band_idx + (1 if m_idx % 5 == 0 else 0))]
+				var v_id: String = pack_variant if m_idx % 3 != 0 else str(normal_variants[(p_idx + m_idx) % normal_variants.size()])
+				_spawn_enemy_at(spec, v_id, tier_id, z_level, mx, mz, monster_defs, tier_specs, false, 0.0)
+			pack_total += pack_size
+
+		# Spawn roaming patrols across the zone
+		var patrol_count: int = maxi(16, mob_count - pack_total)
+		for pt_idx: int in range(patrol_count):
+			var band_idx: int = pt_idx % 4
+			var r0: float = min_r + span * (float(band_idx) * 0.22 + 0.05)
 			var r1: float = min_r + span * (float(band_idx + 1) * 0.22)
-			var t: float = fmod(float(i) * 0.37, 1.0)
-			var r: float = (min_r + 8.0) if i == 0 else lerpf(r0, r1, t)
-			var a: float = (float(i) / float(mob_count)) * TAU + fmod(float(i) * golden, 0.5)
-			var variant_id: String = str(normal_variants[i % normal_variants.size()])
-			_spawn_enemy(spec, variant_id, tier_id, z_level, r, a, monster_defs, tier_specs)
+			var pr: float = (min_r + 10.0) if pt_idx == 0 else lerpf(r0, r1, fmod(float(pt_idx) * 0.41, 1.0))
+			var pa: float = (PI * 0.5) if pt_idx == 0 else ((float(pt_idx) / float(patrol_count)) * TAU + fmod(float(pt_idx) * golden, 0.45))
+			var mx: float = cos(pa) * pr
+			var mz: float = sin(pa) * pr
+			var v_id: String = str(normal_variants[pt_idx % normal_variants.size()])
+			var tier_id: String = tiers[band_idx]
+			_spawn_enemy_at(spec, v_id, tier_id, z_level, mx, mz, monster_defs, tier_specs, true, float(pt_idx) * 0.85)
 
 		var mb_count: int = int(spec["miniboss_count"])
-		var mb_r: float = min_r + span * 0.93
+		var mb_r: float = min_r + span * 0.92
 		for j: int in range(mb_count):
-			var a: float = (float(j) / float(mb_count)) * TAU + 0.25
-			_spawn_enemy(spec, boss_variant, "miniboss", z_level, mb_r, a, monster_defs, tier_specs)
+			var ma: float = (float(j) / float(mb_count)) * TAU + 0.25
+			_spawn_enemy_at(spec, boss_variant, "miniboss", z_level, cos(ma) * mb_r, sin(ma) * mb_r, monster_defs, tier_specs, false, 0.0)
 
-	# Zone 7: Boss Beach
+	# Zone 7: Boss Beach (24 bosses + 24 coastal elite patrols)
 	var boss_mid_r: float = (WorldData.BOSS_ZONE_MIN_RADIUS + WorldData.BOSS_ZONE_MAX_RADIUS) * 0.5
 	var boss_variants: Array[String] = ["mushroom_king", "orc_skull", "demon", "yeti", "blue_demon", "orc"]
-	for i: int in range(12):
+	for i: int in range(24):
 		var spec: Dictionary = zone_specs[i % zone_specs.size()] as Dictionary
 		var v_id: String = boss_variants[i % boss_variants.size()]
-		var a: float = (float(i) / 12.0) * TAU
-		var r: float = (WorldData.BOSS_ZONE_MIN_RADIUS + 20.0) if i == 0 else (boss_mid_r + (24.0 if i % 2 == 0 else -24.0))
-		_spawn_enemy(spec, v_id, "boss", 7, r, a, monster_defs, tier_specs)
+		var a: float = (float(i) / 24.0) * TAU
+		var r: float = (WorldData.BOSS_ZONE_MIN_RADIUS + 20.0) if i == 0 else (boss_mid_r + (28.0 if i % 2 == 0 else -28.0))
+		_spawn_enemy_at(spec, v_id, "boss", 7, cos(a) * r, sin(a) * r, monster_defs, tier_specs, false, 0.0)
 
-func _spawn_enemy(spec: Dictionary, variant_id: String, tier_id: String, z_level: int, r: float, angle: float, monster_defs: Dictionary, tier_specs: Dictionary) -> void:
+	for p: int in range(24):
+		var spec: Dictionary = zone_specs[p % zone_specs.size()] as Dictionary
+		var v_id: String = boss_variants[(p + 2) % boss_variants.size()]
+		var a: float = (float(p) / 24.0) * TAU + 0.13
+		var r: float = boss_mid_r + (-42.0 if p % 2 == 0 else 42.0)
+		_spawn_enemy_at(spec, v_id, "elite", 7, cos(a) * r, sin(a) * r, monster_defs, tier_specs, true, float(p) * 0.7)
+
+func _spawn_enemy_at(spec: Dictionary, variant_id: String, tier_id: String, z_level: int, mx: float, mz: float, monster_defs: Dictionary, tier_specs: Dictionary, is_patrol: bool = false, patrol_phase: float = 0.0) -> void:
 	var m_def: Dictionary = monster_defs.get(variant_id, monster_defs["bunny"]) as Dictionary
 	var t_def: Dictionary = tier_specs.get(tier_id, tier_specs["medium"]) as Dictionary
 
-	var mx: float = cos(angle) * r
-	var mz: float = sin(angle) * r
-	var my: float = WorldData.ground_height_at(mx, mz) + 0.05
+	var my: float = WorldData.get_terrain_height(mx, mz) + 0.05
 
 	var base_label: String = str(m_def["label"])
 	var title: String = base_label
@@ -787,6 +855,8 @@ func _spawn_enemy(spec: Dictionary, variant_id: String, tier_id: String, z_level
 		"attack_range": float(spec["attack_range"]) * (1.25 if (tier_id == "boss" or tier_id == "miniboss") else 1.0),
 		"attack_cooldown": float(spec["attack_cooldown"]),
 		"is_ranged": bool(spec["is_ranged"]),
+		"is_patrol": is_patrol,
+		"patrol_phase": patrol_phase,
 		"model_path": str(m_def["path"]),
 		"height": float(m_def["height"]),
 		"hover": float(m_def["hover"]),
@@ -800,6 +870,7 @@ func _spawn_enemy(spec: Dictionary, variant_id: String, tier_id: String, z_level
 	add_child(enemy)
 	enemy.global_position = Vector3(mx, my, mz)
 	enemy.home_pos = enemy.global_position
+	enemy.patrol_anchor = enemy.global_position
 	enemy.died.connect(_on_enemy_died)
 	enemies.append(enemy)
 
@@ -1014,7 +1085,6 @@ func _on_talent_allocated(id: String) -> void:
 	talent_points -= 1
 	_apply_player_stats(false)
 	_on_summon_squad_requested()
-	_push_hud_snapshot()
 
 func _on_talents_respec() -> void:
 	var spent: int = 0
@@ -1077,7 +1147,7 @@ func teleport_to_zone(zone_level: int) -> void:
 		u.global_position = Vector3(sx, WorldData.ground_height_at(sx, sz) + 0.1, sz)
 		u.velocity = Vector3.ZERO
 
-	_update_distance_culling()
+	_update_distance_culling(0.0)
 	_push_hud_snapshot()
 
 func _on_player_stats_changed(_hp: float, _max_hp: float, _mana: float, _max_mana: float) -> void:
@@ -1092,21 +1162,21 @@ func _process(delta: float) -> void:
 		dais_ring.rotation.y += delta * 0.35
 
 	cull_timer += delta
-	if cull_timer >= 0.25:
+	if cull_timer >= 0.2:
+		var step_dt: float = cull_timer
 		cull_timer = 0.0
-		_update_distance_culling()
+		_update_distance_culling(step_dt)
 
 	hud_timer += delta
-	if hud_timer >= 0.12:
+	if hud_timer >= 0.16:
 		hud_timer = 0.0
 		_push_hud_snapshot()
 
-func _update_distance_culling() -> void:
+func _update_distance_culling(step_dt: float = 0.0) -> void:
 	if not is_instance_valid(player):
 		return
-	var px: float = player.global_position.x
-	var pz: float = player.global_position.z
-	var p_radius: float = Vector2(px, pz).length()
+	var p_pos: Vector3 = player.global_position
+	var p_radius: float = Vector2(p_pos.x, p_pos.z).length()
 	var z_info: Dictionary = WorldData.get_zone_info_by_radius(p_radius)
 	var p_zone: int = int(z_info["level"])
 
@@ -1117,15 +1187,10 @@ func _update_distance_culling() -> void:
 			var center_z: int = clampi(p_zone, 1, 6)
 			z_node.visible = absi(z_id - center_z) <= 1
 
-	var active_radius_sq: float = 85.0 * 85.0
 	for enemy: ZoneEnemy in enemies:
 		if not is_instance_valid(enemy):
 			continue
-		var dx: float = enemy.global_position.x - px
-		var dz: float = enemy.global_position.z - pz
-		var dist_sq: float = dx * dx + dz * dz
-		var show: bool = dist_sq <= active_radius_sq
-		enemy.visible = show
+		enemy.update_distance_culling(p_pos, step_dt)
 
 func _push_hud_snapshot() -> void:
 	if not is_instance_valid(hud) or not is_instance_valid(player):

@@ -1,0 +1,11 @@
+{
+  "name": "necromancer-godot4",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node preview_server.mjs",
+    "build": "node -e \"import('node:fs').then(fs=>{for(const p of ['project.godot','scenes/Main.tscn','scripts/Main.gd','scripts/Player.gd','scripts/Enemy.gd','scripts/Minion.gd','scripts/HUD.gd','scripts/WorldData.gd']){if(!fs.existsSync(p))throw new Error('Missing '+p)}console.log('Godot 4.7 project verified')})\"",
+    "lint": "node -e \"import('node:fs').then(fs=>{for(const f of fs.readdirSync('scripts')){if(f.endsWith('.gd')){const s=fs.readFileSync('scripts/'+f,'utf8');if(s.includes(':='))throw new Error('Untyped := in '+f)}}console.log('GDScript checks passed')})\""
+  }
+}

@@ -32,6 +32,8 @@ var talent_grid: HBoxContainer
 var world_map_panel: PanelContainer
 
 var current_state: Dictionary = {}
+var minimap_timer: float = 0.2
+var last_talent_sig: String = ""
 
 func _ready() -> void:
 	_build_ui()
@@ -41,6 +43,11 @@ func _process(delta: float) -> void:
 		toast_timer -= delta
 		if toast_timer <= 0.0 and toast_label != null:
 			toast_label.visible = false
+
+	minimap_timer += delta
+	if minimap_timer >= 0.2:
+		minimap_timer = 0.0
+		_refresh_minimap_from_state()
 
 func _make_panel_style(bg: Color, border: Color, radius: int = 8) -> StyleBoxFlat:
 	var sb: StyleBoxFlat = StyleBoxFlat.new()
@@ -150,7 +157,7 @@ func _build_ui() -> void:
 	top_vbox.add_child(squad_detail_label)
 
 	var help_label: Label = Label.new()
-	help_label.text = "WASD — шаг · Shift — бег · Space — прыжок · ПКМ — камера · Колесо — зум"
+	help_label.text = "W/S — ход · A/D — поворот (ПКМ+A/D — стрейф) · Shift — бег · Space — прыжок · Колесо — зум"
 	help_label.position = Vector2(18, 178)
 	help_label.add_theme_font_size_override("font_size", 12)
 	help_label.add_theme_color_override("font_color", Color(0.95, 0.92, 0.78))
@@ -279,9 +286,24 @@ func _build_talent_modal(root: Control) -> void:
 	talent_grid.add_theme_constant_override("separation", 12)
 	vbox.add_child(talent_grid)
 
+func _compute_talent_signature() -> String:
+	var p_level: int = int(current_state.get("level", 1))
+	var pts: int = int(current_state.get("talent_points", 0))
+	var army_cnt: int = int(current_state.get("army_count", 0))
+	var army_cap: int = int(current_state.get("army_cap", 1))
+	var ranks: Dictionary = current_state.get("talent_ranks", {}) as Dictionary
+	var parts: PackedStringArray = PackedStringArray([str(p_level), str(pts), str(army_cnt), str(army_cap)])
+	var keys: Array = ranks.keys()
+	keys.sort()
+	for k_raw in keys:
+		var k: String = str(k_raw)
+		parts.append("%s:%d" % [k, int(ranks[k])])
+	return "|".join(parts)
+
 func _rebuild_talent_tree() -> void:
 	if talent_grid == null:
 		return
+	last_talent_sig = _compute_talent_signature()
 	for child in talent_grid.get_children():
 		child.queue_free()
 
@@ -409,7 +431,6 @@ func _build_world_map_modal(root: Control) -> void:
 	world_map_ctrl = MinimapControl.new()
 	world_map_ctrl.is_world_map = true
 	world_map_ctrl.custom_minimum_size = Vector2(450, 450)
-	world_map_ctrl.size = Vector2(450, 450)
 	body.add_child(world_map_ctrl)
 
 	var tp_col: VBoxContainer = VBoxContainer.new()
@@ -480,18 +501,23 @@ func update_hud_state(state: Dictionary) -> void:
 	]
 	zone_label.text = str(state.get("zone_name", "Святилище"))
 
-	var px: float = float(state.get("player_x", 0.0))
-	var pz: float = float(state.get("player_z", 0.0))
-	var pyaw: float = float(state.get("player_yaw", 0.0))
-	var raw_ents: Variant = state.get("minimap_entities", [])
+	if talent_panel != null and talent_panel.visible:
+		var sig: String = _compute_talent_signature()
+		if sig != last_talent_sig:
+			_rebuild_talent_tree()
+
+func _refresh_minimap_from_state() -> void:
+	if current_state.is_empty():
+		return
+	var px: float = float(current_state.get("player_x", 0.0))
+	var pz: float = float(current_state.get("player_z", 0.0))
+	var pyaw: float = float(current_state.get("player_yaw", 0.0))
+	var raw_ents: Variant = current_state.get("minimap_entities", [])
 	var ents: Array = raw_ents as Array if raw_ents is Array else []
 	if minimap_ctrl != null:
 		minimap_ctrl.update_data(px, pz, pyaw, ents)
-	if world_map_ctrl != null and world_map_panel.visible:
+	if world_map_ctrl != null and world_map_panel != null and world_map_panel.visible:
 		world_map_ctrl.update_data(px, pz, pyaw, ents)
-
-	if talent_panel != null and talent_panel.visible:
-		_rebuild_talent_tree()
 
 func _release_player_mouse() -> void:
 	var player_node: Node = get_tree().get_first_node_in_group("player")

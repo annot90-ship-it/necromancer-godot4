@@ -7,6 +7,7 @@ signal message_logged(text: String)
 const MODEL_PATH: String = "res://assets/models/Necromancer.gltf"
 const WALK_SPEED: float = 7.4
 const RUN_SPEED: float = 11.4
+const TURN_SPEED: float = 2.6
 const JUMP_VELOCITY: float = 10.5
 const GRAVITY: float = 28.0
 
@@ -97,6 +98,7 @@ func _normalize_player_model(root_node: Node3D, target_h: float) -> void:
 		var mi: MeshInstance3D = child_node as MeshInstance3D
 		if mi == null or mi.mesh == null:
 			continue
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var xf: Transform3D = _relative_transform(root_node, mi)
 		var aabb: AABB = mi.get_aabb()
 		for corner_idx: int in range(8):
@@ -157,6 +159,7 @@ func _add_fallback_body(color: Color) -> void:
 	mat.albedo_color = color
 	mesh_inst.material_override = mat
 	mesh_inst.position = Vector3(0.0, 0.95, 0.0)
+	mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	visual_pivot.add_child(mesh_inst)
 
 func _build_ground_ring() -> void:
@@ -169,6 +172,7 @@ func _build_ground_ring() -> void:
 	ring_inst.mesh = torus
 	ring_inst.position = Vector3(0.0, 0.05, 0.0)
 	ring_inst.scale = Vector3(1.0, 0.15, 1.0)
+	ring_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var mat: StandardMaterial3D = StandardMaterial3D.new()
 	mat.albedo_color = Color(0.96, 0.62, 0.04, 0.85)
 	mat.emission_enabled = true
@@ -199,6 +203,7 @@ func _build_bone_shield_visual() -> void:
 		var seg: MeshInstance3D = MeshInstance3D.new()
 		seg.mesh = spine_mesh
 		seg.material_override = bone_mat
+		seg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		seg.position = Vector3(0.0, -0.35 + float(i) * 0.15, -0.02 + sin(float(i) * 0.45) * 0.03)
 		bone_shield_mesh.add_child(seg)
 
@@ -211,6 +216,7 @@ func _build_bone_shield_visual() -> void:
 		var rib: MeshInstance3D = MeshInstance3D.new()
 		rib.mesh = rib_mesh
 		rib.material_override = bone_mat
+		rib.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		rib.position = Vector3(0.0, -0.22 + float(i) * 0.17, 0.14)
 		rib.scale = Vector3(1.15, 0.35, 0.85)
 		bone_shield_mesh.add_child(rib)
@@ -226,6 +232,7 @@ func _build_bone_shield_visual() -> void:
 	core_mat.emission = Color(0.22, 0.74, 0.97)
 	core_mat.emission_energy_multiplier = 1.5
 	core_inst.material_override = core_mat
+	core_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	core_inst.position = Vector3(0.0, 0.1, -0.09)
 	bone_shield_mesh.add_child(core_inst)
 
@@ -247,7 +254,7 @@ func _build_camera() -> void:
 	camera.current = true
 	camera.fov = 60.0
 	camera.near = 0.15
-	camera.far = 360.0
+	camera.far = 95.0
 	camera.position = Vector3.ZERO
 	spring_arm.add_child(camera)
 
@@ -265,9 +272,10 @@ func _input(event: InputEvent) -> void:
 		var mm: InputEventMouseMotion = event as InputEventMouseMotion
 		cam_yaw -= mm.relative.x * 0.0045
 		cam_pitch = clampf(cam_pitch - mm.relative.y * 0.0035, -1.05, 0.28)
-		camera_pivot.rotation.y = cam_yaw
-		spring_arm.rotation.x = cam_pitch
-		model_yaw = cam_yaw + PI
+		if camera_pivot != null:
+			camera_pivot.rotation.y = cam_yaw
+		if spring_arm != null:
+			spring_arm.rotation.x = cam_pitch
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
@@ -275,7 +283,6 @@ func _unhandled_input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
 			mouse_look = true
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-			model_yaw = cam_yaw + PI
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
 			target_zoom = maxf(3.2, target_zoom - 0.95)
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
@@ -303,7 +310,7 @@ func _physics_process(delta: float) -> void:
 			dead = false
 			hp = max_hp
 			mana = max_mana
-			global_position = Vector3(0.0, WorldData.ground_height_at(0.0, 0.0) + 0.1, 0.0)
+			global_position = Vector3(0.0, WorldData.get_terrain_height(0.0, 0.0) + 0.1, 0.0)
 			velocity = Vector3.ZERO
 			_play_clip("Idle_Weapon", 1.0)
 			message_logged.emit("Некромант возрождён в Святилище")
@@ -322,9 +329,23 @@ func _physics_process(delta: float) -> void:
 	elif Input.is_action_just_pressed("jump"):
 		velocity.y = JUMP_VELOCITY
 
-	var input_vec: Vector2 = Input.get_vector("move_left", "move_right", "move_forward", "move_back")
-	var cam_basis: Basis = Basis(Vector3.UP, cam_yaw)
-	var direction: Vector3 = cam_basis * Vector3(input_vec.x, 0.0, input_vec.y)
+	var fb_input: float = Input.get_action_strength("move_forward") - Input.get_action_strength("move_back")
+	var lr_input: float = Input.get_action_strength("move_right") - Input.get_action_strength("move_left")
+	var direction: Vector3 = Vector3.ZERO
+	var is_turning: bool = false
+
+	if mouse_look:
+		var cam_basis: Basis = Basis(Vector3.UP, cam_yaw)
+		direction = cam_basis * Vector3(lr_input, 0.0, -fb_input)
+	else:
+		if absf(lr_input) > 0.01:
+			cam_yaw -= lr_input * TURN_SPEED * delta
+			if camera_pivot != null:
+				camera_pivot.rotation.y = cam_yaw
+			is_turning = true
+		var cam_basis: Basis = Basis(Vector3.UP, cam_yaw)
+		direction = cam_basis * Vector3(0.0, 0.0, -fb_input)
+
 	direction.y = 0.0
 	if direction.length_squared() > 0.0001:
 		direction = direction.normalized()
@@ -338,16 +359,16 @@ func _physics_process(delta: float) -> void:
 	if direction != Vector3.ZERO:
 		velocity.x = direction.x * target_speed
 		velocity.z = direction.z * target_speed
-		if not mouse_look:
-			var desired_yaw: float = atan2(direction.x, direction.z)
-			model_yaw = lerp_angle(model_yaw, desired_yaw, minf(1.0, delta * 12.0))
+		var desired_yaw: float = atan2(direction.x, direction.z)
+		model_yaw = lerp_angle(model_yaw, desired_yaw, minf(1.0, delta * 14.0))
 	else:
 		velocity.x = move_toward(velocity.x, 0.0, target_speed * 8.0 * delta)
 		velocity.z = move_toward(velocity.z, 0.0, target_speed * 8.0 * delta)
+		if mouse_look or is_turning:
+			model_yaw = lerp_angle(model_yaw, cam_yaw + PI, minf(1.0, delta * 14.0))
 
-	if mouse_look:
-		model_yaw = lerp_angle(model_yaw, cam_yaw + PI, minf(1.0, delta * 18.0))
-	visual_pivot.rotation.y = model_yaw
+	if visual_pivot != null:
+		visual_pivot.rotation.y = model_yaw
 
 	move_and_slide()
 
@@ -357,22 +378,25 @@ func _physics_process(delta: float) -> void:
 		var clamped_xz: Vector2 = pos_xz.normalized() * (WorldData.ARENA_RADIUS - 2.0)
 		global_position.x = clamped_xz.x
 		global_position.z = clamped_xz.y
-	var terrain_y: float = WorldData.ground_height_at(global_position.x, global_position.z)
+	var terrain_y: float = WorldData.get_terrain_height(global_position.x, global_position.z)
 	if global_position.y < terrain_y - 0.15:
 		global_position.y = terrain_y + 0.05
 		if velocity.y < 0.0:
 			velocity.y = 0.0
 
 	var horiz_speed: float = Vector2(velocity.x, velocity.z).length()
-	_update_movement_animation(horiz_speed, is_sprinting)
+	_update_movement_animation(horiz_speed, is_sprinting, is_turning)
 	stats_changed.emit(hp, max_hp, mana, max_mana)
 
-func _update_movement_animation(actual_speed: float, is_sprinting: bool) -> void:
+func _update_movement_animation(actual_speed: float, is_sprinting: bool, is_turning: bool = false) -> void:
 	if anim_player == null or action_lock_timer > 0.0:
 		return
 	var moving: bool = actual_speed > 0.35
 	if not moving:
-		_play_clip("Idle_Weapon", 1.0)
+		if is_turning:
+			_play_clip("Walk", 0.9)
+		else:
+			_play_clip("Idle_Weapon", 1.0)
 		return
 	if is_sprinting or actual_speed > 8.6:
 		_play_clip("Run", clampf(actual_speed / 7.2, 0.85, 1.55))
@@ -446,7 +470,8 @@ func cast_skull() -> void:
 		target_pos = target.global_position
 		var dir: Vector3 = target_pos - global_position
 		model_yaw = atan2(dir.x, dir.z)
-		visual_pivot.rotation.y = model_yaw
+		if visual_pivot != null:
+			visual_pivot.rotation.y = model_yaw
 	else:
 		var forward_dir: Vector3 = Vector3(sin(model_yaw), 0.0, cos(model_yaw))
 		target_pos = global_position + forward_dir * 16.0
@@ -466,10 +491,10 @@ func cast_bone_blast() -> void:
 
 	var dmg: float = spell_power * 1.45
 	var hit_total: float = 0.0
-	var enemies: Array[Node] = get_tree().get_nodes_in_group("enemies")
+	var enemies: Array[Node] = get_tree().get_nodes_in_group("active_enemies")
 	for enemy_node in enemies:
 		var enemy: ZoneEnemy = enemy_node as ZoneEnemy
-		if enemy != null and not enemy.dead and global_position.distance_to(enemy.global_position) <= 7.8:
+		if enemy != null and is_instance_valid(enemy) and not enemy.dead and global_position.distance_squared_to(enemy.global_position) <= 60.84:
 			enemy.apply_slow(4.0)
 			enemy.take_damage(dmg)
 			hit_total += dmg
@@ -512,19 +537,23 @@ func cast_dark_heal() -> void:
 	stats_changed.emit(hp, max_hp, mana, max_mana)
 
 func _nearest_enemy(max_distance: float) -> ZoneEnemy:
+	if not is_inside_tree():
+		return null
 	var best: ZoneEnemy = null
-	var best_d: float = max_distance
-	var enemies: Array[Node] = get_tree().get_nodes_in_group("enemies")
+	var best_d_sq: float = max_distance * max_distance
+	var enemies: Array[Node] = get_tree().get_nodes_in_group("active_enemies")
 	for node in enemies:
 		var enemy: ZoneEnemy = node as ZoneEnemy
-		if enemy != null and not enemy.dead and enemy.visible:
-			var d: float = global_position.distance_to(enemy.global_position)
-			if d < best_d:
-				best_d = d
+		if enemy != null and is_instance_valid(enemy) and not enemy.dead and enemy.visible:
+			var d_sq: float = global_position.distance_squared_to(enemy.global_position)
+			if d_sq < best_d_sq:
+				best_d_sq = d_sq
 				best = enemy
 	return best
 
 func _spawn_blue_skull_projectile(target: ZoneEnemy, target_pos: Vector3, dmg: float) -> void:
+	if not is_inside_tree():
+		return
 	var skull_root: Node3D = Node3D.new()
 	var bone_mat: StandardMaterial3D = StandardMaterial3D.new()
 	bone_mat.albedo_color = Color(0.88, 0.95, 1.0)
@@ -551,6 +580,7 @@ func _spawn_blue_skull_projectile(target: ZoneEnemy, target_pos: Vector3, dmg: f
 	sphere.height = 0.56
 	cranium.mesh = sphere
 	cranium.material_override = bone_mat
+	cranium.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	skull_root.add_child(cranium)
 
 	var jaw: MeshInstance3D = MeshInstance3D.new()
@@ -559,6 +589,7 @@ func _spawn_blue_skull_projectile(target: ZoneEnemy, target_pos: Vector3, dmg: f
 	jaw.mesh = jaw_box
 	jaw.position = Vector3(0.0, -0.20, 0.10)
 	jaw.material_override = bone_mat
+	jaw.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	skull_root.add_child(jaw)
 
 	var eye_mesh: SphereMesh = SphereMesh.new()
@@ -570,6 +601,7 @@ func _spawn_blue_skull_projectile(target: ZoneEnemy, target_pos: Vector3, dmg: f
 		eye.mesh = eye_mesh
 		eye.position = Vector3(float(side) * 0.10, 0.04, 0.25)
 		eye.material_override = eye_mat
+		eye.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		skull_root.add_child(eye)
 
 	var trail: MeshInstance3D = MeshInstance3D.new()
@@ -581,6 +613,7 @@ func _spawn_blue_skull_projectile(target: ZoneEnemy, target_pos: Vector3, dmg: f
 	trail.rotation.x = PI * 0.5
 	trail.position = Vector3(0.0, 0.0, -0.48)
 	trail.material_override = flame_mat
+	trail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	skull_root.add_child(trail)
 
 	var scene_root: Node = get_tree().current_scene
@@ -591,8 +624,10 @@ func _spawn_blue_skull_projectile(target: ZoneEnemy, target_pos: Vector3, dmg: f
 	var start_pos: Vector3 = global_position + Vector3(0.0, 1.35, 0.0)
 	var end_pos: Vector3 = target_pos + Vector3(0.0, 1.0, 0.0)
 	skull_root.global_position = start_pos
-	skull_root.look_at(end_pos, Vector3.UP)
-	skull_root.rotate_y(PI)
+	var to_end: Vector3 = end_pos - start_pos
+	if to_end.length_squared() > 0.001 and absf(to_end.normalized().dot(Vector3.UP)) < 0.99:
+		skull_root.look_at(end_pos, Vector3.UP)
+		skull_root.rotate_y(PI)
 
 	var dist: float = start_pos.distance_to(end_pos)
 	var travel_time: float = clampf(dist / 22.0, 0.12, 0.75)
@@ -603,17 +638,19 @@ func _spawn_blue_skull_projectile(target: ZoneEnemy, target_pos: Vector3, dmg: f
 func _on_skull_impact(skull_root: Node3D, target: ZoneEnemy, impact_pos: Vector3, dmg: float) -> void:
 	if is_instance_valid(skull_root):
 		skull_root.queue_free()
+	if not is_inside_tree():
+		return
 	var hit_total: float = 0.0
 	if target != null and is_instance_valid(target) and not target.dead:
 		target.take_damage(dmg)
 		hit_total += dmg
 	if frost_nova_skull_rank > 0:
 		_spawn_pulse_ring(impact_pos, Color(0.22, 0.74, 0.97), 4.5)
-		var enemies: Array[Node] = get_tree().get_nodes_in_group("enemies")
+		var enemies: Array[Node] = get_tree().get_nodes_in_group("active_enemies")
 		for node in enemies:
 			var other: ZoneEnemy = node as ZoneEnemy
-			if other != null and not other.dead and other != target:
-				if other.global_position.distance_to(impact_pos) <= 4.6:
+			if other != null and is_instance_valid(other) and not other.dead and other != target:
+				if other.global_position.distance_squared_to(impact_pos) <= 21.16:
 					other.apply_slow(3.0)
 					var splash: float = dmg * 0.55
 					other.take_damage(splash)
@@ -624,6 +661,8 @@ func _on_skull_impact(skull_root: Node3D, target: ZoneEnemy, impact_pos: Vector3
 		hp = minf(max_hp, hp + hit_total * (0.15 * float(dark_pact_rank)))
 
 func _spawn_pulse_ring(center: Vector3, color: Color, max_radius: float) -> void:
+	if not is_inside_tree():
+		return
 	var scene_root: Node = get_tree().current_scene
 	if scene_root == null:
 		return
@@ -635,6 +674,7 @@ func _spawn_pulse_ring(center: Vector3, color: Color, max_radius: float) -> void
 	torus.ring_segments = 6
 	ring.mesh = torus
 	ring.scale = Vector3(0.3, 0.15, 0.3)
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	var mat: StandardMaterial3D = StandardMaterial3D.new()
 	mat.albedo_color = Color(color.r, color.g, color.b, 0.85)
@@ -649,7 +689,7 @@ func _spawn_pulse_ring(center: Vector3, color: Color, max_radius: float) -> void
 	var gy: float = WorldData.ground_height_at(center.x, center.z)
 	ring.global_position = Vector3(center.x, gy + 0.12, center.z)
 
-	var tween: Tween = create_tween()
+	var tween: Tween = ring.create_tween()
 	tween.set_parallel(true)
 	tween.tween_property(ring, "scale", Vector3(max_radius, 0.15, max_radius), 0.48)
 	tween.tween_property(mat, "albedo_color:a", 0.0, 0.48)

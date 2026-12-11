@@ -35,7 +35,9 @@ var run_speed: float = 11.8
 var attack_cooldown: float = 0.0
 var action_lock_timer: float = 0.0
 var windup_timer: float = 0.0
+var ai_timer: float = 0.0
 var pending_target: ZoneEnemy = null
+var cached_target: ZoneEnemy = null
 
 var form_local_x: float = 0.0
 var form_local_z: float = -2.5
@@ -95,11 +97,8 @@ func set_formation_offset(local_x: float, local_z: float) -> void:
 func _ready() -> void:
 	add_to_group("minions")
 	collision_layer = 8
-	collision_mask = 1
-	floor_max_angle = deg_to_rad(55.0)
-	floor_snap_length = 0.4
-	floor_stop_on_slope = true
-	motion_mode = CharacterBody3D.MOTION_MODE_GROUNDED
+	collision_mask = 0
+	ai_timer = randf_range(0.0, 0.22)
 
 	var col: CollisionShape3D = CollisionShape3D.new()
 	var cap: CapsuleShape3D = CapsuleShape3D.new()
@@ -120,6 +119,7 @@ func _ready() -> void:
 			var sc: float = float(MODEL_SCALES.get(unit_type, 0.86))
 			model_root.scale = Vector3.ONE * sc
 			visual_pivot.add_child(model_root)
+			_disable_shadows(model_root)
 			anim_player = _find_anim(model_root)
 			_configure_animations()
 	if model_root == null:
@@ -129,6 +129,7 @@ func _ready() -> void:
 		capsule.height = 1.5
 		mesh_inst.mesh = capsule
 		mesh_inst.position = Vector3(0.0, 0.75, 0.0)
+		mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		visual_pivot.add_child(mesh_inst)
 
 	_build_ring()
@@ -137,6 +138,13 @@ func _ready() -> void:
 	if anim_player != null and anim_player.has_animation("General_Spawn_Ground"):
 		action_lock_timer = 0.55
 		anim_player.play("General_Spawn_Ground")
+
+func _disable_shadows(root_node: Node) -> void:
+	var found: Array[Node] = root_node.find_children("*", "MeshInstance3D", true, false)
+	for child_node in found:
+		var mi: MeshInstance3D = child_node as MeshInstance3D
+		if mi != null:
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 func _find_anim(root_node: Node) -> AnimationPlayer:
 	var found: Array[Node] = root_node.find_children("*", "AnimationPlayer", true, false)
@@ -188,6 +196,7 @@ func _build_ring() -> void:
 	ring_inst.mesh = torus
 	ring_inst.position = Vector3(0.0, 0.04, 0.0)
 	ring_inst.scale = Vector3(1.0, 0.14, 1.0)
+	ring_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var mat: StandardMaterial3D = StandardMaterial3D.new()
 	var col: Color = RING_COLORS.get(unit_type, Color(0.18, 0.83, 0.75, 0.65)) as Color
 	mat.albedo_color = col
@@ -209,6 +218,7 @@ func _build_hp_bar() -> void:
 	var bg_quad: QuadMesh = QuadMesh.new()
 	bg_quad.size = Vector2(0.95, 0.10)
 	bg.mesh = bg_quad
+	bg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var bg_mat: StandardMaterial3D = StandardMaterial3D.new()
 	bg_mat.albedo_color = Color(0.06, 0.08, 0.12, 0.85)
 	bg_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
@@ -222,6 +232,7 @@ func _build_hp_bar() -> void:
 	fill_quad.size = Vector2(0.89, 0.06)
 	hp_bar_fill.mesh = fill_quad
 	hp_bar_fill.position = Vector3(0.0, 0.0, 0.01)
+	hp_bar_fill.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var fill_mat: StandardMaterial3D = StandardMaterial3D.new()
 	fill_mat.albedo_color = Color(0.18, 0.85, 0.65)
 	fill_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
@@ -237,11 +248,12 @@ func _refresh_hp_bar() -> void:
 	hp_bar_fill.scale.x = maxf(0.01, ratio)
 
 func _physics_process(delta: float) -> void:
-	if not is_instance_valid(owner_player):
+	if not is_inside_tree() or not is_instance_valid(owner_player):
 		return
 
 	attack_cooldown = maxf(0.0, attack_cooldown - delta)
 	action_lock_timer = maxf(0.0, action_lock_timer - delta)
+	ai_timer -= delta
 
 	var p_pos: Vector3 = owner_player.global_position
 	var player_r: float = Vector2(p_pos.x, p_pos.z).length()
@@ -251,14 +263,23 @@ func _physics_process(delta: float) -> void:
 
 	if windup_timer > 0.0:
 		windup_timer = maxf(0.0, windup_timer - delta)
-		if windup_timer <= 0.0 and is_instance_valid(pending_target) and not pending_target.dead:
-			_execute_attack(pending_target)
-		pending_target = null if windup_timer <= 0.0 else pending_target
+		if windup_timer <= 0.0:
+			if is_instance_valid(pending_target) and not pending_target.dead:
+				_execute_attack(pending_target)
+			pending_target = null
 
 	var is_ranged: bool = unit_type == "mage" or unit_type == "crossbow"
-	var target: ZoneEnemy = null if in_safe else _nearest_enemy(15.5 if is_ranged else 12.5)
+	var search_lim: float = 15.5 if is_ranged else 12.5
+	if in_safe:
+		cached_target = null
+	elif ai_timer <= 0.0:
+		ai_timer = 0.22
+		cached_target = _nearest_enemy(search_lim)
+	elif cached_target != null and (not is_instance_valid(cached_target) or cached_target.dead or not cached_target.visible):
+		cached_target = null
 
-	var p_yaw: float = owner_player.model_yaw
+	var target: ZoneEnemy = cached_target
+	var p_yaw: float = owner_player.cam_yaw + PI
 	var slot_offset: Vector3 = Vector3(
 		sin(p_yaw) * form_local_z + cos(p_yaw) * form_local_x,
 		0.0,
@@ -289,7 +310,7 @@ func _physics_process(delta: float) -> void:
 	elif action_lock_timer <= 0.0:
 		var d_slot: float = Vector2(formation_pos.x - global_position.x, formation_pos.z - global_position.z).length()
 		if d_slot > 16.0:
-			global_position = Vector3(formation_pos.x, WorldData.ground_height_at(formation_pos.x, formation_pos.z) + 0.1, formation_pos.z)
+			global_position = Vector3(formation_pos.x, WorldData.get_terrain_height(formation_pos.x, formation_pos.z) + 0.05, formation_pos.z)
 			velocity = Vector3.ZERO
 		elif d_slot > 0.7:
 			want_run = d_slot > 3.6
@@ -310,17 +331,12 @@ func _physics_process(delta: float) -> void:
 		velocity.x = move_toward(velocity.x, 0.0, 28.0 * delta)
 		velocity.z = move_toward(velocity.z, 0.0, 28.0 * delta)
 
-	if not is_on_floor():
-		velocity.y -= GRAVITY * delta
+	if visual_pivot != null:
+		visual_pivot.rotation.y = model_yaw
 
-	visual_pivot.rotation.y = model_yaw
-	move_and_slide()
-
-	var terrain_y: float = WorldData.ground_height_at(global_position.x, global_position.z)
-	if global_position.y < terrain_y - 0.15:
-		global_position.y = terrain_y + 0.05
-		if velocity.y < 0.0:
-			velocity.y = 0.0
+	global_position.x += velocity.x * delta
+	global_position.z += velocity.z * delta
+	global_position.y = WorldData.get_terrain_height(global_position.x, global_position.z) + 0.02
 
 	var horiz_spd: float = Vector2(velocity.x, velocity.z).length()
 	_update_animation(horiz_spd, want_run)
@@ -355,6 +371,8 @@ func _execute_attack(target: ZoneEnemy) -> void:
 			target.take_damage(damage)
 
 func _fire_projectile(target_pos: Vector3, color: Color, is_bolt: bool, target: ZoneEnemy) -> void:
+	if not is_inside_tree():
+		return
 	var scene_root: Node = get_tree().current_scene
 	if scene_root == null:
 		return
@@ -378,37 +396,42 @@ func _fire_projectile(target_pos: Vector3, color: Color, is_bolt: bool, target: 
 	mat.emission_energy_multiplier = 2.0
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	proj.material_override = mat
+	proj.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	scene_root.add_child(proj)
 	var start_pos: Vector3 = global_position + Vector3(0.0, 1.15, 0.0)
 	var end_pos: Vector3 = target_pos + Vector3(0.0, 0.85, 0.0)
 	proj.global_position = start_pos
 	if is_bolt:
-		proj.look_at(end_pos, Vector3.UP)
-		proj.rotate_x(PI * 0.5)
+		var to_end: Vector3 = end_pos - start_pos
+		if to_end.length_squared() > 0.001 and absf(to_end.normalized().dot(Vector3.UP)) < 0.99:
+			proj.look_at(end_pos, Vector3.UP)
+			proj.rotate_x(PI * 0.5)
 
 	var dist: float = start_pos.distance_to(end_pos)
 	var travel_t: float = clampf(dist / (24.0 if is_bolt else 18.0), 0.10, 0.75)
-	var tween: Tween = create_tween()
+	var tween: Tween = proj.create_tween()
 	tween.tween_property(proj, "global_position", end_pos, travel_t)
-	tween.tween_callback(_on_proj_hit.bind(proj, target))
+	tween.tween_callback(UndeadMinion._finish_projectile.bind(proj, target, damage))
 
-func _on_proj_hit(proj: Node3D, target: ZoneEnemy) -> void:
+static func _finish_projectile(proj: Node3D, target: ZoneEnemy, dmg_amount: float) -> void:
 	if is_instance_valid(proj):
 		proj.queue_free()
 	if is_instance_valid(target) and not target.dead:
-		target.take_damage(damage)
+		target.take_damage(dmg_amount)
 
 func _nearest_enemy(limit: float) -> ZoneEnemy:
+	if not is_inside_tree():
+		return null
 	var best: ZoneEnemy = null
-	var best_d: float = limit
-	var enemies: Array[Node] = get_tree().get_nodes_in_group("enemies")
+	var best_d_sq: float = limit * limit
+	var enemies: Array[Node] = get_tree().get_nodes_in_group("active_enemies")
 	for node in enemies:
 		var enemy: ZoneEnemy = node as ZoneEnemy
-		if enemy != null and not enemy.dead and enemy.visible:
-			var d: float = global_position.distance_to(enemy.global_position)
-			if d < best_d:
-				best_d = d
+		if enemy != null and is_instance_valid(enemy) and not enemy.dead and enemy.visible:
+			var d_sq: float = global_position.distance_squared_to(enemy.global_position)
+			if d_sq < best_d_sq:
+				best_d_sq = d_sq
 				best = enemy
 	return best
 

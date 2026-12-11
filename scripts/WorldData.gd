@@ -28,6 +28,9 @@ static func get_cardinal_road_factor(theta: float, half_width_rad: float) -> flo
 	var diff: float = absf(theta - nearest)
 	return 1.0 - smoothstep_val(half_width_rad * 0.45, half_width_rad, diff)
 
+static func get_terrain_height(x: float, z: float) -> float:
+	return ground_height_at(x, z)
+
 static func ground_height_at(x: float, z: float) -> float:
 	var r: float = sqrt(x * x + z * z)
 	if r <= SAFE_ZONE_RADIUS + 0.8:
@@ -141,8 +144,8 @@ static func get_zone_specs() -> Array:
 			"accent": Color(0.85, 0.47, 0.02),
 			"min_radius": 28.0,
 			"max_radius": 268.0,
-			"miniboss_count": 4,
-			"mob_count": 48,
+			"miniboss_count": 6,
+			"mob_count": 168,
 			"normal_variants": ["bunny", "frog", "birb"],
 			"boss_variant": "mushroom_king"
 		},
@@ -161,8 +164,8 @@ static func get_zone_specs() -> Array:
 			"accent": Color(0.98, 0.45, 0.09),
 			"min_radius": 274.0,
 			"max_radius": 748.0,
-			"miniboss_count": 5,
-			"mob_count": 56,
+			"miniboss_count": 8,
+			"mob_count": 196,
 			"normal_variants": ["cactoro", "tribal", "dino", "orc"],
 			"boss_variant": "orc_skull"
 		},
@@ -181,8 +184,8 @@ static func get_zone_specs() -> Array:
 			"accent": Color(0.52, 0.80, 0.09),
 			"min_radius": 754.0,
 			"max_radius": 1228.0,
-			"miniboss_count": 5,
-			"mob_count": 56,
+			"miniboss_count": 8,
+			"mob_count": 196,
 			"normal_variants": ["fish", "frog"],
 			"boss_variant": "fish"
 		},
@@ -201,8 +204,8 @@ static func get_zone_specs() -> Array:
 			"accent": Color(0.22, 0.74, 0.97),
 			"min_radius": 1234.0,
 			"max_radius": 1708.0,
-			"miniboss_count": 5,
-			"mob_count": 52,
+			"miniboss_count": 8,
+			"mob_count": 180,
 			"normal_variants": ["ninja", "alien"],
 			"boss_variant": "demon"
 		},
@@ -221,8 +224,8 @@ static func get_zone_specs() -> Array:
 			"accent": Color(0.96, 0.25, 0.37),
 			"min_radius": 1714.0,
 			"max_radius": 2188.0,
-			"miniboss_count": 5,
-			"mob_count": 52,
+			"miniboss_count": 8,
+			"mob_count": 180,
 			"normal_variants": ["yeti", "blue_demon", "ninja", "alien"],
 			"boss_variant": "demon"
 		},
@@ -241,8 +244,8 @@ static func get_zone_specs() -> Array:
 			"accent": Color(0.18, 0.83, 0.75),
 			"min_radius": 2194.0,
 			"max_radius": 2668.0,
-			"miniboss_count": 6,
-			"mob_count": 52,
+			"miniboss_count": 9,
+			"mob_count": 180,
 			"normal_variants": ["fish", "tribal"],
 			"boss_variant": "fish"
 		}
