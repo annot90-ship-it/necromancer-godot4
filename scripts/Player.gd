@@ -306,6 +306,8 @@ func _build_camera() -> void:
 	camera.far = 68.0
 	camera.position = Vector3.ZERO
 	spring_arm.add_child(camera)
+	# Reassert the player follow camera after entering the active scene/viewport.
+	camera.make_current()
 
 func set_render_distance(far_dist: float) -> void:
 	if camera != null:
