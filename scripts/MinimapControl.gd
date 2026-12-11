@@ -9,14 +9,14 @@ var player_yaw: float = 0.0
 var entities: Array = []
 
 const BIOME_LAYERS: Array = [
-	{"r": 2916.0, "color": Color(0.66, 0.55, 0.35)},
-	{"r": 2668.0, "color": Color(0.27, 0.28, 0.26)},
-	{"r": 2188.0, "color": Color(0.28, 0.32, 0.37)},
-	{"r": 1708.0, "color": Color(0.23, 0.26, 0.31)},
-	{"r": 1228.0, "color": Color(0.11, 0.21, 0.15)},
-	{"r": 748.0, "color": Color(0.22, 0.15, 0.13)},
-	{"r": 268.0, "color": Color(0.28, 0.38, 0.18)},
-	{"r": 22.0, "color": Color(0.12, 0.18, 0.24)}
+	{"r": 2916.0, "color": Color(0.45, 0.39, 0.29)},
+	{"r": 2668.0, "color": Color(0.16, 0.22, 0.30)},
+	{"r": 2188.0, "color": Color(0.30, 0.34, 0.42)},
+	{"r": 1708.0, "color": Color(0.44, 0.48, 0.54)},
+	{"r": 1228.0, "color": Color(0.21, 0.31, 0.22)},
+	{"r": 748.0, "color": Color(0.14, 0.26, 0.16)},
+	{"r": 268.0, "color": Color(0.24, 0.40, 0.18)},
+	{"r": 22.0, "color": Color(0.14, 0.19, 0.26)}
 ]
 
 func update_data(px: float, pz: float, pyaw: float, ents: Array) -> void:

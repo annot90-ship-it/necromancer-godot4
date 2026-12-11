@@ -128,30 +128,39 @@ func _create_environment_and_lights() -> void:
 	env.background_mode = Environment.BG_SKY
 	var sky: Sky = Sky.new()
 	var sky_mat: ProceduralSkyMaterial = ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.11, 0.21, 0.37)
-	sky_mat.sky_horizon_color = Color(0.42, 0.58, 0.68)
-	sky_mat.ground_bottom_color = Color(0.08, 0.12, 0.14)
-	sky_mat.ground_horizon_color = Color(0.30, 0.44, 0.45)
-	sky_mat.sun_angle_max = 18.0
-	sky_mat.sun_curve = 0.08
+	sky_mat.sky_top_color = Color(0.10, 0.17, 0.29)
+	sky_mat.sky_horizon_color = Color(0.35, 0.46, 0.54)
+	sky_mat.ground_bottom_color = Color(0.07, 0.10, 0.13)
+	sky_mat.ground_horizon_color = Color(0.28, 0.38, 0.43)
+	sky_mat.sun_angle_max = 14.0
+	sky_mat.sun_curve = 0.12
 	sky.sky_material = sky_mat
 	env.sky = sky
+
+	# Classic WotLK 3.3.5a diffuse lighting without heavy post-processing
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.62, 0.70, 0.76)
-	env.ambient_light_energy = 0.85
+	env.ambient_light_color = Color(0.58, 0.66, 0.74)
+	env.ambient_light_energy = 0.92
+	env.ssao_enabled = false
+	env.ssr_enabled = false
+	env.sdfgi_enabled = false
+	env.glow_enabled = false
+	env.volumetric_fog_enabled = false
+
+	# Depth fog smoothly hides the 45m Distance Culling horizon
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_DEPTH
-	env.fog_light_color = Color(0.44, 0.58, 0.64)
-	env.fog_depth_begin = 65.0
-	env.fog_depth_end = 95.0
+	env.fog_light_color = Color(0.36, 0.47, 0.54)
+	env.fog_depth_begin = 30.0
+	env.fog_depth_end = 56.0
 	env.fog_aerial_perspective = 0.0
 	world_env_node.environment = env
 	add_child(world_env_node)
 
 	sun_light = DirectionalLight3D.new()
-	sun_light.rotation_degrees = Vector3(-46.0, -32.0, 0.0)
-	sun_light.light_color = Color(0.95, 0.94, 0.88)
-	sun_light.light_energy = 1.32
+	sun_light.rotation_degrees = Vector3(-44.0, -32.0, 0.0)
+	sun_light.light_color = Color(0.92, 0.91, 0.86)
+	sun_light.light_energy = 1.12
 	sun_light.shadow_enabled = false
 	add_child(sun_light)
 
@@ -200,22 +209,47 @@ func _create_terrain_mesh_and_collision() -> void:
 	var stride: int = segs + 1
 
 	var verts: Array[Vector3] = []
+	var normals: Array[Vector3] = []
 	var colors: Array[Color] = []
 	var uvs: Array[Vector2] = []
 	verts.resize(ring_count * stride)
+	normals.resize(ring_count * stride)
 	colors.resize(ring_count * stride)
 	uvs.resize(ring_count * stride)
 
+	var ao_step: float = 4.5
 	for ri: int in range(ring_count):
 		var r: float = ring_radii[ri]
 		for si: int in range(stride):
-			var angle: float = (float(si) / float(segs)) * TAU
+			var angle: float = (float(si % segs) / float(segs)) * TAU
 			var x: float = cos(angle) * r
 			var z: float = sin(angle) * r
-			var y: float = WorldData.get_terrain_height(x, z)
+			var y: float = WorldData.get_height_at(x, z)
+			var nrm: Vector3 = WorldData.get_terrain_normal_at(x, z)
+			var slope_steep: float = clampf(1.0 - nrm.y, 0.0, 1.0)
+
+			# Baked Vertex AO in valleys, crevices, canyons, and lake beds
+			var avg_nb: float = (
+				WorldData.get_height_at(x + ao_step, z)
+				+ WorldData.get_height_at(x - ao_step, z)
+				+ WorldData.get_height_at(x, z + ao_step)
+				+ WorldData.get_height_at(x, z - ao_step)
+			) * 0.25
+			var concavity: float = clampf((avg_nb - y) * 0.16, -0.05, 0.34)
+			var ao_mult: float = clampf(1.0 - concavity - slope_steep * 0.18, 0.60, 1.04)
+
+			var base_col: Color = WorldData.get_biome_color(r, x, z, y, slope_steep)
+			var lit_col: Color = Color(
+				clampf(base_col.r * ao_mult, 0.0, 1.0),
+				clampf(base_col.g * ao_mult, 0.0, 1.0),
+				clampf(base_col.b * ao_mult, 0.0, 1.0),
+				1.0
+			)
+
 			var idx: int = ri * stride + si
 			verts[idx] = Vector3(x, y, z)
-			colors[idx] = WorldData.get_biome_color(r, x, z, y)
+			normals[idx] = nrm
+			colors[idx] = lit_col
 			uvs[idx] = Vector2(x * 0.006, z * 0.006)
 
 	var st: SurfaceTool = SurfaceTool.new()
@@ -228,31 +262,37 @@ func _create_terrain_mesh_and_collision() -> void:
 			var d: int = ri * stride + (si + 1)
 
 			if ri > 0:
+				st.set_normal(normals[a])
 				st.set_color(colors[a])
 				st.set_uv(uvs[a])
 				st.add_vertex(verts[a])
 
+				st.set_normal(normals[b])
 				st.set_color(colors[b])
 				st.set_uv(uvs[b])
 				st.add_vertex(verts[b])
 
+				st.set_normal(normals[d])
 				st.set_color(colors[d])
 				st.set_uv(uvs[d])
 				st.add_vertex(verts[d])
 
+			st.set_normal(normals[b])
 			st.set_color(colors[b])
 			st.set_uv(uvs[b])
 			st.add_vertex(verts[b])
 
+			st.set_normal(normals[c])
 			st.set_color(colors[c])
 			st.set_uv(uvs[c])
 			st.add_vertex(verts[c])
 
+			st.set_normal(normals[d])
 			st.set_color(colors[d])
 			st.set_uv(uvs[d])
 			st.add_vertex(verts[d])
 
-	st.generate_normals()
+	st.index()
 	var terrain_mesh: ArrayMesh = st.commit()
 	var terrain_inst: MeshInstance3D = MeshInstance3D.new()
 	terrain_inst.name = "IslandTerrain"
@@ -264,7 +304,9 @@ func _create_terrain_mesh_and_collision() -> void:
 	terrain_mat.albedo_texture = _create_terrain_detail_texture()
 	terrain_mat.uv1_scale = Vector3(88.0, 88.0, 88.0)
 	terrain_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	terrain_mat.roughness = 0.94
+	terrain_mat.roughness = 0.96
+	terrain_mat.specular = 0.06
+	terrain_mat.metallic = 0.0
 	terrain_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	terrain_inst.material_override = terrain_mat
 	add_child(terrain_inst)
@@ -448,7 +490,9 @@ func _create_sanctuary() -> void:
 	floor_mat.albedo_color = Color(0.32, 0.38, 0.46)
 	floor_mat.albedo_texture = _create_terrain_detail_texture()
 	floor_mat.uv1_scale = Vector3(3.0, 3.0, 1.0)
-	floor_mat.roughness = 0.88
+	floor_mat.roughness = 0.94
+	floor_mat.specular = 0.08
+	floor_mat.metallic = 0.0
 	floor_inst.material_override = floor_mat
 	add_child(floor_inst)
 
@@ -483,7 +527,9 @@ func _create_sanctuary() -> void:
 	dais_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var plinth_mat: StandardMaterial3D = StandardMaterial3D.new()
 	plinth_mat.albedo_color = Color(0.58, 0.64, 0.72)
-	plinth_mat.roughness = 0.84
+	plinth_mat.roughness = 0.94
+	plinth_mat.specular = 0.08
+	plinth_mat.metallic = 0.0
 	dais_inst.material_override = plinth_mat
 	add_child(dais_inst)
 
@@ -502,7 +548,8 @@ func _create_sanctuary() -> void:
 
 	var bronze_mat: StandardMaterial3D = StandardMaterial3D.new()
 	bronze_mat.albedo_color = Color(0.85, 0.61, 0.26)
-	bronze_mat.roughness = 0.45
+	bronze_mat.roughness = 0.68
+	bronze_mat.specular = 0.16
 
 	var ember_mat: StandardMaterial3D = StandardMaterial3D.new()
 	ember_mat.albedo_color = Color(0.22, 0.78, 0.96)
@@ -701,11 +748,15 @@ func _create_ancient_ruins_and_monoliths() -> void:
 	var stone_mat: StandardMaterial3D = StandardMaterial3D.new()
 	stone_mat.albedo_color = Color(0.36, 0.38, 0.44)
 	stone_mat.albedo_texture = _create_terrain_detail_texture()
-	stone_mat.roughness = 0.88
+	stone_mat.roughness = 0.95
+	stone_mat.specular = 0.07
+	stone_mat.metallic = 0.0
 
 	var dark_stone_mat: StandardMaterial3D = StandardMaterial3D.new()
 	dark_stone_mat.albedo_color = Color(0.24, 0.27, 0.34)
-	dark_stone_mat.roughness = 0.82
+	dark_stone_mat.roughness = 0.94
+	dark_stone_mat.specular = 0.07
+	dark_stone_mat.metallic = 0.0
 
 	var rune_mat: StandardMaterial3D = StandardMaterial3D.new()
 	rune_mat.albedo_color = Color(0.22, 0.78, 0.96)
@@ -900,7 +951,9 @@ func _extract_nature_meshes(asset_id: String, spec: Dictionary) -> Array:
 		for s: int in range(dup_mesh.get_surface_count()):
 			var src_mat: Material = mi.get_active_material(s)
 			var mat: StandardMaterial3D = StandardMaterial3D.new()
-			mat.roughness = 0.84
+			mat.roughness = 0.95
+			mat.specular = 0.06
+			mat.metallic = 0.0
 			mat.vertex_color_use_as_albedo = false
 
 			var has_tex: bool = false
@@ -961,7 +1014,7 @@ func _build_nature_placements() -> Array:
 		var z: float = sin(a) * r
 		if WorldData.get_water_level_at(x, z) > -500.0:
 			return
-		if zone >= 4 and WorldData.get_mountain_trail_factor(r, a) > 0.26:
+		if zone >= 3 and WorldData.get_mountain_trail_factor(r, a) > 0.24:
 			return
 		var y: float = WorldData.get_terrain_height(x, z)
 		out.append({
@@ -975,7 +1028,7 @@ func _build_nature_placements() -> Array:
 			"collider_radius": col_r
 		})
 
-	# Zone 1: Green Foothills (3-4x dense forest, flowers, bushes, rocks; avoid lakes & roads)
+	# Zone 1: Tirisfal Hills (dense forest, flowers, bushes, rocks; avoid lakes & roads)
 	for i: int in range(360):
 		var a: float = float(i) * golden
 		if WorldData.get_cardinal_road_factor(a, 0.14) > 0.1:
@@ -1007,84 +1060,84 @@ func _build_nature_placements() -> Array:
 		var sc: float = 0.78 + float(i % 4) * 0.22
 		add_item.call("Rock_Medium_1" if i % 2 == 0 else "Rock_Medium_2", 1, r, a, sc, 1.12 * sc)
 
-	# Zone 2: Wasteland (3-4x dense dead woods, dry brush, rocks)
-	for i: int in range(360):
+	# Zone 2: Swamp / Bog (twisted marsh trees, ferns, mushrooms, mossy boulders; skip lake basins)
+	for i: int in range(420):
 		var a: float = float(i) * golden + 0.3
-		var r: float = 286.0 + float((i * 37) % 442)
-		add_item.call("DeadTree_1" if i % 2 == 0 else "DeadTree_2", 2, r, a, 0.82 + float(i % 4) * 0.15, 0.85)
-	for i: int in range(280):
+		var r: float = 282.0 + float((i * 37) % 444)
+		add_item.call("TwistedTree_1" if i % 2 == 0 else "TwistedTree_2", 2, r, a, 0.82 + float(i % 4) * 0.14, 0.90)
+	for i: int in range(460):
 		var a: float = float(i) * golden * 1.09 + 0.9
-		var r: float = 282.0 + float((i * 29) % 448)
-		add_item.call("Grass_Wispy_Tall" if i % 3 != 0 else "Bush_Common", 2, r, a, 0.86 + float(i % 3) * 0.20, 0.0)
-	for i: int in range(140):
+		var r: float = 280.0 + float((i * 29) % 450)
+		var sw_id: String = "Fern_1" if i % 3 == 0 else ("Mushroom_Common" if i % 3 == 1 else "Bush_Common")
+		add_item.call(sw_id, 2, r, a, 0.88 + float(i % 4) * 0.18, 0.0)
+	for i: int in range(120):
 		var a: float = float(i) * golden + 1.7
 		var r: float = 290.0 + float((i * 41) % 436)
-		var sc: float = 0.85 + float(i % 4) * 0.26
-		add_item.call("Rock_Medium_2" if i % 2 == 0 else "Rock_Medium_1", 2, r, a, sc, 1.18 * sc)
+		var sc: float = 0.84 + float(i % 4) * 0.24
+		add_item.call("Rock_Medium_2" if i % 2 == 0 else "Rock_Medium_1", 2, r, a, sc, 1.16 * sc)
 
-	# Zone 3: Swamp (3-4x twisted marsh trees, ferns, mushrooms, boulders; skip lake basins)
-	for i: int in range(420):
+	# Zone 3: Howling Fjord Foothills (dense pine woods, ferns, rocks off trails)
+	for i: int in range(460):
 		var a: float = float(i) * golden + 0.7
-		var r: float = 768.0 + float((i * 43) % 442)
-		add_item.call("TwistedTree_1" if i % 2 == 0 else "TwistedTree_2", 3, r, a, 0.82 + float(i % 4) * 0.14, 0.90)
-	for i: int in range(480):
+		var r: float = 766.0 + float((i * 43) % 442)
+		var p_id: String = "Pine_1" if i % 3 == 0 else ("Pine_2" if i % 3 == 1 else "Pine_3")
+		add_item.call(p_id, 3, r, a, 0.86 + float(i % 4) * 0.15, 0.85)
+	for i: int in range(440):
 		var a: float = float(i) * golden + 2.1
 		var r: float = 764.0 + float((i * 31) % 448)
-		var sw_id: String = "Fern_1" if i % 3 == 0 else ("Mushroom_Common" if i % 3 == 1 else "Bush_Common")
-		add_item.call(sw_id, 3, r, a, 0.88 + float(i % 4) * 0.18, 0.0)
-	for i: int in range(115):
+		var f_id: String = "Grass_Wispy_Tall" if i % 3 == 0 else ("Bush_Common" if i % 3 == 1 else "Fern_1")
+		add_item.call(f_id, 3, r, a, 0.90 + float(i % 3) * 0.20, 0.0)
+	for i: int in range(160):
 		var a: float = float(i) * golden + 0.2
 		var r: float = 772.0 + float((i * 47) % 432)
-		var sc: float = 0.84 + float(i % 4) * 0.24
-		add_item.call("Rock_Medium_2", 3, r, a, sc, 1.16 * sc)
+		var sc: float = 0.90 + float(i % 4) * 0.25
+		add_item.call("Rock_Medium_1" if i % 2 == 0 else "Rock_Medium_2", 3, r, a, sc, 1.18 * sc)
 
-	# Zone 4: Foothills (dense pine forests, bushes, rock ledges; trails kept clear)
-	for i: int in range(480):
+	# Zone 4: Dragonblight Plateaus & Canyons (dead & frost pines, rocks)
+	for i: int in range(360):
 		var a: float = float(i) * golden + 0.9
-		var r: float = 1245.0 + float((i * 39) % 445)
-		var p_id: String = "Pine_1" if i % 3 == 0 else ("Pine_2" if i % 3 == 1 else "Pine_3")
-		add_item.call(p_id, 4, r, a, 0.86 + float(i % 4) * 0.15, 0.85)
-	for i: int in range(440):
+		var r: float = 1246.0 + float((i * 39) % 444)
+		var d_id: String = "DeadTree_1" if i % 3 == 0 else ("DeadTree_2" if i % 3 == 1 else "Pine_3")
+		add_item.call(d_id, 4, r, a, 0.84 + float(i % 4) * 0.15, 0.85)
+	for i: int in range(300):
 		var a: float = float(i) * golden + 1.4
 		var r: float = 1244.0 + float((i * 29) % 448)
-		var f_id: String = "Grass_Wispy_Tall" if i % 3 == 0 else ("Bush_Common" if i % 3 == 1 else "Fern_1")
-		add_item.call(f_id, 4, r, a, 0.90 + float(i % 3) * 0.20, 0.0)
-	for i: int in range(180):
+		add_item.call("Grass_Wispy_Tall" if i % 2 == 0 else "Bush_Common", 4, r, a, 0.88 + float(i % 3) * 0.20, 0.0)
+	for i: int in range(190):
 		var a: float = float(i) * golden + 2.5
 		var r: float = 1250.0 + float((i * 41) % 438)
-		var sc: float = 0.92 + float(i % 4) * 0.26
-		add_item.call("Rock_Medium_1" if i % 2 == 0 else "Rock_Medium_2", 4, r, a, sc, 1.20 * sc)
+		var sc: float = 0.94 + float(i % 4) * 0.28
+		add_item.call("Rock_Medium_1" if i % 2 == 0 else "Rock_Medium_2", 4, r, a, sc, 1.22 * sc)
 
-	# Zone 5: Mountains (alpine pines & craggy rocks off walkable passes)
-	for i: int in range(360):
+	# Zone 5: Storm Peaks (alpine pines & craggy rocks off walkable passes)
+	for i: int in range(320):
 		var a: float = float(i) * golden + 0.4
 		var r: float = 1726.0 + float((i * 37) % 442)
-		add_item.call("Pine_3" if i % 2 == 0 else "Pine_2", 5, r, a, 0.84 + float(i % 4) * 0.15, 0.85)
-	for i: int in range(260):
+		add_item.call("Pine_3" if i % 2 == 0 else "DeadTree_2", 5, r, a, 0.84 + float(i % 4) * 0.15, 0.85)
+	for i: int in range(220):
 		var a: float = float(i) * golden + 1.3
 		var r: float = 1728.0 + float((i * 29) % 440)
 		add_item.call("Grass_Wispy_Tall" if i % 3 != 0 else "Bush_Common", 5, r, a, 0.92 + float(i % 3) * 0.18, 0.0)
-	for i: int in range(220):
+	for i: int in range(240):
 		var a: float = float(i) * golden + 1.9
 		var r: float = 1725.0 + float((i * 43) % 445)
-		var sc: float = 0.96 + float(i % 4) * 0.30
-		add_item.call("Rock_Medium_1" if i % 2 == 0 else "Rock_Medium_2", 5, r, a, sc, 1.24 * sc)
+		var sc: float = 0.98 + float(i % 4) * 0.30
+		add_item.call("Rock_Medium_1" if i % 2 == 0 else "Rock_Medium_2", 5, r, a, sc, 1.25 * sc)
 
-	# Zone 6: Coast (lush coastal groves, flowers, bushes; keep beach exits & coves open)
-	for i: int in range(380):
+	# Zone 6: Icecrown Terraces (dead gnarled trees & dark jagged boulders)
+	for i: int in range(340):
 		var a: float = float(i) * golden + 1.2
 		var r: float = 2210.0 + float((i * 33) % 430)
-		add_item.call("CommonTree_3" if i % 2 == 0 else "CommonTree_1", 6, r, a, 0.85 + float(i % 4) * 0.14, 0.85)
-	for i: int in range(440):
+		add_item.call("DeadTree_1" if i % 3 != 0 else "TwistedTree_1", 6, r, a, 0.85 + float(i % 4) * 0.14, 0.85)
+	for i: int in range(240):
 		var a: float = float(i) * golden + 2.6
 		var r: float = 2208.0 + float((i * 29) % 438)
-		var c_id: String = "Bush_Common_Flowers" if i % 3 == 0 else ("Grass_Wispy_Tall" if i % 3 == 1 else "Grass_Common_Tall")
-		add_item.call(c_id, 6, r, a, 0.90 + float(i % 3) * 0.20, 0.0)
-	for i: int in range(150):
+		add_item.call("Grass_Wispy_Tall" if i % 2 == 0 else "Bush_Common", 6, r, a, 0.88 + float(i % 3) * 0.18, 0.0)
+	for i: int in range(180):
 		var a: float = float(i) * golden + 0.6
 		var r: float = 2216.0 + float((i * 41) % 426)
-		var sc: float = 0.88 + float(i % 4) * 0.25
-		add_item.call("Rock_Medium_1" if i % 2 == 0 else "Rock_Medium_2", 6, r, a, sc, 1.18 * sc)
+		var sc: float = 0.92 + float(i % 4) * 0.26
+		add_item.call("Rock_Medium_2" if i % 2 == 0 else "Rock_Medium_1", 6, r, a, sc, 1.20 * sc)
 
 	return out
 
@@ -2041,8 +2094,8 @@ func _on_graphics_settings_changed(_preset: String, render_dist: float, shadows_
 		player.set_render_distance(render_dist)
 	if world_env_node != null and world_env_node.environment != null:
 		var env: Environment = world_env_node.environment
-		env.fog_depth_end = clampf(render_dist, 55.0, 200.0)
-		env.fog_depth_begin = maxf(25.0, env.fog_depth_end - 30.0)
+		env.fog_depth_end = clampf(render_dist, 48.0, 160.0)
+		env.fog_depth_begin = maxf(24.0, env.fog_depth_end - 26.0)
 	if sun_light != null:
 		sun_light.shadow_enabled = shadows_on
 	for sm: MeshInstance3D in sanctuary_shadow_meshes:

@@ -39,6 +39,8 @@ var cam_yaw: float = 0.0
 var cam_pitch: float = -0.32
 var target_zoom: float = 11.5
 var model_yaw: float = PI
+var cam_smooth_y: float = 1.65
+var cam_y_init: bool = false
 var dead: bool = false
 var respawn_timer: float = 0.0
 
@@ -72,9 +74,10 @@ func _ready() -> void:
 	add_to_group("player")
 	collision_layer = 2
 	collision_mask = 1
-	floor_max_angle = deg_to_rad(52.0)
-	floor_snap_length = 0.35
+	floor_max_angle = deg_to_rad(50.0)
+	floor_snap_length = 0.42
 	floor_stop_on_slope = true
+	floor_constant_speed = true
 	motion_mode = CharacterBody3D.MOTION_MODE_GROUNDED
 
 	var body_shape: CollisionShape3D = CollisionShape3D.new()
@@ -280,13 +283,13 @@ func _build_camera() -> void:
 	camera.current = true
 	camera.fov = 60.0
 	camera.near = 0.15
-	camera.far = 95.0
+	camera.far = 68.0
 	camera.position = Vector3.ZERO
 	spring_arm.add_child(camera)
 
 func set_render_distance(far_dist: float) -> void:
 	if camera != null:
-		camera.far = clampf(far_dist, 50.0, 200.0)
+		camera.far = clampf(far_dist, 48.0, 180.0)
 
 func release_mouse_look() -> void:
 	if mouse_look:
@@ -358,6 +361,14 @@ func _try_click_world(screen_pos: Vector2) -> void:
 				set_selected_target(enemy)
 
 func _process(delta: float) -> void:
+	if camera_pivot != null:
+		var target_cam_y: float = global_position.y + 1.65
+		if not cam_y_init or absf(target_cam_y - cam_smooth_y) > 4.0:
+			cam_smooth_y = target_cam_y
+			cam_y_init = true
+		else:
+			cam_smooth_y = lerpf(cam_smooth_y, target_cam_y, minf(1.0, delta * 16.0))
+		camera_pivot.position.y = cam_smooth_y - global_position.y
 	if spring_arm != null:
 		spring_arm.spring_length = lerpf(spring_arm.spring_length, target_zoom, minf(1.0, delta * 14.0))
 	if bone_shield_mesh != null:

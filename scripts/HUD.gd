@@ -230,6 +230,12 @@ const DEFAULT_SLOT_ORDER: Array[String] = [
 
 const NECROMANCER_GLTF_PATH: String = "res://assets/models/Necromancer.gltf"
 
+const TALENT_SIG_ORDER: Array[String] = [
+	"minion_ranks", "tank_ranks", "crossbow_ranks", "mage_ranks", "unholy_might", "legion",
+	"skull_mastery", "mana_well", "dark_crit", "bone_nova_power", "mana_efficiency", "frost_nova_skull",
+	"bone_armor", "bone_shield", "soul_harvest", "heal_mastery", "minion_vampirism", "dark_pact"
+]
+
 var slot_abilities: Array[String] = []
 var slot_buttons: Array[ActionSlotBtn] = []
 var keybinds: Dictionary = {}
@@ -341,7 +347,7 @@ var sfx_val_label: Label
 var keybind_list_box: VBoxContainer
 
 var current_gfx_preset: String = "medium"
-var current_render_dist: float = 95.0
+var current_render_dist: float = 68.0
 var current_shadows_on: bool = false
 var current_fps_limit: int = 60
 var current_music_vol: float = 0.45
@@ -356,6 +362,8 @@ var selected_bag_idx: int = -1
 
 var current_state: Dictionary = {}
 var minimap_timer: float = 0.2
+var perf_timer: float = 0.35
+var perf_label: Label
 var last_bars_sig: String = ""
 var last_action_sig: String = ""
 var last_talent_sig: String = ""
@@ -400,6 +408,15 @@ func _process(delta: float) -> void:
 		if minimap_clock_label != null:
 			var tm: Dictionary = Time.get_time_dict_from_system()
 			minimap_clock_label.text = "%02d:%02d" % [int(tm.get("hour", 12)), int(tm.get("minute", 0))]
+
+	perf_timer += delta
+	if perf_timer >= 0.35:
+		perf_timer = 0.0
+		if perf_label != null:
+			var fps_val: int = roundi(Engine.get_frames_per_second())
+			var dc_val: int = roundi(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
+			var obj_val: int = roundi(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME))
+			perf_label.text = "%d FPS · %d Draw Calls · %d Obj" % [fps_val, dc_val, obj_val]
 
 	if inventory_panel != null and inventory_panel.visible and paperdoll_model != null:
 		var t_sec: float = float(Time.get_ticks_msec()) * 0.001
@@ -682,7 +699,7 @@ func _set_modal_visible(panel: PanelContainer, is_open: bool, animate: bool = tr
 		panel.visible = true
 		panel.process_mode = Node.PROCESS_MODE_INHERIT
 		if panel == inventory_panel and paperdoll_viewport != null:
-			paperdoll_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+			paperdoll_viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
 			if paperdoll_anim_player != null and paperdoll_idle_clip != "" and not paperdoll_anim_player.is_playing():
 				paperdoll_anim_player.play(paperdoll_idle_clip)
 		if animate:
@@ -1038,6 +1055,25 @@ func _build_ui() -> void:
 	))
 	zoom_row.add_child(_make_button("Карта [M]", Vector2(82, 24), Color(0.18, 0.83, 0.75), _toggle_world_map))
 	zoom_row.add_child(_make_button("⚙", Vector2(28, 24), Color(0.65, 0.72, 0.82), _toggle_settings))
+
+	var perf_box: PanelContainer = PanelContainer.new()
+	perf_box.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	perf_box.offset_left = -222
+	perf_box.offset_right = -14
+	perf_box.offset_top = 282
+	perf_box.offset_bottom = 304
+	perf_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	perf_box.add_theme_stylebox_override("panel", _make_slot_style(Color(0.04, 0.06, 0.10, 0.78), Color(0.38, 0.42, 0.50, 0.65), 1, 5))
+	root.add_child(perf_box)
+
+	perf_label = Label.new()
+	perf_label.text = "60 FPS · 0 Draw Calls · 0 Obj"
+	perf_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	perf_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	perf_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	perf_label.add_theme_font_size_override("font_size", 10)
+	perf_label.add_theme_color_override("font_color", Color(0.76, 0.86, 0.92))
+	perf_box.add_child(perf_label)
 
 	# Bottom-left WoW Chat / Combat Log (MOUSE_FILTER_IGNORE on body so camera/world clicks pass through)
 	var chat_box: VBoxContainer = VBoxContainer.new()
@@ -1527,11 +1563,8 @@ func _compute_talent_signature() -> String:
 	var respec_c: int = int(current_state.get("respec_cost", 0))
 	var ranks: Dictionary = current_state.get("talent_ranks", {}) as Dictionary
 	var parts: PackedStringArray = PackedStringArray([str(p_level), str(pts), str(army_cnt), str(army_cap), str(respec_c)])
-	var keys: Array = ranks.keys()
-	keys.sort()
-	for k_raw in keys:
-		var k: String = str(k_raw)
-		parts.append("%s:%d" % [k, int(ranks[k])])
+	for k: String in TALENT_SIG_ORDER:
+		parts.append(str(int(ranks.get(k, 0))))
 	return "|".join(parts)
 
 func _rebuild_talent_tree() -> void:
@@ -1678,16 +1711,21 @@ func _rebuild_talent_tree() -> void:
 
 			var icon_rect: TextureRect = TextureRect.new()
 			icon_rect.texture = ItemIcons.get_talent_icon(id, b_col)
+			icon_rect.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 			icon_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-			icon_rect.offset_left = 4
-			icon_rect.offset_top = 4
-			icon_rect.offset_right = -4
-			icon_rect.offset_bottom = -4
+			icon_rect.offset_left = 3
+			icon_rect.offset_top = 3
+			icon_rect.offset_right = -3
+			icon_rect.offset_bottom = -3
 			icon_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 			icon_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 			icon_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			if cur == 0 and not can_learn:
-				icon_rect.modulate = Color(0.45, 0.48, 0.54, 0.85)
+				icon_rect.modulate = Color(0.32, 0.34, 0.40, 0.86)
+			elif cur == 0 and can_learn:
+				icon_rect.modulate = Color(0.84, 0.90, 0.88, 0.96)
+			else:
+				icon_rect.modulate = Color.WHITE
 			btn.add_child(icon_rect)
 
 			var rank_bg: PanelContainer = PanelContainer.new()
@@ -1845,7 +1883,7 @@ func _build_world_map_modal(root: Control) -> void:
 		var z_lvl: int = int(spec["level"])
 		var b_name: String = str(spec["biome_name"])
 		tp_col.add_child(_make_button("%d. %s" % [z_lvl, b_name], Vector2(230, 34), spec["accent"] as Color, _on_teleport_pressed.bind(z_lvl)))
-	tp_col.add_child(_make_button("7. Пляж острова (Боссы)", Vector2(230, 34), Color(0.96, 0.62, 0.04), _on_teleport_pressed.bind(7)))
+	tp_col.add_child(_make_button("7. Плато Цитадели (Боссы)", Vector2(230, 34), Color(0.96, 0.62, 0.04), _on_teleport_pressed.bind(7)))
 
 	_set_modal_visible(world_map_panel, false)
 
@@ -3468,15 +3506,15 @@ func _build_settings_modal(root: Control) -> void:
 func _apply_graphics_preset(preset: String) -> void:
 	current_gfx_preset = preset
 	if preset == "low":
-		current_render_dist = 65.0
+		current_render_dist = 52.0
 		current_shadows_on = false
 		current_fps_limit = 30
 	elif preset == "high":
-		current_render_dist = 145.0
+		current_render_dist = 110.0
 		current_shadows_on = true
 		current_fps_limit = 120
 	else:
-		current_render_dist = 95.0
+		current_render_dist = 68.0
 		current_shadows_on = false
 		current_fps_limit = 60
 

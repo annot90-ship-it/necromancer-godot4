@@ -104,61 +104,25 @@ static func get_item_icon(icon_key: String, accent: Color = Color(0.85, 0.85, 0.
 	_cache[cache_id] = tex
 	return tex
 
-static func get_talent_icon(talent_id: String, branch_col: Color) -> ImageTexture:
-	var cache_id: String = "talent_%s" % talent_id
+static func get_talent_icon(talent_id: String, branch_col: Color = Color.WHITE) -> Texture2D:
+	var cache_id: String = "talent_tex_%s" % talent_id
 	if _cache.has(cache_id):
-		return _cache[cache_id] as ImageTexture
+		return _cache[cache_id] as Texture2D
+
+	var path: String = "res://assets/ui/talents/%s.png" % talent_id
+	if ResourceLoader.exists(path):
+		var loaded: Texture2D = ResourceLoader.load(path) as Texture2D
+		if loaded != null:
+			_cache[cache_id] = loaded
+			return loaded
 
 	var img: Image = Image.create(32, 32, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.07, 0.09, 0.14, 1.0))
 	_draw_bg_vignette(img, branch_col)
-
-	match talent_id:
-		"minion_ranks", "legion":
-			_draw_circle(img, 16, 13, 6, Color(0.86, 0.90, 0.94))
-			_draw_rect(img, 12, 19, 8, 5, Color(0.76, 0.82, 0.86))
-			_set_px(img, 14, 13, Color(0.15, 0.88, 0.75))
-			_set_px(img, 18, 13, Color(0.15, 0.88, 0.75))
-			if talent_id == "legion":
-				_draw_rect(img, 10, 6, 12, 2, Color(0.98, 0.78, 0.24))
-		"tank_ranks", "bone_armor", "bone_shield":
-			_draw_circle(img, 16, 16, 8, Color(0.32, 0.44, 0.56))
-			_draw_circle(img, 16, 16, 5, branch_col)
-			_draw_rect(img, 14, 9, 4, 14, Color(0.88, 0.92, 0.96))
-		"crossbow_ranks":
-			_draw_line(img, 7, 16, 25, 16, Color(0.85, 0.74, 0.42))
-			_draw_line(img, 14, 7, 19, 16, Color(0.35, 0.85, 0.62))
-			_draw_line(img, 14, 25, 19, 16, Color(0.35, 0.85, 0.62))
-			_draw_circle(img, 24, 16, 2, Color(0.95, 0.98, 1.0))
-		"mage_ranks", "skull_mastery", "frost_nova_skull":
-			_draw_circle(img, 16, 16, 7, Color(0.22, 0.74, 0.98))
-			_draw_circle(img, 16, 16, 4, Color(0.85, 0.96, 1.0))
-			_set_px(img, 14, 15, Color(0.05, 0.10, 0.20))
-			_set_px(img, 18, 15, Color(0.05, 0.10, 0.20))
-		"mana_well", "mana_efficiency":
-			_draw_circle(img, 16, 18, 7, Color(0.14, 0.46, 0.94))
-			_draw_circle(img, 16, 12, 4, Color(0.36, 0.78, 1.0))
-			_draw_circle(img, 15, 14, 2, Color(0.88, 0.96, 1.0))
-		"dark_crit", "unholy_might":
-			_draw_line(img, 8, 24, 24, 8, Color(0.95, 0.80, 0.28))
-			_draw_line(img, 8, 8, 24, 24, branch_col)
-			_draw_circle(img, 16, 16, 3, Color(1.0, 0.95, 0.75))
-		"bone_nova_power":
-			for k: int in range(8):
-				var a: float = (float(k) / 8.0) * TAU
-				_draw_line(img, 16, 16, 16 + roundi(cos(a) * 10.0), 16 + roundi(sin(a) * 10.0), branch_col)
-			_draw_circle(img, 16, 16, 4, Color(0.92, 0.96, 1.0))
-		"soul_harvest", "minion_vampirism", "dark_pact", "heal_mastery":
-			_draw_circle(img, 13, 14, 4, Color(0.82, 0.18, 0.28))
-			_draw_circle(img, 19, 14, 4, Color(0.82, 0.18, 0.28))
-			_draw_rect(img, 11, 16, 10, 5, Color(0.82, 0.18, 0.28))
-			_draw_circle(img, 16, 22, 3, Color(0.96, 0.45, 0.55))
-		_:
-			_draw_circle(img, 16, 16, 7, branch_col)
-
-	var tex: ImageTexture = ImageTexture.create_from_image(img)
-	_cache[cache_id] = tex
-	return tex
+	_draw_circle(img, 16, 16, 7, branch_col)
+	var fallback_tex: ImageTexture = ImageTexture.create_from_image(img)
+	_cache[cache_id] = fallback_tex
+	return fallback_tex
 
 static func get_ability_icon(ability_id: String, accent: Color) -> ImageTexture:
 	var cache_id: String = "ability_%s" % ability_id
