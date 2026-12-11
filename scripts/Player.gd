@@ -2,187 +2,655 @@ extends CharacterBody3D
 class_name NecromancerPlayer
 
 signal stats_changed(hp: float, max_hp: float, mana: float, max_mana: float)
+signal message_logged(text: String)
 
-const MODEL := "res://assets/models/Necromancer.gltf"
-const WALK_SPEED := 6.0
-const RUN_SPEED := 9.0
-const JUMP_VELOCITY := 5.2
-var hp := 280.0
-var max_hp := 300.0
-var mana := 140.0
-var max_mana := 175.0
-var spell_power := 46.0
-var mouse_look := false
-var yaw := 0.0
-var pitch := -0.28
-var zoom := 8.0
+const MODEL_PATH: String = "res://assets/models/Necromancer.gltf"
+const WALK_SPEED: float = 7.4
+const RUN_SPEED: float = 11.4
+const JUMP_VELOCITY: float = 10.5
+const GRAVITY: float = 28.0
+
+var hp: float = 280.0
+var max_hp: float = 280.0
+var mana: float = 140.0
+var max_mana: float = 140.0
+var mana_regen: float = 5.5
+var spell_power: float = 46.0
+
+var skull_mastery_rank: int = 0
+var frost_nova_skull_rank: int = 0
+var bone_shield_rank: int = 0
+var dark_pact_rank: int = 0
+
+var mouse_look: bool = false
+var cam_yaw: float = 0.0
+var cam_pitch: float = -0.32
+var target_zoom: float = 11.5
+var model_yaw: float = PI
+var dead: bool = false
+var respawn_timer: float = 0.0
+
+var skull_cooldown: float = 0.0
+var nova_cooldown: float = 0.0
+var shield_cooldown: float = 0.0
+var heal_cooldown: float = 0.0
+var bone_shield_timer: float = 0.0
+var action_lock_timer: float = 0.0
+
+var visual_pivot: Node3D
 var model_root: Node3D
+var bone_shield_mesh: Node3D
+var camera_pivot: Node3D
 var spring_arm: SpringArm3D
 var camera: Camera3D
 var anim_player: AnimationPlayer
-var attack_cooldown := 0.0
 
 func _ready() -> void:
 	add_to_group("player")
-	var body_shape := CollisionShape3D.new()
-	var capsule := CapsuleShape3D.new()
-	capsule.radius = 0.38
-	capsule.height = 1.8
-	body_shape.shape = capsule
-	body_shape.position.y = 0.9
-	add_child(body_shape)
-	_build_visual()
-	_build_camera()
-	floor_snap_length = 0.35
+	collision_layer = 2
+	collision_mask = 1
+	floor_max_angle = deg_to_rad(55.0)
+	floor_snap_length = 0.45
+	floor_stop_on_slope = true
 	motion_mode = CharacterBody3D.MOTION_MODE_GROUNDED
 
-func _build_visual() -> void:
-	var scene := load(MODEL) as PackedScene
-	if scene:
-		model_root = scene.instantiate() as Node3D
-		add_child(model_root)
-		model_root.scale = Vector3.ONE * 1.0
-		anim_player = _find_animation_player(model_root)
-	else:
-		_add_fallback_body(Color(0.18, 0.24, 0.38))
-	if model_root:
-		model_root.position.y = 0.0
+	var body_shape: CollisionShape3D = CollisionShape3D.new()
+	var capsule: CapsuleShape3D = CapsuleShape3D.new()
+	capsule.radius = 0.42
+	capsule.height = 1.85
+	body_shape.shape = capsule
+	body_shape.position = Vector3(0.0, 0.925, 0.0)
+	add_child(body_shape)
 
-func _find_animation_player(root: Node) -> AnimationPlayer:
-	for child in root.find_children("*", "AnimationPlayer", true, false):
-		return child as AnimationPlayer
+	_build_visual()
+	_build_camera()
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT and mouse_look:
+		mouse_look = false
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+func _build_visual() -> void:
+	visual_pivot = Node3D.new()
+	visual_pivot.rotation.y = model_yaw
+	add_child(visual_pivot)
+
+	var scene: PackedScene = load(MODEL_PATH) as PackedScene
+	if scene != null:
+		model_root = scene.instantiate() as Node3D
+		if model_root != null:
+			visual_pivot.add_child(model_root)
+			_normalize_player_model(model_root, 2.05)
+			anim_player = _find_animation_player(model_root)
+			_configure_animations()
+	if model_root == null:
+		_add_fallback_body(Color(0.18, 0.24, 0.38))
+
+	_build_ground_ring()
+	_build_bone_shield_visual()
+
+func _normalize_player_model(root_node: Node3D, target_h: float) -> void:
+	var found: Array[Node] = root_node.find_children("*", "MeshInstance3D", true, false)
+	var min_y: float = 999999.0
+	var max_y: float = -999999.0
+	for child_node in found:
+		var mi: MeshInstance3D = child_node as MeshInstance3D
+		if mi == null or mi.mesh == null:
+			continue
+		var xf: Transform3D = _relative_transform(root_node, mi)
+		var aabb: AABB = mi.get_aabb()
+		for corner_idx: int in range(8):
+			var c: Vector3 = xf * aabb.get_endpoint(corner_idx)
+			min_y = minf(min_y, c.y)
+			max_y = maxf(max_y, c.y)
+	if max_y > min_y:
+		var raw_h: float = maxf(0.1, max_y - min_y)
+		var sc: float = target_h / raw_h
+		root_node.scale = Vector3.ONE * sc
+		root_node.position = Vector3(0.0, -min_y * sc, 0.0)
+	else:
+		root_node.scale = Vector3.ONE
+		root_node.position = Vector3.ZERO
+
+func _relative_transform(ancestor: Node3D, node: Node3D) -> Transform3D:
+	var xf: Transform3D = Transform3D.IDENTITY
+	var cur: Node = node
+	while cur != null and cur != ancestor:
+		if cur is Node3D:
+			xf = (cur as Node3D).transform * xf
+		cur = cur.get_parent()
+	return xf
+
+func _find_animation_player(root_node: Node) -> AnimationPlayer:
+	var found: Array[Node] = root_node.find_children("*", "AnimationPlayer", true, false)
+	for child_node in found:
+		var ap: AnimationPlayer = child_node as AnimationPlayer
+		if ap != null:
+			return ap
 	return null
 
+func _configure_animations() -> void:
+	if anim_player == null:
+		return
+	var loop_clips: Array[String] = ["Idle_Weapon", "Idle", "Walk", "Run"]
+	for clip_name: String in loop_clips:
+		if anim_player.has_animation(clip_name):
+			var anim: Animation = anim_player.get_animation(clip_name)
+			if anim != null:
+				anim.loop_mode = Animation.LOOP_LINEAR
+	var oneshot_clips: Array[String] = ["Spell1", "Staff_Attack", "Punch", "RecieveHit", "Death"]
+	for clip_name: String in oneshot_clips:
+		if anim_player.has_animation(clip_name):
+			var anim: Animation = anim_player.get_animation(clip_name)
+			if anim != null:
+				anim.loop_mode = Animation.LOOP_NONE
+	if anim_player.has_animation("Idle_Weapon"):
+		anim_player.play("Idle_Weapon")
+
 func _add_fallback_body(color: Color) -> void:
-	var mesh := MeshInstance3D.new()
-	var capsule := CapsuleMesh.new()
+	var mesh_inst: MeshInstance3D = MeshInstance3D.new()
+	var capsule: CapsuleMesh = CapsuleMesh.new()
 	capsule.radius = 0.42
 	capsule.height = 1.9
-	mesh.mesh = capsule
-	var mat := StandardMaterial3D.new()
+	mesh_inst.mesh = capsule
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
 	mat.albedo_color = color
-	mesh.material_override = mat
-	mesh.position.y = 0.95
-	add_child(mesh)
+	mesh_inst.material_override = mat
+	mesh_inst.position = Vector3(0.0, 0.95, 0.0)
+	visual_pivot.add_child(mesh_inst)
+
+func _build_ground_ring() -> void:
+	var ring_inst: MeshInstance3D = MeshInstance3D.new()
+	var torus: TorusMesh = TorusMesh.new()
+	torus.inner_radius = 0.62
+	torus.outer_radius = 0.72
+	torus.rings = 24
+	torus.ring_segments = 6
+	ring_inst.mesh = torus
+	ring_inst.position = Vector3(0.0, 0.05, 0.0)
+	ring_inst.scale = Vector3(1.0, 0.15, 1.0)
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.albedo_color = Color(0.96, 0.62, 0.04, 0.85)
+	mat.emission_enabled = true
+	mat.emission = Color(0.96, 0.62, 0.04)
+	mat.emission_energy_multiplier = 0.9
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring_inst.material_override = mat
+	add_child(ring_inst)
+
+func _build_bone_shield_visual() -> void:
+	bone_shield_mesh = Node3D.new()
+	bone_shield_mesh.position = Vector3(0.0, 1.05, -0.34)
+	bone_shield_mesh.visible = false
+	visual_pivot.add_child(bone_shield_mesh)
+
+	var bone_mat: StandardMaterial3D = StandardMaterial3D.new()
+	bone_mat.albedo_color = Color(0.92, 0.95, 0.98)
+	bone_mat.emission_enabled = true
+	bone_mat.emission = Color(0.15, 0.22, 0.32)
+	bone_mat.emission_energy_multiplier = 0.35
+
+	var spine_mesh: CylinderMesh = CylinderMesh.new()
+	spine_mesh.top_radius = 0.055
+	spine_mesh.bottom_radius = 0.065
+	spine_mesh.height = 0.14
+	for i: int in range(6):
+		var seg: MeshInstance3D = MeshInstance3D.new()
+		seg.mesh = spine_mesh
+		seg.material_override = bone_mat
+		seg.position = Vector3(0.0, -0.35 + float(i) * 0.15, -0.02 + sin(float(i) * 0.45) * 0.03)
+		bone_shield_mesh.add_child(seg)
+
+	var rib_mesh: TorusMesh = TorusMesh.new()
+	rib_mesh.inner_radius = 0.22
+	rib_mesh.outer_radius = 0.29
+	rib_mesh.rings = 14
+	rib_mesh.ring_segments = 6
+	for i: int in range(4):
+		var rib: MeshInstance3D = MeshInstance3D.new()
+		rib.mesh = rib_mesh
+		rib.material_override = bone_mat
+		rib.position = Vector3(0.0, -0.22 + float(i) * 0.17, 0.14)
+		rib.scale = Vector3(1.15, 0.35, 0.85)
+		bone_shield_mesh.add_child(rib)
+
+	var core_inst: MeshInstance3D = MeshInstance3D.new()
+	var core_sphere: SphereMesh = SphereMesh.new()
+	core_sphere.radius = 0.09
+	core_sphere.height = 0.18
+	core_inst.mesh = core_sphere
+	var core_mat: StandardMaterial3D = StandardMaterial3D.new()
+	core_mat.albedo_color = Color(0.22, 0.74, 0.97)
+	core_mat.emission_enabled = true
+	core_mat.emission = Color(0.22, 0.74, 0.97)
+	core_mat.emission_energy_multiplier = 1.5
+	core_inst.material_override = core_mat
+	core_inst.position = Vector3(0.0, 0.1, -0.09)
+	bone_shield_mesh.add_child(core_inst)
 
 func _build_camera() -> void:
+	camera_pivot = Node3D.new()
+	camera_pivot.position = Vector3(0.0, 1.65, 0.0)
+	camera_pivot.rotation.y = cam_yaw
+	add_child(camera_pivot)
+
 	spring_arm = SpringArm3D.new()
-	spring_arm.spring_length = zoom
-	spring_arm.margin = 0.2
-	spring_arm.position = Vector3(0, 1.65, 0)
-	spring_arm.rotation.x = pitch
-	add_child(spring_arm)
+	spring_arm.spring_length = target_zoom
+	spring_arm.margin = 0.35
+	spring_arm.collision_mask = 1
+	spring_arm.add_excluded_object(get_rid())
+	spring_arm.rotation.x = cam_pitch
+	camera_pivot.add_child(spring_arm)
+
 	camera = Camera3D.new()
 	camera.current = true
-	camera.fov = 70.0
+	camera.fov = 60.0
+	camera.near = 0.15
+	camera.far = 360.0
+	camera.position = Vector3.ZERO
 	spring_arm.add_child(camera)
-	camera.position = Vector3(0, 0, 0)
+
+func release_mouse_look() -> void:
+	if mouse_look:
+		mouse_look = false
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb: InputEventMouseButton = event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_RIGHT and not mb.pressed:
+			release_mouse_look()
+	elif event is InputEventMouseMotion and mouse_look:
+		var mm: InputEventMouseMotion = event as InputEventMouseMotion
+		cam_yaw -= mm.relative.x * 0.0045
+		cam_pitch = clampf(cam_pitch - mm.relative.y * 0.0035, -1.05, 0.28)
+		camera_pivot.rotation.y = cam_yaw
+		spring_arm.rotation.x = cam_pitch
+		model_yaw = cam_yaw + PI
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
-		if event.button_index == MOUSE_BUTTON_RIGHT:
-			mouse_look = event.pressed
-			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if mouse_look else Input.MOUSE_MODE_VISIBLE
-		elif event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			zoom = maxf(3.0, zoom - 0.65)
-			var zoom_tween := create_tween()
-			zoom_tween.tween_property(spring_arm, "spring_length", zoom, 0.18)
-		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			zoom = minf(15.0, zoom + 0.65)
-			var zoom_tween := create_tween()
-			zoom_tween.tween_property(spring_arm, "spring_length", zoom, 0.18)
-	elif event is InputEventMouseMotion and mouse_look:
-		yaw -= event.relative.x * 0.004
-		pitch = clampf(pitch - event.relative.y * 0.003, -0.95, 0.25)
-		rotation.y = yaw
-		spring_arm.rotation.x = pitch
+		var mb: InputEventMouseButton = event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
+			mouse_look = true
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+			model_yaw = cam_yaw + PI
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
+			target_zoom = maxf(3.2, target_zoom - 0.95)
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
+			target_zoom = minf(22.0, target_zoom + 0.95)
+
+func _process(delta: float) -> void:
+	if spring_arm != null:
+		spring_arm.spring_length = lerpf(spring_arm.spring_length, target_zoom, minf(1.0, delta * 14.0))
+	if bone_shield_mesh != null:
+		bone_shield_mesh.visible = bone_shield_timer > 0.0 and not dead
+		if bone_shield_mesh.visible:
+			bone_shield_mesh.position.y = 1.05 + sin(Time.get_ticks_msec() * 0.005) * 0.04
 
 func _physics_process(delta: float) -> void:
+	skull_cooldown = maxf(0.0, skull_cooldown - delta)
+	nova_cooldown = maxf(0.0, nova_cooldown - delta)
+	shield_cooldown = maxf(0.0, shield_cooldown - delta)
+	heal_cooldown = maxf(0.0, heal_cooldown - delta)
+	bone_shield_timer = maxf(0.0, bone_shield_timer - delta)
+	action_lock_timer = maxf(0.0, action_lock_timer - delta)
+
+	if dead:
+		respawn_timer -= delta
+		if respawn_timer <= 0.0:
+			dead = false
+			hp = max_hp
+			mana = max_mana
+			global_position = Vector3(0.0, WorldData.ground_height_at(0.0, 0.0) + 0.1, 0.0)
+			velocity = Vector3.ZERO
+			_play_clip("Idle_Weapon", 1.0)
+			message_logged.emit("Некромант возрождён в Святилище")
+		stats_changed.emit(hp, max_hp, mana, max_mana)
+		return
+
+	var radial_dist: float = Vector2(global_position.x, global_position.z).length()
+	var in_safe: bool = radial_dist <= WorldData.SAFE_ZONE_RADIUS
+	var regen_mult: float = 2.2 if in_safe else 1.0
+	mana = minf(max_mana, mana + mana_regen * regen_mult * delta)
+	if in_safe and hp < max_hp:
+		hp = minf(max_hp, hp + 22.0 * delta)
+
 	if not is_on_floor():
-		velocity.y -= 18.0 * delta
-	if Input.is_action_just_pressed("jump") and is_on_floor():
+		velocity.y -= GRAVITY * delta
+	elif Input.is_action_just_pressed("jump"):
 		velocity.y = JUMP_VELOCITY
-	var input := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
-	var direction := (global_transform.basis * Vector3(input.x, 0, input.y)).normalized()
-	var speed := RUN_SPEED if Input.is_key_pressed(KEY_SHIFT) else WALK_SPEED
-	if direction:
-		velocity.x = direction.x * speed
-		velocity.z = direction.z * speed
+
+	var input_vec: Vector2 = Input.get_vector("move_left", "move_right", "move_forward", "move_back")
+	var cam_basis: Basis = Basis(Vector3.UP, cam_yaw)
+	var direction: Vector3 = cam_basis * Vector3(input_vec.x, 0.0, input_vec.y)
+	direction.y = 0.0
+	if direction.length_squared() > 0.0001:
+		direction = direction.normalized()
 	else:
-		velocity.x = move_toward(velocity.x, 0.0, speed * 7.0 * delta)
-		velocity.z = move_toward(velocity.z, 0.0, speed * 7.0 * delta)
+		direction = Vector3.ZERO
+
+	var is_sprinting: bool = Input.is_action_pressed("sprint") or Input.is_key_pressed(KEY_SHIFT)
+	var shield_boost: float = 1.18 if bone_shield_timer > 0.0 else 1.0
+	var target_speed: float = (RUN_SPEED if is_sprinting else WALK_SPEED) * shield_boost
+
+	if direction != Vector3.ZERO:
+		velocity.x = direction.x * target_speed
+		velocity.z = direction.z * target_speed
+		if not mouse_look:
+			var desired_yaw: float = atan2(direction.x, direction.z)
+			model_yaw = lerp_angle(model_yaw, desired_yaw, minf(1.0, delta * 12.0))
+	else:
+		velocity.x = move_toward(velocity.x, 0.0, target_speed * 8.0 * delta)
+		velocity.z = move_toward(velocity.z, 0.0, target_speed * 8.0 * delta)
+
+	if mouse_look:
+		model_yaw = lerp_angle(model_yaw, cam_yaw + PI, minf(1.0, delta * 18.0))
+	visual_pivot.rotation.y = model_yaw
+
 	move_and_slide()
-	_update_animation(Vector2(velocity.x, velocity.z).length())
-	mana = minf(max_mana, mana + 5.5 * delta)
+
+	# Keep inside island shore boundary and prevent falling below terrain surface
+	var pos_xz: Vector2 = Vector2(global_position.x, global_position.z)
+	if pos_xz.length() > WorldData.ARENA_RADIUS - 2.0:
+		var clamped_xz: Vector2 = pos_xz.normalized() * (WorldData.ARENA_RADIUS - 2.0)
+		global_position.x = clamped_xz.x
+		global_position.z = clamped_xz.y
+	var terrain_y: float = WorldData.ground_height_at(global_position.x, global_position.z)
+	if global_position.y < terrain_y - 0.15:
+		global_position.y = terrain_y + 0.05
+		if velocity.y < 0.0:
+			velocity.y = 0.0
+
+	var horiz_speed: float = Vector2(velocity.x, velocity.z).length()
+	_update_movement_animation(horiz_speed, is_sprinting)
 	stats_changed.emit(hp, max_hp, mana, max_mana)
 
-func _update_animation(actual_speed: float) -> void:
-	if not anim_player:
+func _update_movement_animation(actual_speed: float, is_sprinting: bool) -> void:
+	if anim_player == null or action_lock_timer > 0.0:
 		return
-	var moving := actual_speed > 0.25
-	var clip := "MovementBasic_Running_A" if actual_speed > 6.5 else "MovementBasic_Walking_A"
+	var moving: bool = actual_speed > 0.35
 	if not moving:
-		clip = "Idle_Weapon"
-	if anim_player.has_animation(clip):
-		if anim_player.current_animation != clip:
-			anim_player.play(clip)
-		if moving:
-			var nominal := 3.0 if clip.contains("Walking") else 5.0
-			anim_player.speed_scale = clampf(actual_speed / nominal, 0.65, 2.2)
+		_play_clip("Idle_Weapon", 1.0)
+		return
+	if is_sprinting or actual_speed > 8.6:
+		_play_clip("Run", clampf(actual_speed / 7.2, 0.85, 1.55))
+	else:
+		_play_clip("Walk", clampf(actual_speed / 4.2, 0.85, 1.65))
+
+func _play_clip(clip_name: String, speed_scale: float = 1.0, force_restart: bool = false) -> void:
+	if anim_player == null:
+		return
+	var target_clip: String = clip_name
+	if not anim_player.has_animation(target_clip):
+		if target_clip == "Walk" and anim_player.has_animation("Run"):
+			target_clip = "Run"
+		elif anim_player.has_animation("Idle_Weapon"):
+			target_clip = "Idle_Weapon"
+		elif anim_player.has_animation("Idle"):
+			target_clip = "Idle"
 		else:
-			anim_player.speed_scale = 1.0
+			return
+	if force_restart or anim_player.current_animation != target_clip or not anim_player.is_playing():
+		anim_player.play(target_clip, 0.14)
+	anim_player.speed_scale = speed_scale
+
+func play_cast_animation() -> void:
+	action_lock_timer = 0.42
+	_play_clip("Spell1", 1.35, true)
 
 func take_damage(amount: float) -> void:
-	hp = maxf(0.0, hp - amount)
+	if dead:
+		return
+	var r: float = Vector2(global_position.x, global_position.z).length()
+	if r <= WorldData.SAFE_ZONE_RADIUS:
+		return
+	var final_dmg: float = amount
+	if bone_shield_timer > 0.0:
+		var reduction: float = 0.55 if bone_shield_rank >= 2 else 0.45
+		final_dmg *= (1.0 - reduction)
+	hp = maxf(0.0, hp - maxf(1.0, final_dmg))
+	if hp <= 0.0:
+		dead = true
+		respawn_timer = 2.5
+		_play_clip("Death", 1.0, true)
+		message_logged.emit("Некромант пал! Возрождение в Святилище...")
+	elif action_lock_timer <= 0.0:
+		action_lock_timer = 0.25
+		_play_clip("RecieveHit", 1.2, true)
 	stats_changed.emit(hp, max_hp, mana, max_mana)
 
 func spend_mana(amount: float) -> bool:
+	var r: float = Vector2(global_position.x, global_position.z).length()
+	if r <= WorldData.SAFE_ZONE_RADIUS:
+		return true
 	if mana < amount:
+		message_logged.emit("Недостаточно маны!")
 		return false
 	mana -= amount
 	return true
 
 func cast_skull() -> void:
-	if not spend_mana(18.0):
+	if dead or skull_cooldown > 0.0:
 		return
-	var target := _nearest_enemy(22.0)
-	if target:
-		target.take_damage(spell_power * 1.15)
-		_spawn_projectile(target.global_position, Color(0.2, 0.65, 1.0))
+	var cost: float = maxf(6.0, 12.0 - float(skull_mastery_rank) * 2.0)
+	if not spend_mana(cost):
+		return
+	skull_cooldown = 0.6
+	play_cast_animation()
+
+	var target: ZoneEnemy = _nearest_enemy(24.0)
+	var target_pos: Vector3
+	if target != null:
+		target_pos = target.global_position
+		var dir: Vector3 = target_pos - global_position
+		model_yaw = atan2(dir.x, dir.z)
+		visual_pivot.rotation.y = model_yaw
+	else:
+		var forward_dir: Vector3 = Vector3(sin(model_yaw), 0.0, cos(model_yaw))
+		target_pos = global_position + forward_dir * 16.0
+
+	var dmg: float = spell_power * 1.15
+	_spawn_blue_skull_projectile(target, target_pos, dmg)
 	stats_changed.emit(hp, max_hp, mana, max_mana)
 
 func cast_bone_blast() -> void:
-	if not spend_mana(32.0):
+	if dead or nova_cooldown > 0.0:
 		return
-	for enemy in get_tree().get_nodes_in_group("enemies"):
-		if enemy is Node3D and global_position.distance_to(enemy.global_position) < 7.0:
-			enemy.take_damage(spell_power * 0.75)
+	if not spend_mana(26.0):
+		return
+	nova_cooldown = 6.0
+	play_cast_animation()
+	_spawn_pulse_ring(global_position, Color(0.51, 0.55, 0.97), 7.5)
+
+	var dmg: float = spell_power * 1.45
+	var hit_total: float = 0.0
+	var enemies: Array[Node] = get_tree().get_nodes_in_group("enemies")
+	for enemy_node in enemies:
+		var enemy: ZoneEnemy = enemy_node as ZoneEnemy
+		if enemy != null and not enemy.dead and global_position.distance_to(enemy.global_position) <= 7.8:
+			enemy.apply_slow(4.0)
+			enemy.take_damage(dmg)
+			hit_total += dmg
+	if dark_pact_rank > 0 and hit_total > 0.0:
+		hp = minf(max_hp, hp + hit_total * (0.15 * float(dark_pact_rank)))
 	stats_changed.emit(hp, max_hp, mana, max_mana)
 
-func _nearest_enemy(max_distance: float) -> Node3D:
-	var best: Node3D
-	var best_d := max_distance
-	for node in get_tree().get_nodes_in_group("enemies"):
-		if node is Node3D:
-			var d := global_position.distance_to(node.global_position)
+func cast_bone_shield() -> void:
+	if dead:
+		return
+	if bone_shield_rank <= 0:
+		message_logged.emit("Сначала изучите талант «Костяной щит» [N]!")
+		return
+	if shield_cooldown > 0.0:
+		return
+	if not spend_mana(18.0):
+		return
+	shield_cooldown = 12.0
+	bone_shield_timer = 6.5
+	_spawn_pulse_ring(global_position, Color(0.88, 0.92, 0.98), 3.6)
+	message_logged.emit("Костяной щит активен!")
+	stats_changed.emit(hp, max_hp, mana, max_mana)
+
+func cast_dark_heal() -> void:
+	if dead or heal_cooldown > 0.0:
+		return
+	if not spend_mana(22.0):
+		return
+	heal_cooldown = 8.0
+	play_cast_animation()
+	var heal_amt: float = max_hp * 0.35 + spell_power * 0.8
+	hp = minf(max_hp, hp + heal_amt)
+	var minions: Array[Node] = get_tree().get_nodes_in_group("minions")
+	for ally_node in minions:
+		var minion: UndeadMinion = ally_node as UndeadMinion
+		if minion != null:
+			minion.heal(minion.max_hp * 0.45)
+	_spawn_pulse_ring(global_position, Color(0.29, 0.87, 0.50), 4.4)
+	message_logged.emit("Тёмное лечение применено")
+	stats_changed.emit(hp, max_hp, mana, max_mana)
+
+func _nearest_enemy(max_distance: float) -> ZoneEnemy:
+	var best: ZoneEnemy = null
+	var best_d: float = max_distance
+	var enemies: Array[Node] = get_tree().get_nodes_in_group("enemies")
+	for node in enemies:
+		var enemy: ZoneEnemy = node as ZoneEnemy
+		if enemy != null and not enemy.dead and enemy.visible:
+			var d: float = global_position.distance_to(enemy.global_position)
 			if d < best_d:
 				best_d = d
-				best = node
+				best = enemy
 	return best
 
-func _spawn_projectile(target: Vector3, color: Color) -> void:
-	var orb := MeshInstance3D.new()
-	var mesh := SphereMesh.new()
-	mesh.radius = 0.16
-	mesh.height = 0.32
-	orb.mesh = mesh
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = color
+func _spawn_blue_skull_projectile(target: ZoneEnemy, target_pos: Vector3, dmg: float) -> void:
+	var skull_root: Node3D = Node3D.new()
+	var bone_mat: StandardMaterial3D = StandardMaterial3D.new()
+	bone_mat.albedo_color = Color(0.88, 0.95, 1.0)
+	bone_mat.emission_enabled = true
+	bone_mat.emission = Color(0.05, 0.52, 0.92)
+	bone_mat.emission_energy_multiplier = 1.4
+
+	var eye_mat: StandardMaterial3D = StandardMaterial3D.new()
+	eye_mat.albedo_color = Color(0.22, 0.78, 1.0)
+	eye_mat.emission_enabled = true
+	eye_mat.emission = Color(0.22, 0.78, 1.0)
+	eye_mat.emission_energy_multiplier = 2.4
+
+	var flame_mat: StandardMaterial3D = StandardMaterial3D.new()
+	flame_mat.albedo_color = Color(0.15, 0.65, 1.0, 0.78)
+	flame_mat.emission_enabled = true
+	flame_mat.emission = Color(0.15, 0.65, 1.0)
+	flame_mat.emission_energy_multiplier = 2.0
+	flame_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+
+	var cranium: MeshInstance3D = MeshInstance3D.new()
+	var sphere: SphereMesh = SphereMesh.new()
+	sphere.radius = 0.28
+	sphere.height = 0.56
+	cranium.mesh = sphere
+	cranium.material_override = bone_mat
+	skull_root.add_child(cranium)
+
+	var jaw: MeshInstance3D = MeshInstance3D.new()
+	var jaw_box: BoxMesh = BoxMesh.new()
+	jaw_box.size = Vector3(0.28, 0.16, 0.28)
+	jaw.mesh = jaw_box
+	jaw.position = Vector3(0.0, -0.20, 0.10)
+	jaw.material_override = bone_mat
+	skull_root.add_child(jaw)
+
+	var eye_mesh: SphereMesh = SphereMesh.new()
+	eye_mesh.radius = 0.06
+	eye_mesh.height = 0.12
+	var eye_sides: Array[int] = [-1, 1]
+	for side: int in eye_sides:
+		var eye: MeshInstance3D = MeshInstance3D.new()
+		eye.mesh = eye_mesh
+		eye.position = Vector3(float(side) * 0.10, 0.04, 0.25)
+		eye.material_override = eye_mat
+		skull_root.add_child(eye)
+
+	var trail: MeshInstance3D = MeshInstance3D.new()
+	var cone: CylinderMesh = CylinderMesh.new()
+	cone.top_radius = 0.02
+	cone.bottom_radius = 0.28
+	cone.height = 0.95
+	trail.mesh = cone
+	trail.rotation.x = PI * 0.5
+	trail.position = Vector3(0.0, 0.0, -0.48)
+	trail.material_override = flame_mat
+	skull_root.add_child(trail)
+
+	var scene_root: Node = get_tree().current_scene
+	if scene_root == null:
+		skull_root.queue_free()
+		return
+	scene_root.add_child(skull_root)
+	var start_pos: Vector3 = global_position + Vector3(0.0, 1.35, 0.0)
+	var end_pos: Vector3 = target_pos + Vector3(0.0, 1.0, 0.0)
+	skull_root.global_position = start_pos
+	skull_root.look_at(end_pos, Vector3.UP)
+	skull_root.rotate_y(PI)
+
+	var dist: float = start_pos.distance_to(end_pos)
+	var travel_time: float = clampf(dist / 22.0, 0.12, 0.75)
+	var tween: Tween = create_tween()
+	tween.tween_property(skull_root, "global_position", end_pos, travel_time)
+	tween.tween_callback(_on_skull_impact.bind(skull_root, target, end_pos, dmg))
+
+func _on_skull_impact(skull_root: Node3D, target: ZoneEnemy, impact_pos: Vector3, dmg: float) -> void:
+	if is_instance_valid(skull_root):
+		skull_root.queue_free()
+	var hit_total: float = 0.0
+	if target != null and is_instance_valid(target) and not target.dead:
+		target.take_damage(dmg)
+		hit_total += dmg
+	if frost_nova_skull_rank > 0:
+		_spawn_pulse_ring(impact_pos, Color(0.22, 0.74, 0.97), 4.5)
+		var enemies: Array[Node] = get_tree().get_nodes_in_group("enemies")
+		for node in enemies:
+			var other: ZoneEnemy = node as ZoneEnemy
+			if other != null and not other.dead and other != target:
+				if other.global_position.distance_to(impact_pos) <= 4.6:
+					other.apply_slow(3.0)
+					var splash: float = dmg * 0.55
+					other.take_damage(splash)
+					hit_total += splash
+	else:
+		_spawn_pulse_ring(impact_pos, Color(0.22, 0.74, 0.97), 1.6)
+	if dark_pact_rank > 0 and hit_total > 0.0:
+		hp = minf(max_hp, hp + hit_total * (0.15 * float(dark_pact_rank)))
+
+func _spawn_pulse_ring(center: Vector3, color: Color, max_radius: float) -> void:
+	var scene_root: Node = get_tree().current_scene
+	if scene_root == null:
+		return
+	var ring: MeshInstance3D = MeshInstance3D.new()
+	var torus: TorusMesh = TorusMesh.new()
+	torus.inner_radius = 0.82
+	torus.outer_radius = 1.0
+	torus.rings = 24
+	torus.ring_segments = 6
+	ring.mesh = torus
+	ring.scale = Vector3(0.3, 0.15, 0.3)
+
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.albedo_color = Color(color.r, color.g, color.b, 0.85)
 	mat.emission_enabled = true
 	mat.emission = color
-	orb.material_override = mat
-	get_tree().current_scene.add_child(orb)
-	orb.global_position = global_position + Vector3.UP * 1.4
-	var tween := create_tween()
-	tween.tween_property(orb, "global_position", target + Vector3.UP, 0.22)
-	tween.tween_callback(orb.queue_free)
+	mat.emission_energy_multiplier = 1.6
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring.material_override = mat
+
+	scene_root.add_child(ring)
+	var gy: float = WorldData.ground_height_at(center.x, center.z)
+	ring.global_position = Vector3(center.x, gy + 0.12, center.z)
+
+	var tween: Tween = create_tween()
+	tween.set_parallel(true)
+	tween.tween_property(ring, "scale", Vector3(max_radius, 0.15, max_radius), 0.48)
+	tween.tween_property(mat, "albedo_color:a", 0.0, 0.48)
+	tween.chain().tween_callback(ring.queue_free)

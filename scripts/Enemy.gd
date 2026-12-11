@@ -1,100 +1,528 @@
 extends CharacterBody3D
 class_name ZoneEnemy
 
-var enemy_name := "Степной хищник"
-var max_hp := 80.0
-var hp := 80.0
-var damage := 10.0
-var move_speed := 3.2
-var attack_range := 2.0
-var attack_cooldown := 0.0
-var boss := false
-var hp_bar: ProgressBar
-var label: Label3D
-var visual: Node3D
+signal died(enemy: ZoneEnemy)
 
-func configure(title: String, health: float, hit_damage: float, speed: float, is_boss: bool, tint: Color) -> void:
-	enemy_name = title
-	max_hp = health
-	hp = health
-	damage = hit_damage
-	move_speed = speed
-	boss = is_boss
-	_build_visual(tint)
+const GRAVITY: float = 28.0
+
+var enemy_name: String = "Степной хищник"
+var zone_level: int = 1
+var tier: String = "medium"
+var xp_reward: int = 30
+var max_hp: float = 80.0
+var hp: float = 80.0
+var damage: float = 10.0
+var move_speed: float = 4.4
+var attack_range: float = 2.0
+var attack_interval: float = 1.3
+var is_ranged: bool = false
+var is_boss: bool = false
+var is_miniboss: bool = false
+var model_path: String = ""
+var target_height: float = 1.5
+var hover_offset: float = 0.0
+var fallback_color: Color = Color(0.55, 0.75, 0.35)
+var tier_color: Color = Color(0.22, 0.74, 0.97)
+var tier_scale: float = 1.0
+
+var home_pos: Vector3 = Vector3.ZERO
+var dead: bool = false
+var respawn_timer: float = 0.0
+var attack_cooldown: float = 0.0
+var slow_timer: float = 0.0
+var hit_flash_timer: float = 0.0
+var attack_anim_timer: float = 0.0
+var model_yaw: float = 0.0
+
+var visual_pivot: Node3D
+var model_root: Node3D
+var anim_player: AnimationPlayer
+var clip_idle: String = ""
+var clip_move: String = ""
+var clip_attack: String = ""
+var clip_hit: String = ""
+var clip_death: String = ""
+
+var hp_bar_holder: Node3D
+var hp_bar_fill: MeshInstance3D
+var name_label: Label3D
+var ring_mesh: MeshInstance3D
+var body_collider: CollisionShape3D
+
+func configure(config: Dictionary) -> void:
+	enemy_name = str(config.get("name", "Монстр"))
+	zone_level = int(config.get("zone_level", 1))
+	tier = str(config.get("tier", "medium"))
+	xp_reward = int(config.get("xp_reward", 30))
+	max_hp = float(config.get("hp", 80.0))
+	hp = max_hp
+	damage = float(config.get("damage", 10.0))
+	move_speed = float(config.get("speed", 4.4))
+	attack_range = float(config.get("attack_range", 2.0))
+	attack_interval = float(config.get("attack_cooldown", 1.3))
+	is_ranged = bool(config.get("is_ranged", false))
+	is_boss = tier == "boss"
+	is_miniboss = tier == "miniboss"
+	model_path = str(config.get("model_path", ""))
+	target_height = float(config.get("height", 1.5))
+	hover_offset = float(config.get("hover", 0.0))
+	fallback_color = config.get("color", Color(0.55, 0.75, 0.35)) as Color
+	tier_color = config.get("tier_color", Color(0.22, 0.74, 0.97)) as Color
+	tier_scale = float(config.get("tier_scale", 1.0))
 
 func _ready() -> void:
 	add_to_group("enemies")
-	floor_snap_length = 0.3
-	if visual == null:
-		_build_visual(Color(0.48, 0.28, 0.18))
+	collision_layer = 4
+	collision_mask = 1
+	floor_max_angle = deg_to_rad(55.0)
+	floor_snap_length = 0.4
+	floor_stop_on_slope = true
+	motion_mode = CharacterBody3D.MOTION_MODE_GROUNDED
+	home_pos = global_position
 
-func _build_visual(tint: Color) -> void:
-	visual = Node3D.new()
-	add_child(visual)
-	var body := MeshInstance3D.new()
-	var mesh := CapsuleMesh.new()
-	mesh.radius = 0.62 if boss else 0.42
-	mesh.height = 2.4 if boss else 1.55
-	body.mesh = mesh
-	body.position.y = mesh.height * 0.5
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = tint
-	mat.roughness = 0.9
+	body_collider = CollisionShape3D.new()
+	var cap: CapsuleShape3D = CapsuleShape3D.new()
+	cap.radius = clampf(0.45 * tier_scale, 0.35, 1.15)
+	cap.height = clampf(target_height * tier_scale, 1.1, 4.2)
+	body_collider.shape = cap
+	body_collider.position = Vector3(0.0, cap.height * 0.5, 0.0)
+	add_child(body_collider)
+
+	_build_visual()
+
+func _build_visual() -> void:
+	visual_pivot = Node3D.new()
+	add_child(visual_pivot)
+
+	var loaded_ok: bool = false
+	if model_path != "" and ResourceLoader.exists(model_path):
+		var packed: PackedScene = load(model_path) as PackedScene
+		if packed != null:
+			model_root = packed.instantiate() as Node3D
+			if model_root != null:
+				visual_pivot.add_child(model_root)
+				_normalize_fbx_model(model_root)
+				anim_player = _find_anim(model_root)
+				_map_animations()
+				loaded_ok = true
+
+	if not loaded_ok:
+		_build_fallback_mesh()
+
+	_build_tier_ring()
+	if is_boss or is_miniboss:
+		_build_boss_crown()
+	_build_nameplate_and_hp()
+
+func _normalize_fbx_model(root_node: Node3D) -> void:
+	var meshes: Array[MeshInstance3D] = []
+	var found: Array[Node] = root_node.find_children("*", "MeshInstance3D", true, false)
+	for child_node in found:
+		var mi: MeshInstance3D = child_node as MeshInstance3D
+		if mi != null and mi.mesh != null:
+			meshes.append(mi)
+
+	var min_y: float = 999999.0
+	var max_y: float = -999999.0
+	for mi: MeshInstance3D in meshes:
+		_brighten_mesh_materials(mi)
+		var xf: Transform3D = _relative_transform(root_node, mi)
+		var aabb: AABB = mi.get_aabb()
+		for corner_idx: int in range(8):
+			var c: Vector3 = xf * aabb.get_endpoint(corner_idx)
+			min_y = minf(min_y, c.y)
+			max_y = maxf(max_y, c.y)
+
+	var raw_h: float = maxf(0.05, max_y - min_y) if max_y > min_y else 1.5
+	var desired_h: float = target_height * tier_scale
+	var scale_factor: float = desired_h / raw_h
+	root_node.scale = Vector3.ONE * scale_factor
+
+	if max_y > min_y:
+		root_node.position.y = (-min_y * scale_factor) + hover_offset
+	else:
+		root_node.position.y = hover_offset
+
+func _relative_transform(ancestor: Node3D, node: Node3D) -> Transform3D:
+	var xf: Transform3D = Transform3D.IDENTITY
+	var cur: Node = node
+	while cur != null and cur != ancestor:
+		if cur is Node3D:
+			xf = (cur as Node3D).transform * xf
+		cur = cur.get_parent()
+	return xf
+
+func _brighten_mesh_materials(mi: MeshInstance3D) -> void:
+	var surf_count: int = mi.get_surface_override_material_count()
+	if surf_count <= 0 and mi.mesh != null:
+		surf_count = mi.mesh.get_surface_count()
+	for s: int in range(surf_count):
+		var src_mat: Material = mi.get_active_material(s)
+		var mat: StandardMaterial3D = StandardMaterial3D.new()
+		mat.roughness = 0.72
+		mat.metallic = 0.08
+		mat.vertex_color_use_as_albedo = false
+
+		var has_tex: bool = false
+		var src_col: Color = Color.BLACK
+		if src_mat is BaseMaterial3D:
+			var base: BaseMaterial3D = src_mat as BaseMaterial3D
+			if base.albedo_texture != null:
+				mat.albedo_texture = base.albedo_texture
+				mat.albedo_color = Color.WHITE
+				has_tex = true
+			src_col = base.albedo_color
+
+		if not has_tex:
+			var brightness: float = src_col.r + src_col.g + src_col.b
+			var chosen: Color = src_col if brightness >= 0.25 else fallback_color
+			mat.albedo_color = chosen
+			mat.emission_enabled = true
+			mat.emission = chosen
+			mat.emission_energy_multiplier = 0.14
+		else:
+			mat.emission_enabled = true
+			mat.emission = Color(0.12, 0.12, 0.12)
+			mat.emission_energy_multiplier = 0.10
+
+		mi.set_surface_override_material(s, mat)
+
+func _build_fallback_mesh() -> void:
+	var body: MeshInstance3D = MeshInstance3D.new()
+	var cap: CapsuleMesh = CapsuleMesh.new()
+	var h: float = target_height * tier_scale
+	cap.radius = h * 0.28
+	cap.height = h
+	body.mesh = cap
+	body.position = Vector3(0.0, h * 0.5, 0.0)
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.albedo_color = fallback_color
+	mat.emission_enabled = true
+	mat.emission = fallback_color
+	mat.emission_energy_multiplier = 0.16
+	mat.roughness = 0.7
 	body.material_override = mat
-	visual.add_child(body)
-	label = Label3D.new()
-	label.text = enemy_name
-	label.position.y = mesh.height + 0.55
-	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	visual.add_child(label)
-	hp_bar = ProgressBar.new()
-	hp_bar.max_value = max_hp
-	hp_bar.value = hp
-	hp_bar.show_percentage = false
-	hp_bar.custom_minimum_size = Vector2(110, 12)
-	var canvas := SubViewport.new()
-	canvas.size = Vector2i(120, 20)
-	canvas.transparent_bg = true
-	canvas.add_child(hp_bar)
-	var sprite := Sprite3D.new()
-	sprite.texture = canvas.get_texture()
-	sprite.position.y = mesh.height + 0.25
-	sprite.pixel_size = 0.01
-	visual.add_child(canvas)
-	visual.add_child(sprite)
+	visual_pivot.add_child(body)
+
+func _build_tier_ring() -> void:
+	ring_mesh = MeshInstance3D.new()
+	var torus: TorusMesh = TorusMesh.new()
+	var r_outer: float = (1.15 if (is_boss or is_miniboss) else 0.68) * tier_scale * 0.85
+	torus.inner_radius = r_outer * 0.85
+	torus.outer_radius = r_outer
+	torus.rings = 20
+	torus.ring_segments = 6
+	ring_mesh.mesh = torus
+	ring_mesh.position = Vector3(0.0, 0.04, 0.0)
+	ring_mesh.scale = Vector3(1.0, 0.15, 1.0)
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.albedo_color = Color(tier_color.r, tier_color.g, tier_color.b, 0.78)
+	mat.emission_enabled = true
+	mat.emission = tier_color
+	mat.emission_energy_multiplier = 1.1
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring_mesh.material_override = mat
+	add_child(ring_mesh)
+
+func _build_boss_crown() -> void:
+	var crown: MeshInstance3D = MeshInstance3D.new()
+	var torus: TorusMesh = TorusMesh.new()
+	torus.inner_radius = 0.34
+	torus.outer_radius = 0.44
+	torus.rings = 16
+	torus.ring_segments = 6
+	crown.mesh = torus
+	crown.position = Vector3(0.0, target_height * tier_scale + 0.25, 0.0)
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	var crown_col: Color = Color(0.98, 0.75, 0.14) if is_boss else Color(0.98, 0.45, 0.09)
+	mat.albedo_color = crown_col
+	mat.emission_enabled = true
+	mat.emission = crown_col
+	mat.emission_energy_multiplier = 1.6
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	crown.material_override = mat
+	visual_pivot.add_child(crown)
+
+func _build_nameplate_and_hp() -> void:
+	var top_y: float = target_height * tier_scale + hover_offset + (0.65 if (is_boss or is_miniboss) else 0.42)
+
+	name_label = Label3D.new()
+	name_label.text = enemy_name
+	name_label.font_size = 34 if is_boss else 26
+	name_label.pixel_size = 0.0065
+	name_label.modulate = Color(1.0, 0.85, 0.25) if is_boss else (Color(1.0, 0.62, 0.22) if is_miniboss else Color(0.96, 0.96, 0.98))
+	name_label.outline_size = 6
+	name_label.outline_modulate = Color(0.04, 0.05, 0.08)
+	name_label.position = Vector3(0.0, top_y + 0.28, 0.0)
+	name_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	add_child(name_label)
+
+	hp_bar_holder = Node3D.new()
+	hp_bar_holder.position = Vector3(0.0, top_y, 0.0)
+	add_child(hp_bar_holder)
+
+	var bar_w: float = 1.65 if is_boss else (1.35 if is_miniboss else 1.05)
+	var bg: MeshInstance3D = MeshInstance3D.new()
+	var bg_quad: QuadMesh = QuadMesh.new()
+	bg_quad.size = Vector2(bar_w, 0.14)
+	bg.mesh = bg_quad
+	var bg_mat: StandardMaterial3D = StandardMaterial3D.new()
+	bg_mat.albedo_color = Color(0.05, 0.07, 0.10, 0.88)
+	bg_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	bg_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bg_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	bg.material_override = bg_mat
+	hp_bar_holder.add_child(bg)
+
+	hp_bar_fill = MeshInstance3D.new()
+	var fill_quad: QuadMesh = QuadMesh.new()
+	fill_quad.size = Vector2(bar_w - 0.08, 0.09)
+	hp_bar_fill.mesh = fill_quad
+	hp_bar_fill.position = Vector3(0.0, 0.0, 0.01)
+	var fill_mat: StandardMaterial3D = StandardMaterial3D.new()
+	fill_mat.albedo_color = Color(0.96, 0.62, 0.04) if is_boss else (Color(0.98, 0.45, 0.09) if is_miniboss else Color(0.90, 0.22, 0.24))
+	fill_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	fill_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	hp_bar_fill.material_override = fill_mat
+	hp_bar_holder.add_child(hp_bar_fill)
+	_refresh_hp_bar()
+
+func _refresh_hp_bar() -> void:
+	if hp_bar_fill == null:
+		return
+	var ratio: float = clampf(hp / maxf(1.0, max_hp), 0.0, 1.0)
+	hp_bar_fill.scale.x = maxf(0.005, ratio)
+
+func _find_anim(root_node: Node) -> AnimationPlayer:
+	var found: Array[Node] = root_node.find_children("*", "AnimationPlayer", true, false)
+	for child in found:
+		var ap: AnimationPlayer = child as AnimationPlayer
+		if ap != null:
+			return ap
+	return null
+
+func _find_clip_by_keywords(clips: PackedStringArray, keywords: Array[String]) -> String:
+	for kw: String in keywords:
+		for raw_name: String in clips:
+			var tail: String = raw_name.get_slice("|", raw_name.get_slice_count("|") - 1).to_lower()
+			if tail == kw:
+				return raw_name
+	for kw: String in keywords:
+		for raw_name: String in clips:
+			if raw_name.to_lower().contains(kw):
+				return raw_name
+	return ""
+
+func _map_animations() -> void:
+	if anim_player == null:
+		return
+	var clips: PackedStringArray = anim_player.get_animation_list()
+	if clips.is_empty():
+		return
+	clip_idle = _find_clip_by_keywords(clips, ["flying_idle", "idle"])
+	if clip_idle == "":
+		clip_idle = clips[0]
+	clip_move = _find_clip_by_keywords(clips, ["run", "fast_flying", "walk"])
+	if clip_move == "":
+		clip_move = clip_idle
+	clip_attack = _find_clip_by_keywords(clips, ["headbutt", "bite_front", "punch", "weapon", "attack"])
+	clip_hit = _find_clip_by_keywords(clips, ["hitreact", "hitrecieve", "hit"])
+	clip_death = _find_clip_by_keywords(clips, ["death"])
+
+	var loop_list: Array[String] = [clip_idle, clip_move]
+	for loop_clip: String in loop_list:
+		if loop_clip != "" and anim_player.has_animation(loop_clip):
+			var anim: Animation = anim_player.get_animation(loop_clip)
+			if anim != null:
+				anim.loop_mode = Animation.LOOP_LINEAR
+	var once_list: Array[String] = [clip_attack, clip_hit, clip_death]
+	for once_clip: String in once_list:
+		if once_clip != "" and anim_player.has_animation(once_clip):
+			var anim: Animation = anim_player.get_animation(once_clip)
+			if anim != null:
+				anim.loop_mode = Animation.LOOP_NONE
+	if clip_idle != "":
+		anim_player.play(clip_idle)
+
+func _play_mob_anim(clip_name: String, force: bool = false) -> void:
+	if anim_player == null or clip_name == "" or not anim_player.has_animation(clip_name):
+		return
+	if force or anim_player.current_animation != clip_name or not anim_player.is_playing():
+		anim_player.play(clip_name, 0.15)
 
 func _physics_process(delta: float) -> void:
-	attack_cooldown = maxf(0.0, attack_cooldown - delta)
-	var player := get_tree().get_first_node_in_group("player") as Node3D
-	if not player:
+	if dead:
+		respawn_timer -= delta
+		if respawn_timer <= 0.0:
+			_respawn()
 		return
-	var nearest: Node3D = player
-	var nearest_d := global_position.distance_to(player.global_position)
-	for ally in get_tree().get_nodes_in_group("minions"):
-		if ally is Node3D:
-			var d := global_position.distance_to(ally.global_position)
-			if d < nearest_d:
-				nearest_d = d
-				nearest = ally
-	if nearest_d > attack_range:
-		var dir := (nearest.global_position - global_position).normalized()
-		velocity.x = dir.x * move_speed
-		velocity.z = dir.z * move_speed
-		look_at(Vector3(nearest.global_position.x, global_position.y, nearest.global_position.z), Vector3.UP)
+
+	if not visible:
+		return
+
+	attack_cooldown = maxf(0.0, attack_cooldown - delta)
+	slow_timer = maxf(0.0, slow_timer - delta)
+	hit_flash_timer = maxf(0.0, hit_flash_timer - delta)
+	attack_anim_timer = maxf(0.0, attack_anim_timer - delta)
+
+	var aggro_radius: float = 18.0 if is_boss else (15.0 if is_miniboss else 12.5)
+	var target: Node3D = _nearest_ally_outside_safe_zone(aggro_radius)
+	var eff_speed: float = move_speed * (0.55 if slow_timer > 0.0 else 1.0)
+	var is_moving: bool = false
+
+	if target != null:
+		var to_target: Vector2 = Vector2(target.global_position.x - global_position.x, target.global_position.z - global_position.z)
+		var dist: float = to_target.length()
+		model_yaw = lerp_angle(model_yaw, atan2(to_target.x, to_target.y), minf(1.0, delta * 9.0))
+
+		if dist > attack_range:
+			var dir2: Vector2 = to_target / maxf(0.001, dist)
+			var next_xz: Vector2 = Vector2(global_position.x + dir2.x * eff_speed * delta, global_position.z + dir2.y * eff_speed * delta)
+			if next_xz.length() > WorldData.SAFE_ZONE_RADIUS + 0.6:
+				velocity.x = dir2.x * eff_speed
+				velocity.z = dir2.y * eff_speed
+				is_moving = true
+			else:
+				velocity.x = move_toward(velocity.x, 0.0, 22.0 * delta)
+				velocity.z = move_toward(velocity.z, 0.0, 22.0 * delta)
+		else:
+			velocity.x = move_toward(velocity.x, 0.0, 22.0 * delta)
+			velocity.z = move_toward(velocity.z, 0.0, 22.0 * delta)
+			if attack_cooldown <= 0.0:
+				attack_cooldown = attack_interval
+				attack_anim_timer = 0.45
+				_play_mob_anim(clip_attack, true)
+				if is_ranged:
+					_fire_enemy_orb(target)
+				elif target.has_method("take_damage"):
+					target.take_damage(damage)
 	else:
-		velocity.x = move_toward(velocity.x, 0.0, 20.0 * delta)
-		velocity.z = move_toward(velocity.z, 0.0, 20.0 * delta)
-		if attack_cooldown <= 0.0:
-			if nearest.has_method("take_damage"):
-				nearest.take_damage(damage)
-			attack_cooldown = 1.35
+		var to_home: Vector2 = Vector2(home_pos.x - global_position.x, home_pos.z - global_position.z)
+		var d_home: float = to_home.length()
+		if d_home > 1.4:
+			var dir2: Vector2 = to_home / d_home
+			velocity.x = dir2.x * eff_speed * 0.85
+			velocity.z = dir2.y * eff_speed * 0.85
+			model_yaw = lerp_angle(model_yaw, atan2(dir2.x, dir2.y), minf(1.0, delta * 6.0))
+			is_moving = true
+		else:
+			velocity.x = move_toward(velocity.x, 0.0, 22.0 * delta)
+			velocity.z = move_toward(velocity.z, 0.0, 22.0 * delta)
+
 	if not is_on_floor():
-		velocity.y -= 18.0 * delta
+		velocity.y -= GRAVITY * delta
+
+	visual_pivot.rotation.y = model_yaw
 	move_and_slide()
 
+	var terrain_y: float = WorldData.ground_height_at(global_position.x, global_position.z)
+	if global_position.y < terrain_y - 0.15:
+		global_position.y = terrain_y + 0.05
+		if velocity.y < 0.0:
+			velocity.y = 0.0
+
+	if hit_flash_timer <= 0.0 and attack_anim_timer <= 0.0:
+		_play_mob_anim(clip_move if is_moving else clip_idle)
+
+func _nearest_ally_outside_safe_zone(limit: float) -> Node3D:
+	var best: Node3D = null
+	var best_d: float = limit
+
+	var player: Node3D = get_tree().get_first_node_in_group("player") as Node3D
+	if player != null and is_instance_valid(player):
+		var np: NecromancerPlayer = player as NecromancerPlayer
+		var p_dead: bool = np != null and np.dead
+		if not p_dead and Vector2(player.global_position.x, player.global_position.z).length() > WorldData.SAFE_ZONE_RADIUS:
+			var d: float = global_position.distance_to(player.global_position)
+			if d < best_d:
+				best_d = d
+				best = player
+
+	var allies: Array[Node] = get_tree().get_nodes_in_group("minions")
+	for ally_node in allies:
+		var ally: Node3D = ally_node as Node3D
+		if ally != null and is_instance_valid(ally):
+			if Vector2(ally.global_position.x, ally.global_position.z).length() > WorldData.SAFE_ZONE_RADIUS:
+				var d: float = global_position.distance_to(ally.global_position)
+				if d < best_d:
+					best_d = d
+					best = ally
+	return best
+
+func _fire_enemy_orb(target: Node3D) -> void:
+	var scene_root: Node = get_tree().current_scene
+	if scene_root == null:
+		return
+	var orb: MeshInstance3D = MeshInstance3D.new()
+	var sph: SphereMesh = SphereMesh.new()
+	sph.radius = 0.22
+	sph.height = 0.44
+	orb.mesh = sph
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.albedo_color = Color(0.96, 0.25, 0.37)
+	mat.emission_enabled = true
+	mat.emission = Color(0.96, 0.25, 0.37)
+	mat.emission_energy_multiplier = 2.0
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	orb.material_override = mat
+
+	scene_root.add_child(orb)
+	var start_pos: Vector3 = global_position + Vector3(0.0, 1.3, 0.0)
+	var end_pos: Vector3 = target.global_position + Vector3(0.0, 1.0, 0.0)
+	orb.global_position = start_pos
+	var dist: float = start_pos.distance_to(end_pos)
+	var tween: Tween = create_tween()
+	tween.tween_property(orb, "global_position", end_pos, clampf(dist / 16.0, 0.15, 0.8))
+	tween.tween_callback(_on_orb_hit.bind(orb, target))
+
+func _on_orb_hit(orb: Node3D, target: Node3D) -> void:
+	if is_instance_valid(orb):
+		orb.queue_free()
+	if is_instance_valid(target) and target.has_method("take_damage"):
+		target.take_damage(damage)
+
+func apply_slow(duration: float) -> void:
+	slow_timer = maxf(slow_timer, duration)
+
 func take_damage(amount: float) -> void:
+	if dead:
+		return
 	hp = maxf(0.0, hp - amount)
-	if is_instance_valid(hp_bar):
-		hp_bar.value = hp
+	hit_flash_timer = 0.22
+	_refresh_hp_bar()
 	if hp <= 0.0:
-		queue_free()
+		dead = true
+		respawn_timer = 35.0 if is_boss else (24.0 if is_miniboss else 16.0)
+		velocity = Vector3.ZERO
+		if body_collider != null:
+			body_collider.disabled = true
+		if ring_mesh != null:
+			ring_mesh.visible = false
+		if hp_bar_holder != null:
+			hp_bar_holder.visible = false
+		if clip_death != "":
+			_play_mob_anim(clip_death, true)
+		else:
+			visual_pivot.rotation.x = -PI * 0.45
+			visual_pivot.position.y = 0.25
+		died.emit(self)
+	elif clip_hit != "":
+		_play_mob_anim(clip_hit, true)
+
+func _respawn() -> void:
+	dead = false
+	hp = max_hp
+	slow_timer = 0.0
+	global_position = home_pos
+	velocity = Vector3.ZERO
+	visual_pivot.rotation.x = 0.0
+	visual_pivot.position.y = 0.0
+	if body_collider != null:
+		body_collider.disabled = false
+	if ring_mesh != null:
+		ring_mesh.visible = true
+	if hp_bar_holder != null:
+		hp_bar_holder.visible = true
+	_refresh_hp_bar()
+	_play_mob_anim(clip_idle, true)

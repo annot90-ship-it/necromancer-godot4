@@ -1,0 +1,337 @@
+extends RefCounted
+class_name WorldData
+
+const SAFE_ZONE_RADIUS: float = 22.0
+const BOSS_ZONE_MIN_RADIUS: float = 2672.0
+const BOSS_ZONE_MAX_RADIUS: float = 2896.0
+const ISLAND_SHORE_RADIUS: float = 2916.0
+const ARENA_RADIUS: float = 2896.0
+const MAX_ARMY: int = 18
+
+const TERRAIN_RING_RADII: Array[float] = [
+	0.0, 11.0, 22.0, 48.0, 86.0, 130.0, 178.0, 225.0, 268.0, 340.0, 420.0, 500.0,
+	580.0, 665.0, 748.0, 830.0, 910.0, 990.0, 1070.0, 1150.0, 1228.0, 1310.0,
+	1390.0, 1470.0, 1550.0, 1630.0, 1708.0, 1785.0, 1865.0, 1945.0, 2025.0, 2105.0,
+	2188.0, 2268.0, 2348.0, 2428.0, 2508.0, 2588.0, 2668.0, 2735.0, 2805.0,
+	2870.0, 2916.0, 2960.0, 3100.0
+]
+const TERRAIN_SEGMENTS: int = 128
+
+static func smoothstep_val(edge0: float, edge1: float, x: float) -> float:
+	var span: float = maxf(0.0001, edge1 - edge0)
+	var t: float = clampf((x - edge0) / span, 0.0, 1.0)
+	return t * t * (3.0 - 2.0 * t)
+
+static func get_cardinal_road_factor(theta: float, half_width_rad: float) -> float:
+	var quarter: float = PI * 0.5
+	var nearest: float = roundf(theta / quarter) * quarter
+	var diff: float = absf(theta - nearest)
+	return 1.0 - smoothstep_val(half_width_rad * 0.45, half_width_rad, diff)
+
+static func ground_height_at(x: float, z: float) -> float:
+	var r: float = sqrt(x * x + z * z)
+	if r <= SAFE_ZONE_RADIUS + 0.8:
+		return 0.0
+
+	var theta: float = atan2(z, x)
+	var road_zone1: float = get_cardinal_road_factor(theta, 0.085)
+	var pass_zone5: float = get_cardinal_road_factor(theta, 0.19)
+
+	var hill_base: float = 0.95 + sin(x * 0.036) * cos(z * 0.036) * 1.45 + sin(r * 0.045) * 0.45
+	var steppe_h: float = hill_base * (1.0 - road_zone1 * 0.78) + 0.28 * road_zone1
+
+	var waste_h: float = 1.15 + sin(x * 0.03) * sin(z * 0.03) * 1.65 + cos(theta * 6.0) * 0.7
+
+	var swamp_h: float = -0.08 + sin(x * 0.03) * cos(z * 0.03) * 0.46 + sin(theta * 8.0 + r * 0.018) * 0.28
+
+	var foothill_progress: float = smoothstep_val(1228.0, 1708.0, r)
+	var foothill_h: float = 0.7 + foothill_progress * 4.8 + sin(x * 0.028) * cos(z * 0.028) * 1.25
+
+	var mountain_env: float = sin(smoothstep_val(1698.0, 2198.0, r) * PI)
+	var ridge_crags: float = 0.68 + 0.32 * sin(x * 0.042 + z * 0.038)
+	var raw_peak: float = 5.4 + mountain_env * 16.5 * ridge_crags
+	var pass_t: float = smoothstep_val(1708.0, 2188.0, r)
+	var pass_path_h: float = 4.6 * (1.0 - pass_t) + 1.8 * pass_t + sin(r * 0.05) * 0.25
+	var mountain_h: float = raw_peak * (1.0 - pass_zone5 * 0.88) + pass_path_h * (pass_zone5 * 0.88)
+
+	var coast_progress: float = smoothstep_val(2188.0, 2668.0, r)
+	var coast_start: float = 4.6 * (1.0 - pass_zone5 * 0.65) + 1.8 * (pass_zone5 * 0.65)
+	var coast_h: float = coast_start * (1.0 - coast_progress) + 0.9 * coast_progress + sin(x * 0.032 + z * 0.028) * 0.55 * (1.0 - coast_progress * 0.65)
+
+	var beach_progress: float = smoothstep_val(2668.0, ISLAND_SHORE_RADIUS, r)
+	var beach_h: float = 0.9 * (1.0 - beach_progress) - 0.32 * beach_progress + sin(theta * 14.0) * 0.14 * (1.0 - beach_progress)
+
+	if r < 268.0:
+		var w: float = smoothstep_val(SAFE_ZONE_RADIUS + 0.8, 34.0, r)
+		var w_next: float = smoothstep_val(244.0, 268.0, r)
+		return steppe_h * w * (1.0 - w_next) + waste_h * w_next
+	if r < 748.0:
+		var w_next: float = smoothstep_val(716.0, 748.0, r)
+		return waste_h * (1.0 - w_next) + swamp_h * w_next
+	if r < 1228.0:
+		var w_next: float = smoothstep_val(1196.0, 1228.0, r)
+		return swamp_h * (1.0 - w_next) + foothill_h * w_next
+	if r < 1708.0:
+		var w_next: float = smoothstep_val(1676.0, 1708.0, r)
+		return foothill_h * (1.0 - w_next) + mountain_h * w_next
+	if r < 2188.0:
+		var w_next: float = smoothstep_val(2156.0, 2188.0, r)
+		return mountain_h * (1.0 - w_next) + coast_h * w_next
+	if r < 2668.0:
+		var w_next: float = smoothstep_val(2636.0, 2668.0, r)
+		return coast_h * (1.0 - w_next) + beach_h * w_next
+	if r <= ISLAND_SHORE_RADIUS + 10.0:
+		return beach_h
+
+	var sea_drop: float = smoothstep_val(ISLAND_SHORE_RADIUS + 10.0, ISLAND_SHORE_RADIUS + 110.0, r)
+	return -0.32 - sea_drop * 4.5
+
+static func get_biome_color(r: float, x: float, z: float, y: float) -> Color:
+	var theta: float = atan2(z, x)
+	var road_zone1: float = get_cardinal_road_factor(theta, 0.085)
+	var pass_zone5: float = get_cardinal_road_factor(theta, 0.19)
+	var noise: float = sin(x * 0.05 + z * 0.04) * 0.032 + cos(x * 0.022 - z * 0.028) * 0.024
+
+	if r <= SAFE_ZONE_RADIUS + 1.0:
+		return Color(0.39, 0.45, 0.55)
+	if r <= 268.0:
+		var grass: Color = Color(0.30, 0.55, 0.23).lerp(Color(0.36, 0.62, 0.27), clampf(0.5 + noise * 6.0, 0.0, 1.0))
+		var road: Color = Color(0.55, 0.47, 0.34)
+		return grass.lerp(road, road_zone1 * 0.78)
+	if r <= 748.0:
+		var ember: float = maxf(0.0, sin(x * 0.05) * cos(z * 0.05)) * 0.14
+		return Color(clampf(0.38 + ember + noise, 0.0, 1.0), clampf(0.22 + ember * 0.35 + noise * 0.6, 0.0, 1.0), clampf(0.18 + noise * 0.5, 0.0, 1.0))
+	if r <= 1228.0:
+		return Color(clampf(0.16 + noise * 0.5, 0.0, 1.0), clampf(0.40 + noise, 0.0, 1.0), clampf(0.24 + noise * 0.5, 0.0, 1.0))
+	if r <= 1708.0:
+		return Color(clampf(0.38 + noise, 0.0, 1.0), clampf(0.44 + noise, 0.0, 1.0), clampf(0.52 + noise, 0.0, 1.0))
+	if r <= 2188.0:
+		var snow: float = smoothstep_val(9.0, 15.5, y) * (1.0 - pass_zone5 * 0.85)
+		var rock_r: float = 0.42 + snow * 0.48 + noise
+		var rock_g: float = 0.46 + snow * 0.46 + noise
+		var rock_b: float = 0.53 + snow * 0.44 + noise
+		var trail_r: float = 0.54 + noise * 0.4
+		var trail_g: float = 0.50 + noise * 0.4
+		var trail_b: float = 0.42 + noise * 0.3
+		var k: float = pass_zone5 * 0.65
+		return Color(clampf(lerpf(rock_r, trail_r, k), 0.0, 1.0), clampf(lerpf(rock_g, trail_g, k), 0.0, 1.0), clampf(lerpf(rock_b, trail_b, k), 0.0, 1.0))
+	if r <= 2668.0:
+		var t: float = smoothstep_val(2188.0, 2668.0, r)
+		var green_near: float = (1.0 - smoothstep_val(2188.0, 2460.0, r)) * 0.18
+		return Color(clampf(0.38 - green_near * 0.35 + t * 0.42 + noise, 0.0, 1.0), clampf(0.46 + green_near * 0.35 + t * 0.24 + noise, 0.0, 1.0), clampf(0.30 + t * 0.12 + noise, 0.0, 1.0))
+	if r <= ISLAND_SHORE_RADIUS + 10.0:
+		var wet: float = smoothstep_val(2870.0, ISLAND_SHORE_RADIUS + 8.0, r)
+		return Color(clampf(0.93 - wet * 0.26 + noise, 0.0, 1.0), clampf(0.80 - wet * 0.22 + noise, 0.0, 1.0), clampf(0.49 - wet * 0.14 + noise, 0.0, 1.0))
+	return Color(0.08, 0.36, 0.52)
+
+static func get_zone_specs() -> Array:
+	var specs: Array = [
+		{
+			"level": 1,
+			"type_id": "steppe_beast",
+			"biome_name": "Зелёное предгорье",
+			"name": "Степной хищник",
+			"boss_title": "Король грибов",
+			"base_hp": 80.0,
+			"damage": 10.0,
+			"speed": 4.4,
+			"attack_range": 2.0,
+			"attack_cooldown": 1.25,
+			"is_ranged": false,
+			"accent": Color(0.85, 0.47, 0.02),
+			"min_radius": 28.0,
+			"max_radius": 268.0,
+			"miniboss_count": 4,
+			"mob_count": 48,
+			"normal_variants": ["bunny", "frog", "birb"],
+			"boss_variant": "mushroom_king"
+		},
+		{
+			"level": 2,
+			"type_id": "wasteland_demon",
+			"biome_name": "Пустошь",
+			"name": "Демон пустоши",
+			"boss_title": "Орк-череп",
+			"base_hp": 115.0,
+			"damage": 14.0,
+			"speed": 4.6,
+			"attack_range": 2.15,
+			"attack_cooldown": 1.3,
+			"is_ranged": false,
+			"accent": Color(0.98, 0.45, 0.09),
+			"min_radius": 274.0,
+			"max_radius": 748.0,
+			"miniboss_count": 5,
+			"mob_count": 56,
+			"normal_variants": ["cactoro", "tribal", "dino", "orc"],
+			"boss_variant": "orc_skull"
+		},
+		{
+			"level": 3,
+			"type_id": "bog_crawler",
+			"biome_name": "Болото",
+			"name": "Болотный ползун",
+			"boss_title": "Древняя гидра топей",
+			"base_hp": 155.0,
+			"damage": 17.0,
+			"speed": 4.2,
+			"attack_range": 2.2,
+			"attack_cooldown": 1.35,
+			"is_ranged": false,
+			"accent": Color(0.52, 0.80, 0.09),
+			"min_radius": 754.0,
+			"max_radius": 1228.0,
+			"miniboss_count": 5,
+			"mob_count": 56,
+			"normal_variants": ["fish", "frog"],
+			"boss_variant": "fish"
+		},
+		{
+			"level": 4,
+			"type_id": "crag_golem",
+			"biome_name": "Предгорье",
+			"name": "Каменный страж",
+			"boss_title": "Демон вершин",
+			"base_hp": 210.0,
+			"damage": 21.0,
+			"speed": 4.1,
+			"attack_range": 2.4,
+			"attack_cooldown": 1.55,
+			"is_ranged": false,
+			"accent": Color(0.22, 0.74, 0.97),
+			"min_radius": 1234.0,
+			"max_radius": 1708.0,
+			"miniboss_count": 5,
+			"mob_count": 52,
+			"normal_variants": ["ninja", "alien"],
+			"boss_variant": "demon"
+		},
+		{
+			"level": 5,
+			"type_id": "mountain_dragon",
+			"biome_name": "Горы",
+			"name": "Горный страж",
+			"boss_title": "Владыка вершин",
+			"base_hp": 195.0,
+			"damage": 24.0,
+			"speed": 4.7,
+			"attack_range": 9.5,
+			"attack_cooldown": 1.65,
+			"is_ranged": true,
+			"accent": Color(0.96, 0.25, 0.37),
+			"min_radius": 1714.0,
+			"max_radius": 2188.0,
+			"miniboss_count": 5,
+			"mob_count": 52,
+			"normal_variants": ["yeti", "blue_demon", "ninja", "alien"],
+			"boss_variant": "demon"
+		},
+		{
+			"level": 6,
+			"type_id": "coastal_reaver",
+			"biome_name": "Берег",
+			"name": "Береговой разоритель",
+			"boss_title": "Повелитель прибоя",
+			"base_hp": 255.0,
+			"damage": 28.0,
+			"speed": 4.5,
+			"attack_range": 2.35,
+			"attack_cooldown": 1.45,
+			"is_ranged": false,
+			"accent": Color(0.18, 0.83, 0.75),
+			"min_radius": 2194.0,
+			"max_radius": 2668.0,
+			"miniboss_count": 6,
+			"mob_count": 52,
+			"normal_variants": ["fish", "tribal"],
+			"boss_variant": "fish"
+		}
+	]
+	return specs
+
+static func get_monster_defs() -> Dictionary:
+	return {
+		"bunny": {"path": "res://assets/models/monsters/Bunny.fbx", "label": "Кролик", "height": 1.35, "hover": 0.0, "color": Color(0.92, 0.88, 0.84)},
+		"frog": {"path": "res://assets/models/monsters/Frog.fbx", "label": "Лягушка", "height": 1.30, "hover": 0.0, "color": Color(0.30, 0.78, 0.32)},
+		"birb": {"path": "res://assets/models/monsters/Birb.fbx", "label": "Птиц", "height": 1.25, "hover": 0.0, "color": Color(0.36, 0.78, 0.96)},
+		"mushroom_king": {"path": "res://assets/models/monsters/MushroomKing.fbx", "label": "Король грибов", "height": 2.60, "hover": 0.0, "color": Color(0.92, 0.32, 0.30)},
+		"cactoro": {"path": "res://assets/models/monsters/Cactoro.fbx", "label": "Какторо", "height": 1.70, "hover": 0.0, "color": Color(0.30, 0.76, 0.34)},
+		"tribal": {"path": "res://assets/models/monsters/Tribal.fbx", "label": "Племенной воин", "height": 1.80, "hover": 0.0, "color": Color(0.45, 0.62, 0.18)},
+		"dino": {"path": "res://assets/models/monsters/Dino.fbx", "label": "Динозавр", "height": 2.00, "hover": 0.0, "color": Color(0.32, 0.76, 0.34)},
+		"orc": {"path": "res://assets/models/monsters/Orc.fbx", "label": "Орк", "height": 2.10, "hover": 0.0, "color": Color(0.44, 0.64, 0.20)},
+		"orc_skull": {"path": "res://assets/models/monsters/Orc_Skull.fbx", "label": "Орк-череп", "height": 2.50, "hover": 0.0, "color": Color(0.88, 0.84, 0.78)},
+		"yeti": {"path": "res://assets/models/monsters/Yeti.fbx", "label": "Йети", "height": 2.30, "hover": 0.0, "color": Color(0.93, 0.96, 0.99)},
+		"blue_demon": {"path": "res://assets/models/monsters/BlueDemon.fbx", "label": "Синий демон", "height": 2.15, "hover": 0.0, "color": Color(0.14, 0.56, 0.94)},
+		"ninja": {"path": "res://assets/models/monsters/Ninja.fbx", "label": "Ниндзя", "height": 1.80, "hover": 0.0, "color": Color(0.47, 0.56, 0.62)},
+		"alien": {"path": "res://assets/models/monsters/Alien.fbx", "label": "Пришелец", "height": 1.70, "hover": 0.0, "color": Color(0.45, 0.85, 0.80)},
+		"demon": {"path": "res://assets/models/monsters/Demon.fbx", "label": "Демон вершин", "height": 2.65, "hover": 0.0, "color": Color(0.84, 0.16, 0.16)},
+		"fish": {"path": "res://assets/models/monsters/Fish.fbx", "label": "Рыба-хищник", "height": 1.25, "hover": 0.15, "color": Color(0.32, 0.76, 0.95)}
+	}
+
+static func get_tier_specs() -> Dictionary:
+	return {
+		"light": {"label": "Лёгкий", "hp_mult": 0.75, "dmg_mult": 0.75, "scale_mult": 0.92, "xp": 18, "color": Color(0.58, 0.64, 0.72)},
+		"medium": {"label": "Средний", "hp_mult": 1.10, "dmg_mult": 1.00, "scale_mult": 1.04, "xp": 30, "color": Color(0.13, 0.77, 0.37)},
+		"heavy": {"label": "Тяжёлый", "hp_mult": 1.65, "dmg_mult": 1.30, "scale_mult": 1.18, "xp": 48, "color": Color(0.22, 0.74, 0.97)},
+		"elite": {"label": "Элитный", "hp_mult": 2.35, "dmg_mult": 1.60, "scale_mult": 1.32, "xp": 85, "color": Color(0.66, 0.33, 0.97)},
+		"miniboss": {"label": "Мини-босс", "hp_mult": 3.40, "dmg_mult": 1.95, "scale_mult": 1.50, "xp": 155, "color": Color(0.98, 0.45, 0.09)},
+		"boss": {"label": "Босс", "hp_mult": 5.50, "dmg_mult": 2.40, "scale_mult": 1.78, "xp": 380, "color": Color(0.96, 0.62, 0.04)}
+	}
+
+static func get_nature_specs() -> Dictionary:
+	return {
+		"CommonTree_1": {"path": "res://assets/models/nature/CommonTree_1.fbx", "height": 6.4, "sink": 0.04, "trunk": Color(0.47, 0.33, 0.23), "foliage": Color(0.25, 0.56, 0.26)},
+		"CommonTree_2": {"path": "res://assets/models/nature/CommonTree_2.fbx", "height": 6.8, "sink": 0.04, "trunk": Color(0.47, 0.33, 0.23), "foliage": Color(0.28, 0.60, 0.27)},
+		"CommonTree_3": {"path": "res://assets/models/nature/CommonTree_3.fbx", "height": 7.2, "sink": 0.04, "trunk": Color(0.47, 0.33, 0.23), "foliage": Color(0.24, 0.54, 0.28)},
+		"DeadTree_1": {"path": "res://assets/models/nature/DeadTree_1.fbx", "height": 6.8, "sink": 0.05, "trunk": Color(0.44, 0.30, 0.22), "foliage": Color(0.44, 0.30, 0.22)},
+		"DeadTree_2": {"path": "res://assets/models/nature/DeadTree_2.fbx", "height": 7.4, "sink": 0.05, "trunk": Color(0.42, 0.28, 0.20), "foliage": Color(0.42, 0.28, 0.20)},
+		"TwistedTree_1": {"path": "res://assets/models/nature/TwistedTree_1.fbx", "height": 7.5, "sink": 0.04, "trunk": Color(0.38, 0.28, 0.22), "foliage": Color(0.20, 0.48, 0.26)},
+		"TwistedTree_2": {"path": "res://assets/models/nature/TwistedTree_2.fbx", "height": 7.8, "sink": 0.04, "trunk": Color(0.38, 0.28, 0.22), "foliage": Color(0.22, 0.50, 0.27)},
+		"Pine_1": {"path": "res://assets/models/nature/Pine_1.fbx", "height": 6.6, "sink": 0.04, "trunk": Color(0.45, 0.31, 0.21), "foliage": Color(0.18, 0.48, 0.25)},
+		"Pine_2": {"path": "res://assets/models/nature/Pine_2.fbx", "height": 6.8, "sink": 0.04, "trunk": Color(0.45, 0.31, 0.21), "foliage": Color(0.20, 0.52, 0.27)},
+		"Pine_3": {"path": "res://assets/models/nature/Pine_3.fbx", "height": 7.0, "sink": 0.04, "trunk": Color(0.45, 0.31, 0.21), "foliage": Color(0.22, 0.55, 0.32)},
+		"Bush_Common": {"path": "res://assets/models/nature/Bush_Common.fbx", "height": 1.35, "sink": 0.14, "trunk": Color(0.24, 0.55, 0.25), "foliage": Color(0.26, 0.58, 0.27)},
+		"Bush_Common_Flowers": {"path": "res://assets/models/nature/Bush_Common_Flowers.fbx", "height": 1.40, "sink": 0.14, "trunk": Color(0.26, 0.58, 0.27), "foliage": Color(0.92, 0.72, 0.31)},
+		"Grass_Common_Short": {"path": "res://assets/models/nature/Grass_Common_Short.fbx", "height": 0.72, "sink": 0.05, "trunk": Color(0.30, 0.62, 0.26), "foliage": Color(0.30, 0.62, 0.26)},
+		"Grass_Common_Tall": {"path": "res://assets/models/nature/Grass_Common_Tall.fbx", "height": 1.05, "sink": 0.05, "trunk": Color(0.32, 0.65, 0.27), "foliage": Color(0.32, 0.65, 0.27)},
+		"Grass_Wispy_Tall": {"path": "res://assets/models/nature/Grass_Wispy_Tall.fbx", "height": 1.00, "sink": 0.05, "trunk": Color(0.48, 0.66, 0.32), "foliage": Color(0.48, 0.66, 0.32)},
+		"Fern_1": {"path": "res://assets/models/nature/Fern_1.fbx", "height": 1.15, "sink": 0.09, "trunk": Color(0.22, 0.54, 0.28), "foliage": Color(0.22, 0.54, 0.28)},
+		"Flower_3_Group": {"path": "res://assets/models/nature/Flower_3_Group.fbx", "height": 0.82, "sink": 0.05, "trunk": Color(0.92, 0.74, 0.28), "foliage": Color(0.92, 0.74, 0.28)},
+		"Mushroom_Common": {"path": "res://assets/models/nature/Mushroom_Common.fbx", "height": 0.65, "sink": 0.06, "trunk": Color(0.91, 0.87, 0.78), "foliage": Color(0.86, 0.31, 0.29)},
+		"Rock_Medium_1": {"path": "res://assets/models/nature/Rock_Medium_1.fbx", "height": 1.75, "sink": 0.16, "trunk": Color(0.52, 0.54, 0.56), "foliage": Color(0.52, 0.54, 0.56)},
+		"Rock_Medium_2": {"path": "res://assets/models/nature/Rock_Medium_2.fbx", "height": 1.65, "sink": 0.12, "trunk": Color(0.46, 0.48, 0.52), "foliage": Color(0.46, 0.48, 0.52)}
+	}
+
+static func get_zone_info_by_radius(r: float) -> Dictionary:
+	if r <= SAFE_ZONE_RADIUS:
+		return {"level": 0, "name": "Безопасная зона (Святилище)", "in_safe": true}
+	var specs: Array = get_zone_specs()
+	for spec_raw in specs:
+		var spec: Dictionary = spec_raw as Dictionary
+		var max_r: float = float(spec["max_radius"])
+		if r <= max_r + 3.0:
+			return {
+				"level": int(spec["level"]),
+				"name": "Зона %d · %s" % [int(spec["level"]), str(spec["biome_name"])],
+				"in_safe": false
+			}
+	return {"level": 7, "name": "Зона 7 · Пляж острова (Боссы)", "in_safe": false}
+
+static func get_talent_defs() -> Array:
+	var defs: Array = [
+		{"id": "minion_ranks", "branch": "army", "name": "Призыв миньонов", "desc": "Ранг 1 даёт 3 миньона, далее +1 за ранг (макс. 6).", "max_rank": 4, "min_level": 1, "req_id": "", "req_rank": 0},
+		{"id": "tank_ranks", "branch": "army", "name": "Авангард: Танки", "desc": "Открывает призыв 1, затем 2 скелетов-танков.", "max_rank": 2, "min_level": 2, "req_id": "minion_ranks", "req_rank": 1},
+		{"id": "crossbow_ranks", "branch": "army", "name": "Арбалетчики", "desc": "Призывает от 1 до 5 скелетов-арбалетчиков сзади.", "max_rank": 5, "min_level": 2, "req_id": "minion_ranks", "req_rank": 1},
+		{"id": "mage_ranks", "branch": "army", "name": "Скелеты-маги", "desc": "Призывает от 1 до 5 скелетов-магов для залпов с тыла.", "max_rank": 5, "min_level": 2, "req_id": "minion_ranks", "req_rank": 1},
+		{"id": "bone_armor", "branch": "army", "name": "Костяной бастион", "desc": "+25% к здоровью всей призванной нежити за ранг.", "max_rank": 3, "min_level": 2, "req_id": "tank_ranks", "req_rank": 1},
+		{"id": "legion", "branch": "army", "name": "Легион Нежити", "desc": "+2 скелета-миньона (до 18 всего) и +50% урона нежити.", "max_rank": 1, "min_level": 3, "req_id": "bone_armor", "req_rank": 1},
+
+		{"id": "bone_shield", "branch": "joint", "name": "Костяной щит [R]", "desc": "Рёбра и позвоночник сзади: -45%/55% урона и +18% скорости.", "max_rank": 2, "min_level": 2, "req_id": "", "req_rank": 0},
+		{"id": "soul_harvest", "branch": "joint", "name": "Жатва душ", "desc": "Убийство врага восполняет +14 маны и +16 ОЗ за ранг.", "max_rank": 2, "min_level": 2, "req_id": "bone_shield", "req_rank": 1},
+		{"id": "dark_pact", "branch": "joint", "name": "Тёмный пакт", "desc": "Заклинания лечат некроманта на 15% / 30% от нанесённого урона.", "max_rank": 2, "min_level": 3, "req_id": "soul_harvest", "req_rank": 1},
+
+		{"id": "skull_mastery", "branch": "magic", "name": "Власть синего черепа", "desc": "+25% к силе заклинаний и -2 маны за бросок черепа.", "max_rank": 3, "min_level": 1, "req_id": "", "req_rank": 0},
+		{"id": "mana_well", "branch": "magic", "name": "Источник Бездны", "desc": "+45 макс. маны и +35% к восстановлению маны за ранг.", "max_rank": 3, "min_level": 1, "req_id": "skull_mastery", "req_rank": 1},
+		{"id": "frost_nova_skull", "branch": "magic", "name": "Леденящий череп", "desc": "Синий череп взрывается при попадании в радиусе 4.5 м и замедляет.", "max_rank": 1, "min_level": 4, "req_id": "mana_well", "req_rank": 1}
+	]
+	return defs
