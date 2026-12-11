@@ -968,14 +968,14 @@ func _extract_nature_meshes(asset_id: String, spec: Dictionary) -> Array:
 				if color_data is PackedColorArray:
 					var colors: PackedColorArray = color_data as PackedColorArray
 					has_vertex_colors = not colors.is_empty()
-						if has_vertex_colors:
-							var color_sum: Color = Color(0.0, 0.0, 0.0, 0.0)
-							for vertex_color: Color in colors:
-								color_sum += vertex_color
-							var average_color: Color = color_sum / float(colors.size())
-							var color_min: float = minf(average_color.r, minf(average_color.g, average_color.b))
-							var color_max: float = maxf(average_color.r, maxf(average_color.g, average_color.b))
-							vertex_colors_neutral = (color_max - color_min) <= 0.16
+					if has_vertex_colors:
+						var color_sum: Color = Color(0.0, 0.0, 0.0, 0.0)
+						for vertex_color: Color in colors:
+							color_sum += vertex_color
+						var average_color: Color = color_sum / float(colors.size())
+						var color_min: float = minf(average_color.r, minf(average_color.g, average_color.b))
+						var color_max: float = maxf(average_color.r, maxf(average_color.g, average_color.b))
+						vertex_colors_neutral = (color_max - color_min) <= 0.16
 
 			var mat: StandardMaterial3D = StandardMaterial3D.new()
 			mat.roughness = 0.95

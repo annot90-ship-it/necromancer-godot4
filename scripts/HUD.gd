@@ -1751,7 +1751,6 @@ func _rebuild_talent_tree() -> void:
 				lock_shade.color = Color(0.025, 0.03, 0.045, 0.32)
 				lock_shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 				icon_frame.add_child(lock_shade)
-			btn.add_child(icon_rect)
 
 			var rank_bg: PanelContainer = PanelContainer.new()
 			rank_bg.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
