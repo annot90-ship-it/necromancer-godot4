@@ -99,6 +99,9 @@ func _ready() -> void:
 	_build_camera()
 	_refresh_environment_cache()
 
+func refresh_environment_cache() -> void:
+	_refresh_environment_cache()
+
 func _refresh_environment_cache() -> void:
 	var xz: Vector2 = Vector2(global_position.x, global_position.z)
 	cached_terrain_height = WorldData.get_terrain_height(xz.x, xz.y)

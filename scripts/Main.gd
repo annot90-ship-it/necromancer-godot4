@@ -163,13 +163,28 @@ func _initialize_display_settings() -> void:
 	current_borderless_fullscreen = false
 
 	var config: ConfigFile = ConfigFile.new()
-	if config.load(DISPLAY_CONFIG_PATH) == OK:
+	var config_loaded: bool = config.load(DISPLAY_CONFIG_PATH) == OK
+	if config_loaded:
 		current_resolution_index = clampi(
 			int(config.get_value("display", "resolution_index", current_resolution_index)),
 			0,
 			DISPLAY_RESOLUTIONS.size() - 1
 		)
-		current_borderless_fullscreen = bool(config.get_value("display", "borderless_fullscreen", false))
+
+	# Older configs did not record a safe first boot and may contain a saved fullscreen flag.
+	# First start after this fix always opens in a decorated, closeable window.
+	var safe_window_boot_completed: bool = bool(
+		config.get_value("display", "safe_window_boot_completed", false)
+	)
+	if safe_window_boot_completed:
+		current_borderless_fullscreen = bool(
+			config.get_value("display", "borderless_fullscreen", false)
+		)
+	else:
+		current_borderless_fullscreen = false
+		config.set_value("display", "borderless_fullscreen", false)
+		config.set_value("display", "safe_window_boot_completed", true)
+		config.save(DISPLAY_CONFIG_PATH)
 
 	_apply_display_settings(current_resolution_index, current_borderless_fullscreen, false)
 
@@ -185,8 +200,8 @@ func _apply_display_settings(resolution_index: int, borderless_fullscreen: bool,
 		# Godot's WINDOW_MODE_FULLSCREEN is borderless and does not change the monitor video mode.
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 	else:
-		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
 		DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, false)
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
 		var usable_rect: Rect2i = DisplayServer.screen_get_usable_rect(screen_id)
 		if usable_rect.size.x <= 0 or usable_rect.size.y <= 0:
 			usable_rect = Rect2i(DisplayServer.screen_get_position(screen_id), screen_size)
