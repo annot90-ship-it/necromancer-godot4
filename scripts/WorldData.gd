@@ -596,7 +596,7 @@ static func get_zone_specs() -> Array:
 
 static func get_monster_defs() -> Dictionary:
 	return {
-		"bunny": {"path": "res://assets/models/monsters/Bunny.fbx", "label": "Кролик", "height": 1.35, "hover": 0.0, "color": Color(0.92, 0.88, 0.84)},
+		"bunny": {"path": "res://assets/models/monsters/Bunny.fbx", "label": "Кролик", "height": 1.35, "hover": 0.0, "color": Color(0.66, 0.59, 0.48)},
 		"frog": {"path": "res://assets/models/monsters/Frog.fbx", "label": "Лягушка", "height": 1.30, "hover": 0.0, "color": Color(0.30, 0.78, 0.32)},
 		"birb": {"path": "res://assets/models/monsters/Birb.fbx", "label": "Птиц", "height": 1.25, "hover": 0.0, "color": Color(0.36, 0.78, 0.96)},
 		"mushroom_king": {"path": "res://assets/models/monsters/MushroomKing.fbx", "label": "Король грибов", "height": 2.60, "hover": 0.0, "color": Color(0.92, 0.32, 0.30)},

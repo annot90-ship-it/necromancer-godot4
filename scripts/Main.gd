@@ -34,24 +34,22 @@ var active_enemy_records: Array = []
 var next_enemy_spawn_id: int = 1
 var enemy_stream_timer: float = 0.0
 const ENEMY_CHUNK_SIZE: float = 60.0
+const NATURE_CHUNK_SIZE: float = 60.0
 const ENEMY_STREAM_SPAWN_DISTANCE: float = 60.0
 const ENEMY_STREAM_DESPAWN_DISTANCE: float = 90.0
 const ENEMY_STREAM_SPAWN_BUDGET: int = 28
 var active_pickups: Array[LootPickup] = []
 var zone_nature_nodes: Dictionary = {}
+var nature_chunk_nodes: Dictionary = {}
 var small_vegetation_nodes: Array[MultiMeshInstance3D] = []
 var water_materials: Array[StandardMaterial3D] = []
-var world_canvas_layer: CanvasLayer
-var world_viewport_container: SubViewportContainer
-var world_viewport: SubViewport
-var world_root: Node3D
-var world_render_resize_timer: float = 0.0
 var last_cull_center_zone: int = -1
 var world_static_body: StaticBody3D
 var dais_ring: MeshInstance3D
 var current_resolution_index: int = 1
 var current_borderless_fullscreen: bool = false
 var current_render_scale: float = 0.70
+var applied_render_scale: float = -1.0
 var current_render_distance: float = 45.0
 var current_spell_effects_enabled: bool = true
 var current_fog_enabled: bool = true
@@ -95,58 +93,10 @@ var current_stats_summary: Dictionary = {}
 var hud_timer: float = 0.0
 var cull_timer: float = 0.0
 
-func _initialize_world_viewport() -> void:
-	# Compatibility/ANGLE does not keep 2D and 3D in separate render buffers.
-	# Render only the 3D world at the selected scale; HUD stays in the root viewport.
-	world_canvas_layer = CanvasLayer.new()
-	world_canvas_layer.name = "WorldViewportLayer"
-	world_canvas_layer.layer = -10
-	add_child(world_canvas_layer)
-
-	world_viewport_container = SubViewportContainer.new()
-	world_viewport_container.name = "WorldViewportContainer"
-	world_viewport_container.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	world_viewport_container.stretch = true
-	world_viewport_container.mouse_filter = Control.MOUSE_FILTER_STOP
-	world_canvas_layer.add_child(world_viewport_container)
-
-	world_viewport = SubViewport.new()
-	world_viewport.name = "WorldViewport"
-	world_viewport.own_world_3d = true
-	world_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	world_viewport_container.add_child(world_viewport)
-
-	world_root = Node3D.new()
-	world_root.name = "WorldRoot"
-	world_viewport.add_child(world_root)
-	_apply_world_render_scale()
-
-
 func _add_world_child(child: Node) -> void:
-	if world_root != null:
-		world_root.add_child(child)
-	else:
-		add_child(child)
-
-
-func _apply_world_render_scale() -> void:
-	if world_viewport == null:
-		return
-	var output_size: Vector2 = get_viewport().get_visible_rect().size
-	if output_size.x < 1.0 or output_size.y < 1.0:
-		output_size = Vector2(1920.0, 1080.0)
-	var scale: float = clampf(current_render_scale, 0.50, 1.0)
-	var target_size: Vector2i = Vector2i(
-		maxi(1, roundi(output_size.x * scale)),
-		maxi(1, roundi(output_size.y * scale))
-	)
-	if world_viewport.size != target_size:
-		world_viewport.size = target_size
-
-
+	add_child(child)
 func _ready() -> void:
 	_initialize_display_settings()
-	_initialize_world_viewport()
 	equipped_gear = LootSystem.create_default_equipped()
 	bag_slots.resize(EXTRA_BAG_SLOTS)
 	for i: int in range(EXTRA_BAG_SLOTS):
@@ -1015,6 +965,7 @@ func _create_ancient_ruins_and_monoliths() -> void:
 
 func _populate_nature_fbx() -> void:
 	small_vegetation_nodes.clear()
+	nature_chunk_nodes.clear()
 	var placements: Array = _build_nature_placements()
 	var specs: Dictionary = WorldData.get_nature_specs()
 
@@ -1029,10 +980,11 @@ func _populate_nature_fbx() -> void:
 		var p: Dictionary = p_raw as Dictionary
 		var z_id: int = int(p["zone"])
 		var asset_id: String = str(p["asset_id"])
-		var key: String = "%d|%s" % [z_id, asset_id]
+		var chunk_x: int = floori(float(p["x"]) / NATURE_CHUNK_SIZE)
+		var chunk_z: int = floori(float(p["z"]) / NATURE_CHUNK_SIZE)
+		var key: String = "%d|%s|%d|%d" % [z_id, asset_id, chunk_x, chunk_z]
 		if not grouped.has(key):
-			var empty_list: Array = []
-			grouped[key] = empty_list
+			grouped[key] = []
 		var list: Array = grouped[key] as Array
 		list.append(p)
 		var col_r: float = float(p["collider_radius"])
@@ -1045,6 +997,8 @@ func _populate_nature_fbx() -> void:
 		var parts: PackedStringArray = key.split("|")
 		var z_id: int = parts[0].to_int()
 		var asset_id: String = parts[1]
+		var chunk_x: int = parts[2].to_int()
+		var chunk_z: int = parts[3].to_int()
 		var items: Array = grouped[key] as Array
 		if items.is_empty():
 			continue
@@ -1057,6 +1011,21 @@ func _populate_nature_fbx() -> void:
 		var zone_parent: Node3D = zone_nature_nodes.get(z_id) as Node3D
 		if zone_parent == null:
 			continue
+
+		var parent_key: String = "%d|%d|%d" % [z_id, chunk_x, chunk_z]
+		var chunk_info: Dictionary = nature_chunk_nodes.get(parent_key, {}) as Dictionary
+		var chunk_node: Node3D = chunk_info.get("node") as Node3D
+		var chunk_center: Vector2 = chunk_info.get("center", Vector2.ZERO) as Vector2
+		if chunk_node == null:
+			chunk_center = Vector2(
+				(float(chunk_x) + 0.5) * NATURE_CHUNK_SIZE,
+				(float(chunk_z) + 0.5) * NATURE_CHUNK_SIZE
+			)
+			chunk_node = Node3D.new()
+			chunk_node.name = "NatureChunk_%d_%d_%d" % [z_id, chunk_x, chunk_z]
+			chunk_node.position = Vector3(chunk_center.x, 0.0, chunk_center.y)
+			zone_parent.add_child(chunk_node)
+			nature_chunk_nodes[parent_key] = {"node": chunk_node, "center": chunk_center}
 
 		for entry_raw in mesh_entries:
 			var entry: Dictionary = entry_raw as Dictionary
@@ -1075,9 +1044,9 @@ func _populate_nature_fbx() -> void:
 				var pl: Dictionary = items[i] as Dictionary
 				var sc: float = float(pl["scale"])
 				var world_pos: Vector3 = Vector3(
-					float(pl["x"]),
+					float(pl["x"]) - chunk_center.x,
 					float(pl["y"]) - min_y_world * sc - sink_y * sc,
-					float(pl["z"])
+					float(pl["z"]) - chunk_center.y
 				)
 				var root_basis: Basis = Basis(Vector3.UP, float(pl["rot_y"])).scaled(Vector3.ONE * (base_scale * sc))
 				var root_xf: Transform3D = Transform3D(root_basis, world_pos)
@@ -1087,9 +1056,30 @@ func _populate_nature_fbx() -> void:
 			mmi.name = "%s_MultiMesh" % asset_id
 			mmi.multimesh = mm
 			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			zone_parent.add_child(mmi)
+			chunk_node.add_child(mmi)
 			if asset_id.begins_with("Grass_") or asset_id.begins_with("Bush_") or asset_id.begins_with("Fern_") or asset_id.begins_with("Flower_"):
 				small_vegetation_nodes.append(mmi)
+
+func _disable_nature_wind_animation(root_node: Node3D) -> void:
+	for anim_node: Node in root_node.find_children("*", "AnimationPlayer", true, false):
+		var anim_player: AnimationPlayer = anim_node as AnimationPlayer
+		if anim_player != null:
+			anim_player.stop()
+			anim_player.active = false
+			anim_player.set_process(false)
+			anim_player.set_physics_process(false)
+	for tree_node: Node in root_node.find_children("*", "AnimationTree", true, false):
+		var animation_tree: AnimationTree = tree_node as AnimationTree
+		if animation_tree != null:
+			animation_tree.active = false
+			animation_tree.set_process(false)
+			animation_tree.set_physics_process(false)
+	for skeleton_node: Node in root_node.find_children("*", "Skeleton3D", true, false):
+		var skeleton: Skeleton3D = skeleton_node as Skeleton3D
+		if skeleton != null:
+			skeleton.set_process(false)
+			skeleton.set_physics_process(false)
+
 
 func _extract_nature_meshes(asset_id: String, spec: Dictionary) -> Array:
 	var out: Array = []
@@ -1107,6 +1097,7 @@ func _extract_nature_meshes(asset_id: String, spec: Dictionary) -> Array:
 	var root_node: Node3D = packed.instantiate() as Node3D
 	if root_node == null:
 		return out
+	_disable_nature_wind_animation(root_node)
 
 	var mesh_nodes: Array[MeshInstance3D] = []
 	var found: Array[Node] = root_node.find_children("*", "MeshInstance3D", true, false)
@@ -1225,7 +1216,10 @@ func _build_nature_placements() -> Array:
 	var add_item: Callable = func(asset_id: String, zone: int, r: float, a: float, sc: float, col_r: float) -> void:
 		var x: float = cos(a) * r
 		var z: float = sin(a) * r
-		if WorldData.get_water_level_at(x, z) > -500.0:
+		var is_tree: bool = asset_id.begins_with("CommonTree_") or asset_id.begins_with("TwistedTree_") or asset_id.begins_with("Pine_") or asset_id.begins_with("DeadTree_")
+		if is_tree and _hash2(roundi(x * 17.0), roundi(z * 19.0)) > 0.38:
+			return
+		if WorldData.get_water_level_at(x, z) > -500.0
 			return
 		if zone >= 3 and WorldData.get_mountain_trail_factor(r, a) > 0.24:
 			return
@@ -2499,10 +2493,6 @@ func _on_player_message(msg: String) -> void:
 
 func _process(delta: float) -> void:
 	WorldData.poll_height_cache()
-	world_render_resize_timer += delta
-	if world_render_resize_timer >= 0.25:
-		world_render_resize_timer = 0.0
-		_apply_world_render_scale()
 	if dais_ring != null:
 		dais_ring.rotation.y += delta * 0.35
 
@@ -2541,9 +2531,18 @@ func _on_performance_settings_changed(render_scale: float, spell_effects_enabled
 	_apply_performance_settings(true)
 
 
+func _apply_main_viewport_render_scale() -> void:
+	var target_scale: float = clampf(current_render_scale, 0.50, 1.0)
+	if is_equal_approx(target_scale, applied_render_scale):
+		return
+	get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+	get_viewport().scaling_3d_scale = target_scale
+	applied_render_scale = target_scale
+
+
 func _apply_performance_settings(save_choice: bool = false) -> void:
 	current_render_scale = clampf(current_render_scale, 0.50, 1.0)
-	_apply_world_render_scale()
+	_apply_main_viewport_render_scale()
 	if is_instance_valid(player):
 		player.set_render_distance(current_render_distance)
 		player.set_spell_effects_enabled(current_spell_effects_enabled)
@@ -2587,6 +2586,19 @@ func _update_distance_culling(now_sec: float = 0.0) -> void:
 		if z_node != null:
 			var nature_center_z: int = clampi(p_zone, 1, 6)
 			z_node.visible = absi(z_id - nature_center_z) <= 1
+
+	# Each vegetation MultiMesh is spatially batched into 60m cells.
+	var nature_cull_radius: float = current_render_distance + NATURE_CHUNK_SIZE * 0.72
+	var nature_cull_sq: float = nature_cull_radius * nature_cull_radius
+	for cell_key_raw in nature_chunk_nodes.keys():
+		var cell_info: Dictionary = nature_chunk_nodes[cell_key_raw] as Dictionary
+		var cell_node: Node3D = cell_info.get("node") as Node3D
+		if cell_node == null:
+			continue
+		var cell_center: Vector2 = cell_info.get("center", Vector2.ZERO) as Vector2
+		var cell_dx: float = cell_center.x - p_pos.x
+		var cell_dz: float = cell_center.y - p_pos.z
+		cell_node.visible = cell_dx * cell_dx + cell_dz * cell_dz <= nature_cull_sq
 
 	var enemy_center_z: int = clampi(p_zone, 1, 7)
 	if last_cull_center_zone != -1 and last_cull_center_zone != enemy_center_z:
