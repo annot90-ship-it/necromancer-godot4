@@ -104,6 +104,7 @@ func set_formation_offset(local_x: float, local_z: float) -> void:
 
 func _ready() -> void:
 	add_to_group("minions")
+	WorldData.register_minion(self)
 	ai_timer = randf_range(0.0, 0.22)
 
 	visual_pivot = Node3D.new()
@@ -134,6 +135,9 @@ func _ready() -> void:
 	if anim_player != null and anim_player.has_animation("General_Spawn_Ground"):
 		action_lock_timer = 0.55
 		anim_player.play("General_Spawn_Ground")
+
+func _exit_tree() -> void:
+	WorldData.unregister_minion(self)
 
 func _normalize_minion_model(root_node: Node3D) -> void:
 	var found: Array[Node] = root_node.find_children("*", "MeshInstance3D", true, false)
@@ -452,8 +456,8 @@ func _nearest_enemy(limit: float) -> ZoneEnemy:
 		return null
 	var best: ZoneEnemy = null
 	var best_d_sq: float = limit * limit
-	var enemies: Array[Node] = get_tree().get_nodes_in_group("active_enemies")
-	for node in enemies:
+	var enemies: Array[Node3D] = WorldData.get_active_enemies()
+	for node: Node3D in enemies:
 		var enemy: ZoneEnemy = node as ZoneEnemy
 		if enemy != null and is_instance_valid(enemy) and not enemy.dead and enemy.visible:
 			var d_sq: float = global_position.distance_squared_to(enemy.global_position)

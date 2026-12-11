@@ -1701,31 +1701,56 @@ func _rebuild_talent_tree() -> void:
 			btn.size = Vector2(node_w, node_h)
 			btn.pivot_offset = Vector2(node_w * 0.5, node_h * 0.5)
 			btn.focus_mode = Control.FOCUS_NONE
-			btn.add_theme_stylebox_override("normal", _make_slot_style(bg_c, border_c, 2, 7))
-			btn.add_theme_stylebox_override("hover", _make_slot_style(bg_c.lightened(0.16), border_c.lightened(0.22), 2, 7))
-			btn.add_theme_stylebox_override("pressed", _make_slot_style(bg_c, border_c, 2, 7))
-			btn.add_theme_stylebox_override("disabled", _make_slot_style(bg_c, border_c, 2, 7))
+			btn.add_theme_stylebox_override("normal", _make_slot_style(bg_c, Color(0.56, 0.43, 0.23) if cur == 0 else border_c, 3, 5))
+			btn.add_theme_stylebox_override("hover", _make_slot_style(bg_c.lightened(0.12), border_c.lightened(0.18), 3, 5))
+			btn.add_theme_stylebox_override("pressed", _make_slot_style(bg_c, border_c, 3, 5))
+			btn.add_theme_stylebox_override("disabled", _make_slot_style(bg_c, Color(0.40, 0.36, 0.29), 3, 5))
 			btn.pressed.connect(_on_learn_talent_pressed.bind(id, can_learn))
 			btn.mouse_entered.connect(_show_talent_tooltip.bind(d, cur, can_learn, by_id))
 			btn.mouse_exited.connect(_hide_item_tooltip)
+
+			var icon_frame: Panel = Panel.new()
+			icon_frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+			icon_frame.offset_left = 4
+			icon_frame.offset_top = 4
+			icon_frame.offset_right = -4
+			icon_frame.offset_bottom = -4
+			icon_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			icon_frame.add_theme_stylebox_override(
+				"panel",
+				_make_slot_style(Color(0.018, 0.022, 0.034, 1.0), Color(0.62, 0.48, 0.25), 2, 3)
+			)
+			btn.add_child(icon_frame)
 
 			var icon_rect: TextureRect = TextureRect.new()
 			icon_rect.texture = ItemIcons.get_talent_icon(id, b_col)
 			icon_rect.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 			icon_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-			icon_rect.offset_left = 3
-			icon_rect.offset_top = 3
-			icon_rect.offset_right = -3
-			icon_rect.offset_bottom = -3
-			icon_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			icon_rect.offset_left = 4
+			icon_rect.offset_top = 4
+			icon_rect.offset_right = -4
+			icon_rect.offset_bottom = -4
+			icon_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 			icon_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 			icon_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			if cur == 0 and not can_learn:
-				icon_rect.modulate = Color(0.32, 0.34, 0.40, 0.86)
+				icon_rect.modulate = Color(0.27, 0.29, 0.35, 0.92)
 			elif cur == 0 and can_learn:
-				icon_rect.modulate = Color(0.84, 0.90, 0.88, 0.96)
+				icon_rect.modulate = Color(0.86, 0.90, 0.84, 1.0)
 			else:
 				icon_rect.modulate = Color.WHITE
+			icon_frame.add_child(icon_rect)
+
+			if cur == 0 and not can_learn:
+				var lock_shade: ColorRect = ColorRect.new()
+				lock_shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+				lock_shade.offset_left = 4
+				lock_shade.offset_top = 4
+				lock_shade.offset_right = -4
+				lock_shade.offset_bottom = -4
+				lock_shade.color = Color(0.025, 0.03, 0.045, 0.32)
+				lock_shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				icon_frame.add_child(lock_shade)
 			btn.add_child(icon_rect)
 
 			var rank_bg: PanelContainer = PanelContainer.new()

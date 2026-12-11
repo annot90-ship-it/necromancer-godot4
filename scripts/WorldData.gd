@@ -19,6 +19,20 @@ const TERRAIN_RING_RADII: Array[float] = [
 ]
 const TERRAIN_SEGMENTS: int = 224
 
+# 8m sampled height grid covering the complete island; bilinear reads are allocation-free.
+const HEIGHT_CACHE_MIN: float = -3136.0
+const HEIGHT_CACHE_CELL: float = 8.0
+const HEIGHT_CACHE_WIDTH: int = 785
+const HEIGHT_CACHE_COUNT: int = HEIGHT_CACHE_WIDTH * HEIGHT_CACHE_WIDTH
+static var _height_cache: PackedFloat32Array = PackedFloat32Array()
+static var _height_cache_ready: bool = false
+static var _height_cache_task_id: int = -1
+
+# Scene registries replace repeated SceneTree group scans in every enemy/minion AI tick.
+static var _cached_player: Node3D = null
+static var _cached_minions: Array[Node3D] = []
+static var _cached_active_enemies: Array[Node3D] = []
+
 const LAKES: Array = [
 	{"name": "Озеро Светлых Вод", "zone": 1, "cx": 128.0, "cz": -92.0, "rx": 48.0, "rz": 38.0, "rot": 0.45, "water_y": 0.35, "depth": 2.3, "swamp": false},
 	{"name": "Тихая Заводь", "zone": 1, "cx": -132.0, "cz": 112.0, "rx": 44.0, "rz": 36.0, "rot": -0.52, "water_y": 0.35, "depth": 2.2, "swamp": false},
@@ -29,6 +43,80 @@ const LAKES: Array = [
 	{"name": "Ледяная Бухта", "zone": 6, "cx": 1720.0, "cz": 1690.0, "rx": 106.0, "rz": 86.0, "rot": 0.65, "water_y": 0.25, "depth": 2.6, "swamp": false},
 	{"name": "Глубокий Фьорд", "zone": 6, "cx": -1700.0, "cz": -1680.0, "rx": 104.0, "rz": 84.0, "rot": -0.55, "water_y": 0.25, "depth": 2.6, "swamp": false}
 ]
+
+static func register_player(node: Node3D) -> void:
+	_cached_player = node
+
+static func unregister_player(node: Node3D) -> void:
+	if _cached_player == node:
+		_cached_player = null
+
+static func get_cached_player() -> Node3D:
+	if is_instance_valid(_cached_player):
+		return _cached_player
+	return null
+
+static func register_minion(node: Node3D) -> void:
+	if is_instance_valid(node) and not _cached_minions.has(node):
+		_cached_minions.append(node)
+
+static func unregister_minion(node: Node3D) -> void:
+	_cached_minions.erase(node)
+
+static func get_cached_minions() -> Array[Node3D]:
+	return _cached_minions
+
+static func register_active_enemy(node: Node3D) -> void:
+	if is_instance_valid(node) and not _cached_active_enemies.has(node):
+		_cached_active_enemies.append(node)
+
+static func unregister_active_enemy(node: Node3D) -> void:
+	_cached_active_enemies.erase(node)
+
+static func get_active_enemies() -> Array[Node3D]:
+	return _cached_active_enemies
+
+static func start_height_cache_precompute() -> void:
+	if _height_cache_ready or _height_cache_task_id >= 0:
+		return
+	_height_cache_task_id = WorkerThreadPool.add_task(
+		Callable(WorldData, "_build_height_cache_thread"),
+		false,
+		"WorldData terrain height cache"
+	)
+
+static func _build_height_cache_thread() -> void:
+	var values: PackedFloat32Array = PackedFloat32Array()
+	values.resize(HEIGHT_CACHE_COUNT)
+	for z_index: int in range(HEIGHT_CACHE_WIDTH):
+		var world_z: float = HEIGHT_CACHE_MIN + float(z_index) * HEIGHT_CACHE_CELL
+		var row_offset: int = z_index * HEIGHT_CACHE_WIDTH
+		for x_index: int in range(HEIGHT_CACHE_WIDTH):
+			var world_x: float = HEIGHT_CACHE_MIN + float(x_index) * HEIGHT_CACHE_CELL
+			values[row_offset + x_index] = ground_height_at(world_x, world_z)
+	_height_cache = values
+
+static func poll_height_cache() -> void:
+	if _height_cache_task_id < 0:
+		return
+	if WorkerThreadPool.is_task_completed(_height_cache_task_id):
+		WorkerThreadPool.wait_for_task_completion(_height_cache_task_id)
+		_height_cache_task_id = -1
+		_height_cache_ready = _height_cache.size() == HEIGHT_CACHE_COUNT
+
+static func _sample_height_cache(x: float, z: float) -> float:
+	var grid_x: float = clampf((x - HEIGHT_CACHE_MIN) / HEIGHT_CACHE_CELL, 0.0, float(HEIGHT_CACHE_WIDTH - 1))
+	var grid_z: float = clampf((z - HEIGHT_CACHE_MIN) / HEIGHT_CACHE_CELL, 0.0, float(HEIGHT_CACHE_WIDTH - 1))
+	var x0: int = mini(int(floor(grid_x)), HEIGHT_CACHE_WIDTH - 2)
+	var z0: int = mini(int(floor(grid_z)), HEIGHT_CACHE_WIDTH - 2)
+	var tx: float = clampf(grid_x - float(x0), 0.0, 1.0)
+	var tz: float = clampf(grid_z - float(z0), 0.0, 1.0)
+	var i00: int = z0 * HEIGHT_CACHE_WIDTH + x0
+	var h00: float = _height_cache[i00]
+	var h10: float = _height_cache[i00 + 1]
+	var h01: float = _height_cache[i00 + HEIGHT_CACHE_WIDTH]
+	var h11: float = _height_cache[i00 + HEIGHT_CACHE_WIDTH + 1]
+	return lerpf(lerpf(h00, h10, tx), lerpf(h01, h11, tx), tz)
 
 static func get_lakes() -> Array:
 	return LAKES
@@ -136,6 +224,14 @@ static func get_water_level_at(x: float, z: float) -> float:
 	return -999.0
 
 static func get_height_at(x: float, z: float) -> float:
+	# Preserve the exact flat sanctuary floor while using interpolated samples elsewhere.
+	if Vector2(x, z).length_squared() <= (SAFE_ZONE_RADIUS + 0.8) * (SAFE_ZONE_RADIUS + 0.8):
+		return 0.0
+	if _height_cache_ready and _height_cache.size() == HEIGHT_CACHE_COUNT:
+		if x >= HEIGHT_CACHE_MIN and z >= HEIGHT_CACHE_MIN:
+			var cache_max: float = HEIGHT_CACHE_MIN + float(HEIGHT_CACHE_WIDTH - 1) * HEIGHT_CACHE_CELL
+			if x <= cache_max and z <= cache_max:
+				return _sample_height_cache(x, z)
 	return ground_height_at(x, z)
 
 static func get_terrain_height(x: float, z: float) -> float:

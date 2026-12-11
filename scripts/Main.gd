@@ -20,6 +20,13 @@ var minions: Array[UndeadMinion] = []
 var enemies: Array[ZoneEnemy] = []
 var boss_and_miniboss_enemies: Array[ZoneEnemy] = []
 var zone_enemies: Dictionary = {}
+var enemy_spawn_records: Dictionary = {}
+var enemy_spawn_records_by_id: Dictionary = {}
+var next_enemy_spawn_id: int = 1
+var enemy_stream_timer: float = 0.0
+const ENEMY_STREAM_SPAWN_DISTANCE: float = 108.0
+const ENEMY_STREAM_DESPAWN_DISTANCE: float = 142.0
+const ENEMY_STREAM_SPAWN_BUDGET: int = 28
 var active_pickups: Array[LootPickup] = []
 var zone_nature_nodes: Dictionary = {}
 var water_materials: Array[StandardMaterial3D] = []
@@ -76,6 +83,7 @@ func _ready() -> void:
 	audio_sys = ProceduralAudio.new()
 	add_child(audio_sys)
 
+	WorldData.start_height_cache_precompute()
 	_create_environment_and_lights()
 	_create_terrain_mesh_and_collision()
 	_create_ocean_and_swamp()
@@ -86,6 +94,7 @@ func _ready() -> void:
 
 	player = PLAYER_SCENE.instantiate() as NecromancerPlayer
 	add_child(player)
+	WorldData.register_player(player)
 	player.global_position = Vector3(0.0, WorldData.get_terrain_height(0.0, 0.0) + 0.1, 0.0)
 	player.stats_changed.connect(_on_player_stats_changed)
 	player.message_logged.connect(_on_player_message)
@@ -119,6 +128,7 @@ func _ready() -> void:
 	_apply_player_stats(true)
 	_summon_unit_type("minion", false)
 	_spawn_all_zone_encounters()
+	_update_enemy_streaming(true)
 	_update_distance_culling(float(Time.get_ticks_msec()) * 0.001)
 	_push_hud_snapshot()
 
@@ -950,11 +960,29 @@ func _extract_nature_meshes(asset_id: String, spec: Dictionary) -> Array:
 			continue
 		for s: int in range(dup_mesh.get_surface_count()):
 			var src_mat: Material = mi.get_active_material(s)
+			var surface_arrays: Array = dup_mesh.surface_get_arrays(s)
+			var has_vertex_colors: bool = false
+			var vertex_colors_neutral: bool = false
+			if surface_arrays.size() > Mesh.ARRAY_COLOR:
+				var color_data: Variant = surface_arrays[Mesh.ARRAY_COLOR]
+				if color_data is PackedColorArray:
+					var colors: PackedColorArray = color_data as PackedColorArray
+					has_vertex_colors = not colors.is_empty()
+						if has_vertex_colors:
+							var color_sum: Color = Color(0.0, 0.0, 0.0, 0.0)
+							for vertex_color: Color in colors:
+								color_sum += vertex_color
+							var average_color: Color = color_sum / float(colors.size())
+							var color_min: float = minf(average_color.r, minf(average_color.g, average_color.b))
+							var color_max: float = maxf(average_color.r, maxf(average_color.g, average_color.b))
+							vertex_colors_neutral = (color_max - color_min) <= 0.16
+
 			var mat: StandardMaterial3D = StandardMaterial3D.new()
 			mat.roughness = 0.95
-			mat.specular = 0.06
+			mat.specular = 0.025
 			mat.metallic = 0.0
-			mat.vertex_color_use_as_albedo = false
+			mat.vertex_color_use_as_albedo = has_vertex_colors
+			mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
 
 			var has_tex: bool = false
 			var src_col: Color = Color.BLACK
@@ -968,20 +996,29 @@ func _extract_nature_meshes(asset_id: String, spec: Dictionary) -> Array:
 					has_tex = true
 				src_col = base.albedo_color
 
+			var label: String = ("%s %s" % [mi.name, mat_name]).to_lower()
+			var chosen: Color = foliage_col
+			if label.contains("trunk") or label.contains("bark") or label.contains("wood") or label.contains("stem") or label.contains("stalk"):
+				chosen = trunk_col
+			elif not asset_id.begins_with("Pine_") and not asset_id.begins_with("Grass_") and not asset_id.begins_with("Rock_") and not asset_id.begins_with("Flower_") and not asset_id.begins_with("Mushroom_"):
+				var mesh_size: Vector3 = mi.get_aabb().size
+				if mesh_size.y > maxf(mesh_size.x, mesh_size.z) * 1.35:
+					chosen = trunk_col
+
 			if not has_tex:
 				var brightness: float = src_col.r + src_col.g + src_col.b
-				if brightness >= 0.25:
-					mat.albedo_color = src_col
-				else:
-					var label: String = ("%s %s" % [mi.name, mat_name]).to_lower()
-					var chosen: Color = foliage_col
-					if label.contains("trunk") or label.contains("bark") or label.contains("wood") or label.contains("stem") or label.contains("stalk"):
-						chosen = trunk_col
-					elif not asset_id.begins_with("Pine_") and not asset_id.begins_with("Grass_") and not asset_id.begins_with("Rock_"):
-						var sz: Vector3 = mi.get_aabb().size
-						if sz.y > maxf(sz.x, sz.z) * 1.35:
-							chosen = trunk_col
+				var source_is_neutral: bool = brightness < 0.25 or (
+					src_col.r >= 0.88 and src_col.g >= 0.88 and src_col.b >= 0.88
+				)
+				if has_vertex_colors:
+					mat.albedo_color = chosen if vertex_colors_neutral or source_is_neutral else Color.WHITE
+				elif source_is_neutral:
 					mat.albedo_color = chosen
+				else:
+					mat.albedo_color = src_col
+			else:
+				mat.albedo_color = Color.WHITE
+
 			if dup_mesh is ArrayMesh:
 				(dup_mesh as ArrayMesh).surface_set_material(s, mat)
 
@@ -1168,17 +1205,17 @@ func _compute_mob_level_for_zone(spec: Dictionary, tier_id: String, radial_t: fl
 
 func _spawn_all_zone_encounters() -> void:
 	zone_enemies.clear()
+	enemy_spawn_records.clear()
+	enemy_spawn_records_by_id.clear()
 	boss_and_miniboss_enemies.clear()
+	enemies.clear()
+	next_enemy_spawn_id = 1
 	for z_id: int in range(1, 8):
-		var empty_z: Array = []
-		zone_enemies[z_id] = empty_z
+		zone_enemies[z_id] = []
+		enemy_spawn_records[z_id] = []
 
 	var zone_specs: Array = WorldData.get_zone_specs()
 	var monster_defs: Dictionary = WorldData.get_monster_defs()
-	for def_key in monster_defs.keys():
-		var m_entry: Dictionary = monster_defs[str(def_key)] as Dictionary
-		ZoneEnemy.prewarm_scene(str(m_entry.get("path", "")))
-
 	var tier_specs: Dictionary = WorldData.get_tier_specs()
 	var golden: float = 2.399963229728653
 
@@ -1283,7 +1320,6 @@ func _spawn_all_zone_encounters() -> void:
 func _spawn_enemy_at(spec: Dictionary, variant_id: String, tier_id: String, z_level: int, mob_lvl: int, mx: float, mz: float, monster_defs: Dictionary, tier_specs: Dictionary, is_patrol: bool = false, patrol_phase: float = 0.0) -> void:
 	var m_def: Dictionary = monster_defs.get(variant_id, monster_defs["bunny"]) as Dictionary
 	var t_def: Dictionary = tier_specs.get(tier_id, tier_specs["medium"]) as Dictionary
-	var my: float = WorldData.get_terrain_height(mx, mz) + 0.05
 
 	var base_label: String = str(m_def["label"])
 	var title: String = base_label
@@ -1324,21 +1360,148 @@ func _spawn_enemy_at(spec: Dictionary, variant_id: String, tier_id: String, z_le
 		"tier_scale": scale_mult
 	}
 
+	var spawn_id: int = next_enemy_spawn_id
+	next_enemy_spawn_id += 1
+	var home_xz: Vector3 = Vector3(mx, 0.0, mz)
+	var record: Dictionary = {
+		"id": spawn_id,
+		"zone": z_level,
+		"x": mx,
+		"z": mz,
+		"config": cfg,
+		"home_position": home_xz,
+		"position": home_xz,
+		"patrol_anchor": home_xz,
+		"has_saved_state": false,
+		"hp": float(cfg["hp"]),
+		"attack_cooldown": 0.0,
+		"patrol_phase": patrol_phase,
+		"model_yaw": 0.0,
+		"dead": false,
+		"respawn_at_sec": 0.0,
+		"spawned": false,
+		"instance": null
+	}
+	var zone_records: Array = enemy_spawn_records.get(z_level, []) as Array
+	zone_records.append(record)
+	enemy_spawn_records[z_level] = zone_records
+	enemy_spawn_records_by_id[spawn_id] = record
+
+func _update_enemy_streaming(force_initial: bool = false) -> void:
+	if not is_instance_valid(player):
+		return
+
+	var now_sec: float = float(Time.get_ticks_msec()) * 0.001
+	var player_pos: Vector3 = player.global_position
+	var player_xz: Vector2 = Vector2(player_pos.x, player_pos.z)
+	var spawn_sq: float = ENEMY_STREAM_SPAWN_DISTANCE * ENEMY_STREAM_SPAWN_DISTANCE
+	var despawn_sq: float = ENEMY_STREAM_DESPAWN_DISTANCE * ENEMY_STREAM_DESPAWN_DISTANCE
+	var spawn_budget: int = ENEMY_STREAM_SPAWN_BUDGET if not force_initial else ENEMY_STREAM_SPAWN_BUDGET
+
+	for zone_id: int in range(1, 8):
+		var records: Array = enemy_spawn_records.get(zone_id, []) as Array
+		for record_raw in records:
+			var record: Dictionary = record_raw as Dictionary
+			var enemy: ZoneEnemy = record.get("instance") as ZoneEnemy
+
+			if bool(record.get("spawned", false)):
+				if not is_instance_valid(enemy):
+					record["spawned"] = false
+					record["instance"] = null
+				else:
+					if enemy.dead:
+						record["dead"] = true
+						record["respawn_at_sec"] = enemy.respawn_at_sec
+					else:
+						record["dead"] = false
+						record["hp"] = enemy.hp
+					var enemy_xz: Vector2 = Vector2(enemy.global_position.x, enemy.global_position.z)
+					if enemy_xz.distance_squared_to(player_xz) > despawn_sq:
+						_despawn_streamed_enemy(record, enemy)
+					continue
+
+			if bool(record.get("dead", false)):
+				if now_sec < float(record.get("respawn_at_sec", 0.0)):
+					continue
+				record["dead"] = false
+				record["hp"] = float((record["config"] as Dictionary).get("hp", 1.0))
+				record["position"] = record["home_position"]
+				record["patrol_anchor"] = record["home_position"]
+				record["attack_cooldown"] = 0.0
+				record["has_saved_state"] = true
+
+			var record_pos: Vector3 = record["position"] as Vector3
+			var record_xz: Vector2 = Vector2(record_pos.x, record_pos.z)
+			if not bool(record.get("has_saved_state", false)):
+				record_xz = Vector2(float(record["x"]), float(record["z"]))
+			if record_xz.distance_squared_to(player_xz) <= spawn_sq and spawn_budget > 0:
+				_spawn_enemy_from_record(record)
+				spawn_budget -= 1
+
+func _spawn_enemy_from_record(record: Dictionary) -> void:
+	var cfg: Dictionary = record["config"] as Dictionary
+	var spawn_pos: Vector3
+	if bool(record.get("has_saved_state", false)):
+		spawn_pos = record["position"] as Vector3
+	else:
+		var sx: float = float(record["x"])
+		var sz: float = float(record["z"])
+		spawn_pos = Vector3(sx, WorldData.get_terrain_height(sx, sz) + 0.05, sz)
+
 	var enemy: ZoneEnemy = ENEMY_SCENE.instantiate() as ZoneEnemy
 	enemy.configure(cfg)
-	add_child(enemy)
-	enemy.global_position = Vector3(mx, my, mz)
-	enemy.home_pos = enemy.global_position
-	enemy.patrol_anchor = enemy.global_position
+	enemy.spawn_id = int(record["id"])
+	enemy.hp = clampf(float(record.get("hp", enemy.max_hp)), 0.0, enemy.max_hp)
+	enemy.attack_cooldown = float(record.get("attack_cooldown", 0.0))
+	enemy.patrol_phase = float(record.get("patrol_phase", 0.0))
+	enemy.model_yaw = float(record.get("model_yaw", 0.0))
 	enemy.died.connect(_on_enemy_died)
+	add_child(enemy)
+	enemy.global_position = spawn_pos
+	enemy.home_pos = record["home_position"] as Vector3
+	enemy.patrol_anchor = record.get("patrol_anchor", enemy.home_pos) as Vector3
+
+	record["position"] = spawn_pos
+	record["has_saved_state"] = true
+	record["spawned"] = true
+	record["instance"] = enemy
+	record["dead"] = false
+
 	enemies.append(enemy)
-	if zone_enemies.has(z_level):
-		var z_arr: Array = zone_enemies[z_level] as Array
-		z_arr.append(enemy)
-	if tier_id == "boss" or tier_id == "miniboss":
+	var zone_id: int = int(record["zone"])
+	var zone_list: Array = zone_enemies.get(zone_id, []) as Array
+	zone_list.append(enemy)
+	zone_enemies[zone_id] = zone_list
+	if enemy.is_boss or enemy.is_miniboss:
 		boss_and_miniboss_enemies.append(enemy)
 
+func _despawn_streamed_enemy(record: Dictionary, enemy: ZoneEnemy) -> void:
+	record["position"] = enemy.global_position
+	record["home_position"] = enemy.home_pos
+	record["patrol_anchor"] = enemy.patrol_anchor
+	record["hp"] = enemy.hp
+	record["attack_cooldown"] = enemy.attack_cooldown
+	record["patrol_phase"] = enemy.patrol_phase
+	record["model_yaw"] = enemy.model_yaw
+	record["dead"] = enemy.dead
+	record["respawn_at_sec"] = enemy.respawn_at_sec
+	record["has_saved_state"] = true
+	record["spawned"] = false
+	record["instance"] = null
+
+	enemies.erase(enemy)
+	boss_and_miniboss_enemies.erase(enemy)
+	var zone_list: Array = zone_enemies.get(enemy.zone_level, []) as Array
+	zone_list.erase(enemy)
+	zone_enemies[enemy.zone_level] = zone_list
+	enemy.queue_free()
+
 func _on_enemy_died(enemy: ZoneEnemy) -> void:
+	var spawn_record: Dictionary = enemy_spawn_records_by_id.get(enemy.spawn_id, {}) as Dictionary
+	if not spawn_record.is_empty():
+		spawn_record["dead"] = true
+		spawn_record["respawn_at_sec"] = enemy.respawn_at_sec
+		spawn_record["hp"] = 0.0
 	kills_count += 1
 	_award_xp(enemy.xp_reward)
 	var harvest_rank: int = int(talent_ranks.get("soul_harvest", 0))
@@ -2123,12 +2286,18 @@ func _on_player_message(msg: String) -> void:
 		hud.add_log_line("[%s] %s" % [("Бой" if cat == "combat" else "Система"), msg], cat)
 
 func _process(delta: float) -> void:
+	WorldData.poll_height_cache()
 	if dais_ring != null:
 		dais_ring.rotation.y += delta * 0.35
 
 	for w_mat: StandardMaterial3D in water_materials:
 		w_mat.uv1_offset.x = fmod(w_mat.uv1_offset.x + delta * 0.042, 1.0)
 		w_mat.uv1_offset.y = fmod(w_mat.uv1_offset.y + delta * 0.026, 1.0)
+
+	enemy_stream_timer += delta
+	if enemy_stream_timer >= 0.25:
+		enemy_stream_timer = 0.0
+		_update_enemy_streaming(false)
 
 	cull_timer += delta
 	if cull_timer >= 0.2:
@@ -2304,3 +2473,7 @@ func _push_hud_snapshot() -> void:
 		}
 	}
 	hud.update_hud_state(state)
+
+func _exit_tree() -> void:
+	if is_instance_valid(player):
+		WorldData.unregister_player(player)

@@ -28,6 +28,7 @@ var hover_offset: float = 0.0
 var fallback_color: Color = Color(0.55, 0.75, 0.35)
 var tier_color: Color = Color(0.22, 0.74, 0.97)
 var tier_scale: float = 1.0
+var spawn_id: int = -1
 
 var home_pos: Vector3 = Vector3.ZERO
 var patrol_anchor: Vector3 = Vector3.ZERO
@@ -408,6 +409,7 @@ func _apply_cull_state(culled: bool) -> void:
 	if culled:
 		if is_culled:
 			return
+		WorldData.unregister_active_enemy(self)
 		visible = false
 		if body_collider != null and not body_collider.disabled:
 			body_collider.set_deferred("disabled", true)
@@ -425,6 +427,7 @@ func _apply_cull_state(culled: bool) -> void:
 	_ensure_visual_and_collider_built()
 	visible = true
 	if dead:
+		WorldData.unregister_active_enemy(self)
 		if body_collider != null and not body_collider.disabled:
 			body_collider.set_deferred("disabled", true)
 		if hit_area != null and hit_area.monitorable:
@@ -442,6 +445,7 @@ func _apply_cull_state(culled: bool) -> void:
 		hit_area.set_deferred("monitorable", true)
 	if not is_in_group("active_enemies"):
 		add_to_group("active_enemies")
+	WorldData.register_active_enemy(self)
 	if not is_physics_processing():
 		set_physics_process(true)
 	if is_culled and anim_player != null:
@@ -450,6 +454,9 @@ func _apply_cull_state(culled: bool) -> void:
 		elif clip_idle != "":
 			_play_mob_anim(clip_idle, false)
 	is_culled = false
+
+func _exit_tree() -> void:
+	WorldData.unregister_active_enemy(self)
 
 func _physics_process(delta: float) -> void:
 	if not is_inside_tree() or dead:
@@ -465,7 +472,7 @@ func _physics_process(delta: float) -> void:
 	var aggro_radius: float = 18.0 if is_boss else (15.0 if is_miniboss else 12.5)
 	if ai_timer <= 0.0:
 		ai_timer = 0.22
-		var player_node: Node3D = get_tree().get_first_node_in_group("player") as Node3D
+		var player_node: Node3D = WorldData.get_cached_player()
 		if player_node != null and global_position.distance_squared_to(player_node.global_position) > CULL_DISTANCE_SQ:
 			_apply_cull_state(true)
 			return
@@ -546,25 +553,23 @@ func _nearest_ally_outside_safe_zone(limit: float) -> Node3D:
 	var best: Node3D = null
 	var best_d_sq: float = limit * limit
 
-	var player: Node3D = get_tree().get_first_node_in_group("player") as Node3D
-	if player != null and is_instance_valid(player):
-		var np: NecromancerPlayer = player as NecromancerPlayer
-		var p_dead: bool = np != null and np.dead
-		if not p_dead and Vector2(player.global_position.x, player.global_position.z).length() > WorldData.SAFE_ZONE_RADIUS:
-			var d_sq: float = global_position.distance_squared_to(player.global_position)
-			if d_sq < best_d_sq:
-				best_d_sq = d_sq
-				best = player
+	var player_node: Node3D = WorldData.get_cached_player()
+	if player_node != null and is_instance_valid(player_node):
+		var player_script: NecromancerPlayer = player_node as NecromancerPlayer
+		var player_dead: bool = player_script != null and player_script.dead
+		if not player_dead and Vector2(player_node.global_position.x, player_node.global_position.z).length() > WorldData.SAFE_ZONE_RADIUS:
+			var player_d_sq: float = global_position.distance_squared_to(player_node.global_position)
+			if player_d_sq < best_d_sq:
+				best_d_sq = player_d_sq
+				best = player_node
 
-	var allies: Array[Node] = get_tree().get_nodes_in_group("minions")
-	for ally_node in allies:
-		var ally: Node3D = ally_node as Node3D
-		if ally != null and is_instance_valid(ally):
-			if Vector2(ally.global_position.x, ally.global_position.z).length() > WorldData.SAFE_ZONE_RADIUS:
-				var d_sq: float = global_position.distance_squared_to(ally.global_position)
-				if d_sq < best_d_sq:
-					best_d_sq = d_sq
-					best = ally
+	for ally_node: Node3D in WorldData.get_cached_minions():
+		if is_instance_valid(ally_node):
+			if Vector2(ally_node.global_position.x, ally_node.global_position.z).length() > WorldData.SAFE_ZONE_RADIUS:
+				var ally_d_sq: float = global_position.distance_squared_to(ally_node.global_position)
+				if ally_d_sq < best_d_sq:
+					best_d_sq = ally_d_sq
+					best = ally_node
 	return best
 
 func _fire_enemy_orb(target: Node3D) -> void:
@@ -618,6 +623,7 @@ func take_damage(amount: float) -> void:
 		velocity = Vector3.ZERO
 		if is_in_group("active_enemies"):
 			remove_from_group("active_enemies")
+		WorldData.unregister_active_enemy(self)
 		if body_collider != null:
 			body_collider.set_deferred("disabled", true)
 		if hit_area != null:
