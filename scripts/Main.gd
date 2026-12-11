@@ -1447,6 +1447,10 @@ func _spawn_enemy_from_record(record: Dictionary) -> void:
 		var sx: float = float(record["x"])
 		var sz: float = float(record["z"])
 		spawn_pos = Vector3(sx, WorldData.get_terrain_height(sx, sz) + 0.05, sz)
+		# The first terrain sample becomes the persistent home/respawn height.
+		record["home_position"] = spawn_pos
+		record["position"] = spawn_pos
+		record["patrol_anchor"] = spawn_pos
 
 	var enemy: ZoneEnemy = ENEMY_SCENE.instantiate() as ZoneEnemy
 	enemy.configure(cfg)
