@@ -2393,7 +2393,7 @@ func _process(delta: float) -> void:
 		_update_distance_culling(float(Time.get_ticks_msec()) * 0.001)
 
 	hud_timer += delta
-	if hud_timer >= 0.16:
+	if hud_timer >= 0.15:
 		hud_timer = 0.0
 		_push_hud_snapshot()
 
