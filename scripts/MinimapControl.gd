@@ -57,6 +57,17 @@ func _draw() -> void:
 		var col: Color = layer["color"] as Color
 		draw_circle(origin, rad_px, col)
 
+	for lk_raw in WorldData.get_lakes():
+		var lk: Dictionary = lk_raw as Dictionary
+		var lx: float = float(lk["cx"])
+		var lz: float = float(lk["cz"])
+		var r_avg: float = (float(lk["rx"]) + float(lk["rz"])) * 0.5 * scale_px
+		var l_pos: Vector2 = origin + Vector2(lx * scale_px, lz * scale_px)
+		if is_world_map or l_pos.distance_to(Vector2(cx, cy)) <= maxf(w, h) * 0.75 + r_avg:
+			var w_col: Color = Color(0.10, 0.42, 0.38, 0.90) if bool(lk["swamp"]) else Color(0.12, 0.58, 0.72, 0.90)
+			draw_circle(l_pos, maxf(2.5, r_avg), w_col)
+			draw_arc(l_pos, maxf(2.5, r_avg), 0.0, TAU, 24, Color(0.84, 0.76, 0.52, 0.65), 1.2)
+
 	draw_arc(origin, WorldData.SAFE_ZONE_RADIUS * scale_px, 0.0, TAU, 48, Color(0.18, 0.83, 0.75, 0.75), 1.5)
 	draw_arc(origin, WorldData.BOSS_ZONE_MIN_RADIUS * scale_px, 0.0, TAU, 64, Color(0.96, 0.62, 0.04, 0.65), 1.5)
 

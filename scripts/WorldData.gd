@@ -9,13 +9,29 @@ const ARENA_RADIUS: float = 2896.0
 const MAX_ARMY: int = 18
 
 const TERRAIN_RING_RADII: Array[float] = [
-	0.0, 11.0, 22.0, 48.0, 86.0, 130.0, 178.0, 225.0, 268.0, 340.0, 420.0, 500.0,
-	580.0, 665.0, 748.0, 830.0, 910.0, 990.0, 1070.0, 1150.0, 1228.0, 1310.0,
-	1390.0, 1470.0, 1550.0, 1630.0, 1708.0, 1785.0, 1865.0, 1945.0, 2025.0, 2105.0,
-	2188.0, 2268.0, 2348.0, 2428.0, 2508.0, 2588.0, 2668.0, 2735.0, 2805.0,
-	2870.0, 2916.0, 2960.0, 3100.0
+	0.0, 11.0, 22.0, 36.0, 56.0, 80.0, 106.0, 132.0, 158.0, 184.0, 212.0, 240.0, 268.0,
+	320.0, 380.0, 445.0, 515.0, 590.0, 668.0, 748.0,
+	805.0, 862.0, 920.0, 978.0, 1036.0, 1094.0, 1158.0, 1228.0,
+	1295.0, 1365.0, 1435.0, 1505.0, 1575.0, 1642.0, 1708.0,
+	1768.0, 1828.0, 1888.0, 1948.0, 2008.0, 2068.0, 2128.0, 2188.0,
+	2255.0, 2325.0, 2395.0, 2465.0, 2535.0, 2602.0, 2668.0,
+	2720.0, 2772.0, 2824.0, 2872.0, 2916.0, 2968.0, 3100.0
 ]
-const TERRAIN_SEGMENTS: int = 128
+const TERRAIN_SEGMENTS: int = 192
+
+const LAKES: Array = [
+	{"name": "Озеро Светлых Вод", "zone": 1, "cx": 128.0, "cz": -92.0, "rx": 50.0, "rz": 40.0, "rot": 0.45, "water_y": 0.35, "depth": 2.4, "swamp": false},
+	{"name": "Тихая Заводь", "zone": 1, "cx": -132.0, "cz": 112.0, "rx": 46.0, "rz": 38.0, "rot": -0.52, "water_y": 0.35, "depth": 2.3, "swamp": false},
+	{"name": "Топь Мёртвых Вод", "zone": 3, "cx": 710.0, "cz": 675.0, "rx": 125.0, "rz": 102.0, "rot": 0.35, "water_y": 0.15, "depth": 2.3, "swamp": true},
+	{"name": "Изумрудный Омут", "zone": 3, "cx": -705.0, "cz": -690.0, "rx": 128.0, "rz": 105.0, "rot": -0.40, "water_y": 0.15, "depth": 2.4, "swamp": true},
+	{"name": "Гнилой Плёс", "zone": 3, "cx": -695.0, "cz": 710.0, "rx": 118.0, "rz": 98.0, "rot": 0.72, "water_y": 0.15, "depth": 2.2, "swamp": true},
+	{"name": "Трясина Забвения", "zone": 3, "cx": 700.0, "cz": -705.0, "rx": 122.0, "rz": 96.0, "rot": -0.68, "water_y": 0.15, "depth": 2.3, "swamp": true},
+	{"name": "Бирюзовая Бухта", "zone": 6, "cx": 1720.0, "cz": 1690.0, "rx": 110.0, "rz": 88.0, "rot": 0.65, "water_y": 0.10, "depth": 2.5, "swamp": false},
+	{"name": "Лагуна Прилива", "zone": 6, "cx": -1700.0, "cz": -1680.0, "rx": 108.0, "rz": 86.0, "rot": -0.55, "water_y": 0.10, "depth": 2.5, "swamp": false}
+]
+
+static func get_lakes() -> Array:
+	return LAKES
 
 static func smoothstep_val(edge0: float, edge1: float, x: float) -> float:
 	var span: float = maxf(0.0001, edge1 - edge0)
@@ -28,8 +44,141 @@ static func get_cardinal_road_factor(theta: float, half_width_rad: float) -> flo
 	var diff: float = absf(theta - nearest)
 	return 1.0 - smoothstep_val(half_width_rad * 0.45, half_width_rad, diff)
 
+static func get_mountain_trail_factor(r: float, theta: float) -> float:
+	# 4 main cardinal trails + 4 gently meandering diagonal mountain switchback trails
+	var cardinal: float = get_cardinal_road_factor(theta, 0.18)
+	var quarter: float = PI * 0.5
+	var diag_shift: float = theta - PI * 0.25 + sin(r * 0.012) * 0.055
+	var nearest_diag: float = roundf(diag_shift / quarter) * quarter
+	var diff_diag: float = absf(diag_shift - nearest_diag)
+	var diag: float = 1.0 - smoothstep_val(0.05, 0.125, diff_diag)
+	return maxf(cardinal, diag)
+
+static func get_lake_eval(x: float, z: float) -> Dictionary:
+	var r: float = sqrt(x * x + z * z)
+	var start_idx: int = 0
+	var end_idx: int = 0
+	if r <= 275.0:
+		start_idx = 0
+		end_idx = 2
+	elif r >= 700.0 and r <= 1265.0:
+		start_idx = 2
+		end_idx = 6
+	elif r >= 2140.0 and r <= 2700.0:
+		start_idx = 6
+		end_idx = 8
+	else:
+		return {"d_norm": 99.0, "water_y": -999.0, "depth": 0.0, "swamp": false}
+
+	var best_d: float = 99.0
+	var best_wy: float = -999.0
+	var best_depth: float = 0.0
+	var best_swamp: bool = false
+
+	for i: int in range(start_idx, end_idx):
+		var lk: Dictionary = LAKES[i] as Dictionary
+		var dx: float = x - float(lk["cx"])
+		var dz: float = z - float(lk["cz"])
+		var rx: float = float(lk["rx"])
+		var rz: float = float(lk["rz"])
+		var max_r: float = maxf(rx, rz) * 1.45
+		if absf(dx) > max_r or absf(dz) > max_r:
+			continue
+		var rot: float = float(lk["rot"])
+		var cs: float = cos(rot)
+		var sn: float = sin(rot)
+		var lx: float = dx * cs + dz * sn
+		var lz: float = -dx * sn + dz * cs
+		var nx: float = lx / rx
+		var nz: float = lz / rz
+		var base_d: float = sqrt(nx * nx + nz * nz)
+		var ang: float = atan2(nz, nx)
+		# Natural organic shoreline curvature without sharp polygons
+		var wobble: float = 1.0 + sin(ang * 3.0 + rot * 2.0) * 0.08 + cos(ang * 5.0 - rot) * 0.04
+		var d_norm: float = base_d / wobble
+		if d_norm < best_d:
+			best_d = d_norm
+			best_wy = float(lk["water_y"])
+			best_depth = float(lk["depth"])
+			best_swamp = bool(lk["swamp"])
+
+	return {"d_norm": best_d, "water_y": best_wy, "depth": best_depth, "swamp": best_swamp}
+
+static func get_water_level_at(x: float, z: float) -> float:
+	var r: float = sqrt(x * x + z * z)
+	if r >= ISLAND_SHORE_RADIUS - 32.0:
+		return -0.35
+	var lk: Dictionary = get_lake_eval(x, z)
+	if float(lk["d_norm"]) <= 1.04:
+		return float(lk["water_y"])
+	return -999.0
+
 static func get_terrain_height(x: float, z: float) -> float:
 	return ground_height_at(x, z)
+
+static func _base_ground_height(x: float, z: float, r: float, theta: float) -> float:
+	var road_zone1: float = get_cardinal_road_factor(theta, 0.085)
+	var trail_mtn: float = get_mountain_trail_factor(r, theta)
+
+	var hill_base: float = 1.15 + sin(x * 0.034) * cos(z * 0.034) * 1.45 + sin(r * 0.045) * 0.45
+	var steppe_h: float = hill_base * (1.0 - road_zone1 * 0.78) + 0.35 * road_zone1
+
+	var waste_h: float = 1.25 + sin(x * 0.028) * sin(z * 0.028) * 1.65 + cos(theta * 6.0) * 0.75
+
+	# Marshland stays mostly 0.45..1.55m above water so carved lakes have clean sandy/muddy shores
+	var swamp_h: float = 0.78 + sin(x * 0.026) * cos(z * 0.026) * 0.48 + sin(theta * 8.0 + r * 0.016) * 0.28
+
+	# Realistic foothills with terraced rocky ledges climbing smoothly toward mountains
+	var foothill_progress: float = smoothstep_val(1228.0, 1708.0, r)
+	var hill_waves: float = sin(x * 0.024) * cos(z * 0.024) * 1.55 + cos(theta * 7.0 + r * 0.01) * 0.75
+	var ledge_step: float = sin(foothill_progress * 10.0) * 0.28 * (1.0 - trail_mtn * 0.85)
+	var foothill_raw: float = 1.15 + foothill_progress * 5.8 + hill_waves + ledge_step
+	var foothill_trail_h: float = 1.0 + foothill_progress * 5.4 + sin(r * 0.03) * 0.22
+	var foothill_h: float = foothill_raw * (1.0 - trail_mtn * 0.80) + foothill_trail_h * (trail_mtn * 0.80)
+
+	# High rocky mountains with walkable switchback/cardinal trails
+	var mountain_env: float = sin(smoothstep_val(1700.0, 2196.0, r) * PI)
+	var ridge_crags: float = 0.70 + 0.30 * sin(x * 0.038 + z * 0.034) + 0.14 * cos(x * 0.075 - z * 0.068)
+	var raw_peak: float = 6.6 + mountain_env * 19.2 * ridge_crags
+	var pass_t: float = smoothstep_val(1708.0, 2188.0, r)
+	var pass_crest: float = sin(pass_t * PI) * 2.6
+	var pass_path_h: float = 6.4 * (1.0 - pass_t) + 3.8 * pass_t + pass_crest
+	var mountain_h: float = raw_peak * (1.0 - trail_mtn * 0.90) + pass_path_h * (trail_mtn * 0.90)
+
+	# Coast & gentle beach access exits leading smoothly to sandy beaches
+	var coast_progress: float = smoothstep_val(2188.0, 2668.0, r)
+	var coast_start: float = 6.4 * (1.0 - trail_mtn * 0.45) + 3.8 * (trail_mtn * 0.45)
+	var coast_raw: float = coast_start * (1.0 - coast_progress) + 1.05 * coast_progress + sin(x * 0.028 + z * 0.026) * 0.65 * (1.0 - coast_progress * 0.75)
+	var coast_exit_h: float = 3.8 * (1.0 - coast_progress) + 1.0 * coast_progress
+	var coast_h: float = coast_raw * (1.0 - trail_mtn * 0.75) + coast_exit_h * (trail_mtn * 0.75)
+
+	var beach_progress: float = smoothstep_val(2668.0, ISLAND_SHORE_RADIUS, r)
+	var beach_h: float = 1.05 * (1.0 - beach_progress) - 0.36 * beach_progress + sin(theta * 14.0) * 0.10 * (1.0 - beach_progress)
+
+	if r < 268.0:
+		var w: float = smoothstep_val(SAFE_ZONE_RADIUS + 0.8, 36.0, r)
+		var w_next: float = smoothstep_val(238.0, 268.0, r)
+		return steppe_h * w * (1.0 - w_next) + waste_h * w_next
+	if r < 748.0:
+		var w_next: float = smoothstep_val(712.0, 748.0, r)
+		return waste_h * (1.0 - w_next) + swamp_h * w_next
+	if r < 1228.0:
+		var w_next: float = smoothstep_val(1190.0, 1228.0, r)
+		return swamp_h * (1.0 - w_next) + foothill_h * w_next
+	if r < 1708.0:
+		var w_next: float = smoothstep_val(1670.0, 1708.0, r)
+		return foothill_h * (1.0 - w_next) + mountain_h * w_next
+	if r < 2188.0:
+		var w_next: float = smoothstep_val(2150.0, 2188.0, r)
+		return mountain_h * (1.0 - w_next) + coast_h * w_next
+	if r < 2668.0:
+		var w_next: float = smoothstep_val(2630.0, 2668.0, r)
+		return coast_h * (1.0 - w_next) + beach_h * w_next
+	if r <= ISLAND_SHORE_RADIUS + 10.0:
+		return beach_h
+
+	var sea_drop: float = smoothstep_val(ISLAND_SHORE_RADIUS + 10.0, ISLAND_SHORE_RADIUS + 110.0, r)
+	return -0.36 - sea_drop * 4.5
 
 static func ground_height_at(x: float, z: float) -> float:
 	var r: float = sqrt(x * x + z * z)
@@ -37,110 +186,108 @@ static func ground_height_at(x: float, z: float) -> float:
 		return 0.0
 
 	var theta: float = atan2(z, x)
-	var road_zone1: float = get_cardinal_road_factor(theta, 0.085)
-	var pass_zone5: float = get_cardinal_road_factor(theta, 0.19)
+	var base_h: float = _base_ground_height(x, z, r, theta)
 
-	var hill_base: float = 0.95 + sin(x * 0.036) * cos(z * 0.036) * 1.45 + sin(r * 0.045) * 0.45
-	var steppe_h: float = hill_base * (1.0 - road_zone1 * 0.78) + 0.28 * road_zone1
+	# Carve smooth organic lake basins with gentle sandy-pebble shoreline ramps
+	var lk: Dictionary = get_lake_eval(x, z)
+	var d_norm: float = float(lk["d_norm"])
+	if d_norm < 1.38:
+		var water_y: float = float(lk["water_y"])
+		var depth: float = float(lk["depth"])
+		var shore_level: float = water_y + 0.22
+		var bottom_level: float = water_y - depth
+		var outer_blend: float = 1.0 - smoothstep_val(0.95, 1.38, d_norm)
+		var basin_blend: float = 1.0 - smoothstep_val(0.38, 1.05, d_norm)
+		var lake_profile: float = lerpf(shore_level, bottom_level, basin_blend)
+		return lerpf(base_h, lake_profile, outer_blend)
 
-	var waste_h: float = 1.15 + sin(x * 0.03) * sin(z * 0.03) * 1.65 + cos(theta * 6.0) * 0.7
-
-	var swamp_h: float = -0.08 + sin(x * 0.03) * cos(z * 0.03) * 0.46 + sin(theta * 8.0 + r * 0.018) * 0.28
-
-	var foothill_progress: float = smoothstep_val(1228.0, 1708.0, r)
-	var foothill_h: float = 0.7 + foothill_progress * 4.8 + sin(x * 0.028) * cos(z * 0.028) * 1.25
-
-	var mountain_env: float = sin(smoothstep_val(1698.0, 2198.0, r) * PI)
-	var ridge_crags: float = 0.68 + 0.32 * sin(x * 0.042 + z * 0.038)
-	var raw_peak: float = 5.4 + mountain_env * 16.5 * ridge_crags
-	var pass_t: float = smoothstep_val(1708.0, 2188.0, r)
-	var pass_path_h: float = 4.6 * (1.0 - pass_t) + 1.8 * pass_t + sin(r * 0.05) * 0.25
-	var mountain_h: float = raw_peak * (1.0 - pass_zone5 * 0.88) + pass_path_h * (pass_zone5 * 0.88)
-
-	var coast_progress: float = smoothstep_val(2188.0, 2668.0, r)
-	var coast_start: float = 4.6 * (1.0 - pass_zone5 * 0.65) + 1.8 * (pass_zone5 * 0.65)
-	var coast_h: float = coast_start * (1.0 - coast_progress) + 0.9 * coast_progress + sin(x * 0.032 + z * 0.028) * 0.55 * (1.0 - coast_progress * 0.65)
-
-	var beach_progress: float = smoothstep_val(2668.0, ISLAND_SHORE_RADIUS, r)
-	var beach_h: float = 0.9 * (1.0 - beach_progress) - 0.32 * beach_progress + sin(theta * 14.0) * 0.14 * (1.0 - beach_progress)
-
-	if r < 268.0:
-		var w: float = smoothstep_val(SAFE_ZONE_RADIUS + 0.8, 34.0, r)
-		var w_next: float = smoothstep_val(244.0, 268.0, r)
-		return steppe_h * w * (1.0 - w_next) + waste_h * w_next
-	if r < 748.0:
-		var w_next: float = smoothstep_val(716.0, 748.0, r)
-		return waste_h * (1.0 - w_next) + swamp_h * w_next
-	if r < 1228.0:
-		var w_next: float = smoothstep_val(1196.0, 1228.0, r)
-		return swamp_h * (1.0 - w_next) + foothill_h * w_next
-	if r < 1708.0:
-		var w_next: float = smoothstep_val(1676.0, 1708.0, r)
-		return foothill_h * (1.0 - w_next) + mountain_h * w_next
-	if r < 2188.0:
-		var w_next: float = smoothstep_val(2156.0, 2188.0, r)
-		return mountain_h * (1.0 - w_next) + coast_h * w_next
-	if r < 2668.0:
-		var w_next: float = smoothstep_val(2636.0, 2668.0, r)
-		return coast_h * (1.0 - w_next) + beach_h * w_next
-	if r <= ISLAND_SHORE_RADIUS + 10.0:
-		return beach_h
-
-	var sea_drop: float = smoothstep_val(ISLAND_SHORE_RADIUS + 10.0, ISLAND_SHORE_RADIUS + 110.0, r)
-	return -0.32 - sea_drop * 4.5
+	return base_h
 
 static func get_biome_color(r: float, x: float, z: float, y: float) -> Color:
 	var theta: float = atan2(z, x)
 	var road_zone1: float = get_cardinal_road_factor(theta, 0.085)
-	var pass_zone5: float = get_cardinal_road_factor(theta, 0.19)
+	var trail_mtn: float = get_mountain_trail_factor(r, theta)
 	var noise: float = sin(x * 0.045 + z * 0.038) * 0.024 + cos(x * 0.019 - z * 0.025) * 0.018
 
 	var safe_col: Color = Color(0.39, 0.45, 0.55)
-	var grass_raw: Color = Color(0.30, 0.55, 0.23).lerp(Color(0.37, 0.62, 0.27), clampf(0.5 + noise * 7.0, 0.0, 1.0))
-	var road_col: Color = Color(0.55, 0.47, 0.34)
-	var steppe_col: Color = grass_raw.lerp(road_col, road_zone1 * 0.78)
+	var grass_raw: Color = Color(0.24, 0.52, 0.18).lerp(Color(0.35, 0.62, 0.24), clampf(0.5 + noise * 7.0, 0.0, 1.0))
+	var cobble_var: float = sin(x * 1.15) * cos(z * 1.15) * 0.045
+	var road_col: Color = Color(clampf(0.54 + cobble_var, 0.0, 1.0), clampf(0.47 + cobble_var, 0.0, 1.0), clampf(0.36 + cobble_var * 0.8, 0.0, 1.0))
+	var steppe_col: Color = grass_raw.lerp(road_col, road_zone1 * 0.84)
 
 	var ember: float = maxf(0.0, sin(x * 0.05) * cos(z * 0.05)) * 0.12
 	var waste_col: Color = Color(clampf(0.38 + ember + noise, 0.0, 1.0), clampf(0.22 + ember * 0.35 + noise * 0.6, 0.0, 1.0), clampf(0.18 + noise * 0.5, 0.0, 1.0))
-	var swamp_col: Color = Color(clampf(0.16 + noise * 0.5, 0.0, 1.0), clampf(0.40 + noise, 0.0, 1.0), clampf(0.24 + noise * 0.5, 0.0, 1.0))
-	var foothill_col: Color = Color(clampf(0.38 + noise, 0.0, 1.0), clampf(0.44 + noise, 0.0, 1.0), clampf(0.52 + noise, 0.0, 1.0))
+	var swamp_col: Color = Color(clampf(0.17 + noise * 0.5, 0.0, 1.0), clampf(0.41 + noise, 0.0, 1.0), clampf(0.24 + noise * 0.5, 0.0, 1.0))
 
-	var snow: float = smoothstep_val(9.0, 15.5, y) * (1.0 - pass_zone5 * 0.85)
-	var rock_col: Color = Color(clampf(0.42 + snow * 0.48 + noise, 0.0, 1.0), clampf(0.46 + snow * 0.46 + noise, 0.0, 1.0), clampf(0.53 + snow * 0.44 + noise, 0.0, 1.0))
-	var trail_col: Color = Color(clampf(0.54 + noise * 0.4, 0.0, 1.0), clampf(0.50 + noise * 0.4, 0.0, 1.0), clampf(0.42 + noise * 0.3, 0.0, 1.0))
-	var mountain_col: Color = rock_col.lerp(trail_col, pass_zone5 * 0.65)
+	# Foothills blend lush moss-grass into rocky stone ridges
+	var f_t: float = smoothstep_val(1228.0, 1708.0, r)
+	var foothill_grass: Color = Color(clampf(0.29 + noise, 0.0, 1.0), clampf(0.45 + noise, 0.0, 1.0), clampf(0.28 + noise * 0.5, 0.0, 1.0))
+	var foothill_rock: Color = Color(clampf(0.42 + noise, 0.0, 1.0), clampf(0.45 + noise, 0.0, 1.0), clampf(0.50 + noise, 0.0, 1.0))
+	var foothill_base: Color = foothill_grass.lerp(foothill_rock, smoothstep_val(2.2, 6.2, y) * 0.72 + f_t * 0.25)
+	var trail_col: Color = Color(clampf(0.56 + cobble_var + noise * 0.4, 0.0, 1.0), clampf(0.50 + cobble_var + noise * 0.4, 0.0, 1.0), clampf(0.40 + cobble_var * 0.8 + noise * 0.3, 0.0, 1.0))
+	var foothill_col: Color = foothill_base.lerp(trail_col, trail_mtn * 0.74)
+
+	# Rocky slopes + snow peaks, with clear brown-grey gravel mountain trails
+	var snow: float = smoothstep_val(12.0, 18.0, y) * (1.0 - trail_mtn * 0.90)
+	var rock_col: Color = Color(clampf(0.40 + snow * 0.52 + noise, 0.0, 1.0), clampf(0.43 + snow * 0.51 + noise, 0.0, 1.0), clampf(0.49 + snow * 0.48 + noise, 0.0, 1.0))
+	var mountain_col: Color = rock_col.lerp(trail_col, trail_mtn * 0.85)
 
 	var t_coast: float = smoothstep_val(2188.0, 2668.0, r)
-	var green_near: float = (1.0 - smoothstep_val(2188.0, 2460.0, r)) * 0.18
-	var coast_col: Color = Color(clampf(0.38 - green_near * 0.35 + t_coast * 0.42 + noise, 0.0, 1.0), clampf(0.46 + green_near * 0.35 + t_coast * 0.24 + noise, 0.0, 1.0), clampf(0.30 + t_coast * 0.12 + noise, 0.0, 1.0))
+	var green_near: float = (1.0 - smoothstep_val(2188.0, 2460.0, r)) * 0.22
+	var coast_raw: Color = Color(clampf(0.36 - green_near * 0.35 + t_coast * 0.48 + noise, 0.0, 1.0), clampf(0.48 + green_near * 0.32 + t_coast * 0.26 + noise, 0.0, 1.0), clampf(0.29 + t_coast * 0.16 + noise, 0.0, 1.0))
+	var coast_col: Color = coast_raw.lerp(Color(0.76, 0.68, 0.46), trail_mtn * t_coast * 0.65)
 
-	var wet: float = smoothstep_val(2870.0, ISLAND_SHORE_RADIUS + 8.0, r)
+	var wet: float = smoothstep_val(2865.0, ISLAND_SHORE_RADIUS + 8.0, r)
 	var beach_col: Color = Color(clampf(0.93 - wet * 0.26 + noise, 0.0, 1.0), clampf(0.80 - wet * 0.22 + noise, 0.0, 1.0), clampf(0.49 - wet * 0.14 + noise, 0.0, 1.0))
 	var sea_col: Color = Color(0.08, 0.36, 0.52)
 
+	var base_col: Color
 	if r <= SAFE_ZONE_RADIUS:
-		return safe_col
-	if r < 268.0:
-		var c0: Color = safe_col.lerp(steppe_col, smoothstep_val(SAFE_ZONE_RADIUS, 34.0, r))
-		return c0.lerp(waste_col, smoothstep_val(238.0, 268.0, r))
-	if r < 748.0:
-		return waste_col.lerp(swamp_col, smoothstep_val(714.0, 748.0, r))
-	if r < 1228.0:
-		return swamp_col.lerp(foothill_col, smoothstep_val(1194.0, 1228.0, r))
-	if r < 1708.0:
-		return foothill_col.lerp(mountain_col, smoothstep_val(1674.0, 1708.0, r))
-	if r < 2188.0:
-		return mountain_col.lerp(coast_col, smoothstep_val(2154.0, 2188.0, r))
-	if r < 2668.0:
-		return coast_col.lerp(beach_col, smoothstep_val(2634.0, 2668.0, r))
-	if r <= ISLAND_SHORE_RADIUS + 10.0:
-		return beach_col.lerp(sea_col, smoothstep_val(ISLAND_SHORE_RADIUS - 4.0, ISLAND_SHORE_RADIUS + 10.0, r))
-	return sea_col
+		base_col = safe_col
+	elif r < 268.0:
+		var c0: Color = safe_col.lerp(steppe_col, smoothstep_val(SAFE_ZONE_RADIUS, 36.0, r))
+		base_col = c0.lerp(waste_col, smoothstep_val(234.0, 268.0, r))
+	elif r < 748.0:
+		base_col = waste_col.lerp(swamp_col, smoothstep_val(710.0, 748.0, r))
+	elif r < 1228.0:
+		base_col = swamp_col.lerp(foothill_col, smoothstep_val(1190.0, 1228.0, r))
+	elif r < 1708.0:
+		base_col = foothill_col.lerp(mountain_col, smoothstep_val(1670.0, 1708.0, r))
+	elif r < 2188.0:
+		base_col = mountain_col.lerp(coast_col, smoothstep_val(2150.0, 2188.0, r))
+	elif r < 2668.0:
+		base_col = coast_col.lerp(beach_col, smoothstep_val(2630.0, 2668.0, r))
+	elif r <= ISLAND_SHORE_RADIUS + 10.0:
+		base_col = beach_col.lerp(sea_col, smoothstep_val(ISLAND_SHORE_RADIUS - 4.0, ISLAND_SHORE_RADIUS + 10.0, r))
+	else:
+		base_col = sea_col
+
+	# Smooth sandy-pebble beach & deep-lake gradient around lake edges
+	var lk: Dictionary = get_lake_eval(x, z)
+	var d_norm: float = float(lk["d_norm"])
+	if d_norm < 1.32:
+		var is_sw: bool = bool(lk["swamp"])
+		var sand_col: Color = Color(0.52, 0.50, 0.36) if is_sw else Color(0.84, 0.76, 0.53)
+		var pebble_col: Color = Color(0.32, 0.38, 0.32) if is_sw else Color(0.48, 0.54, 0.50)
+		var deep_col: Color = Color(0.11, 0.24, 0.22) if is_sw else Color(0.12, 0.30, 0.38)
+		var lake_col: Color
+		if d_norm > 0.94:
+			var t_sh: float = smoothstep_val(0.94, 1.12, d_norm)
+			lake_col = pebble_col.lerp(sand_col, t_sh)
+		else:
+			var t_dp: float = smoothstep_val(0.45, 0.94, d_norm)
+			lake_col = deep_col.lerp(pebble_col, t_dp)
+		var edge_w: float = 1.0 - smoothstep_val(1.06, 1.32, d_norm)
+		return base_col.lerp(lake_col, edge_w)
+
+	return base_col
 
 static func get_zone_specs() -> Array:
 	var specs: Array = [
 		{
 			"level": 1,
+			"min_mob_level": 1,
+			"max_mob_level": 5,
 			"type_id": "steppe_beast",
 			"biome_name": "Зелёное предгорье",
 			"name": "Степной хищник",
@@ -154,13 +301,15 @@ static func get_zone_specs() -> Array:
 			"accent": Color(0.85, 0.47, 0.02),
 			"min_radius": 28.0,
 			"max_radius": 268.0,
-			"miniboss_count": 6,
-			"mob_count": 168,
+			"miniboss_count": 8,
+			"mob_count": 180,
 			"normal_variants": ["bunny", "frog", "birb"],
 			"boss_variant": "mushroom_king"
 		},
 		{
 			"level": 2,
+			"min_mob_level": 6,
+			"max_mob_level": 10,
 			"type_id": "wasteland_demon",
 			"biome_name": "Пустошь",
 			"name": "Демон пустоши",
@@ -174,13 +323,15 @@ static func get_zone_specs() -> Array:
 			"accent": Color(0.98, 0.45, 0.09),
 			"min_radius": 274.0,
 			"max_radius": 748.0,
-			"miniboss_count": 8,
-			"mob_count": 196,
+			"miniboss_count": 20,
+			"mob_count": 720,
 			"normal_variants": ["cactoro", "tribal", "dino", "orc"],
 			"boss_variant": "orc_skull"
 		},
 		{
 			"level": 3,
+			"min_mob_level": 11,
+			"max_mob_level": 15,
 			"type_id": "bog_crawler",
 			"biome_name": "Болото",
 			"name": "Болотный ползун",
@@ -194,13 +345,15 @@ static func get_zone_specs() -> Array:
 			"accent": Color(0.52, 0.80, 0.09),
 			"min_radius": 754.0,
 			"max_radius": 1228.0,
-			"miniboss_count": 8,
-			"mob_count": 196,
-			"normal_variants": ["fish", "frog"],
+			"miniboss_count": 28,
+			"mob_count": 1050,
+			"normal_variants": ["fish", "frog", "tribal"],
 			"boss_variant": "fish"
 		},
 		{
 			"level": 4,
+			"min_mob_level": 16,
+			"max_mob_level": 20,
 			"type_id": "crag_golem",
 			"biome_name": "Предгорье",
 			"name": "Каменный страж",
@@ -214,13 +367,15 @@ static func get_zone_specs() -> Array:
 			"accent": Color(0.22, 0.74, 0.97),
 			"min_radius": 1234.0,
 			"max_radius": 1708.0,
-			"miniboss_count": 8,
-			"mob_count": 180,
-			"normal_variants": ["ninja", "alien"],
+			"miniboss_count": 28,
+			"mob_count": 1020,
+			"normal_variants": ["ninja", "alien", "orc"],
 			"boss_variant": "demon"
 		},
 		{
 			"level": 5,
+			"min_mob_level": 21,
+			"max_mob_level": 25,
 			"type_id": "mountain_dragon",
 			"biome_name": "Горы",
 			"name": "Горный страж",
@@ -234,13 +389,15 @@ static func get_zone_specs() -> Array:
 			"accent": Color(0.96, 0.25, 0.37),
 			"min_radius": 1714.0,
 			"max_radius": 2188.0,
-			"miniboss_count": 8,
-			"mob_count": 180,
+			"miniboss_count": 28,
+			"mob_count": 980,
 			"normal_variants": ["yeti", "blue_demon", "ninja", "alien"],
 			"boss_variant": "demon"
 		},
 		{
 			"level": 6,
+			"min_mob_level": 26,
+			"max_mob_level": 30,
 			"type_id": "coastal_reaver",
 			"biome_name": "Берег",
 			"name": "Береговой разоритель",
@@ -254,9 +411,9 @@ static func get_zone_specs() -> Array:
 			"accent": Color(0.18, 0.83, 0.75),
 			"min_radius": 2194.0,
 			"max_radius": 2668.0,
-			"miniboss_count": 9,
-			"mob_count": 180,
-			"normal_variants": ["fish", "tribal"],
+			"miniboss_count": 30,
+			"mob_count": 1020,
+			"normal_variants": ["fish", "tribal", "blue_demon"],
 			"boss_variant": "fish"
 		}
 	]
@@ -294,15 +451,15 @@ static func get_tier_specs() -> Dictionary:
 static func get_nature_specs() -> Dictionary:
 	return {
 		"CommonTree_1": {"path": "res://assets/models/nature/CommonTree_1.fbx", "height": 6.4, "sink": 0.04, "trunk": Color(0.47, 0.33, 0.23), "foliage": Color(0.25, 0.56, 0.26)},
-		"CommonTree_2": {"path": "res://assets/models/nature/CommonTree_2.fbx", "height": 6.8, "sink": 0.04, "trunk": Color(0.47, 0.33, 0.23), "foliage": Color(0.28, 0.60, 0.27)},
-		"CommonTree_3": {"path": "res://assets/models/nature/CommonTree_3.fbx", "height": 7.2, "sink": 0.04, "trunk": Color(0.47, 0.33, 0.23), "foliage": Color(0.24, 0.54, 0.28)},
+		"CommonTree_2": {"path": "res://assets/models/nature/CommonTree_2.fbx", "height": 6.8, "sink": 0.04, "trunk": Color(0.47, 0.33, 0.23), "foliage": Color(0.30, 0.62, 0.27)},
+		"CommonTree_3": {"path": "res://assets/models/nature/CommonTree_3.fbx", "height": 7.2, "sink": 0.04, "trunk": Color(0.47, 0.33, 0.23), "foliage": Color(0.22, 0.52, 0.28)},
 		"DeadTree_1": {"path": "res://assets/models/nature/DeadTree_1.fbx", "height": 6.8, "sink": 0.05, "trunk": Color(0.44, 0.30, 0.22), "foliage": Color(0.44, 0.30, 0.22)},
 		"DeadTree_2": {"path": "res://assets/models/nature/DeadTree_2.fbx", "height": 7.4, "sink": 0.05, "trunk": Color(0.42, 0.28, 0.20), "foliage": Color(0.42, 0.28, 0.20)},
 		"TwistedTree_1": {"path": "res://assets/models/nature/TwistedTree_1.fbx", "height": 7.5, "sink": 0.04, "trunk": Color(0.38, 0.28, 0.22), "foliage": Color(0.20, 0.48, 0.26)},
-		"TwistedTree_2": {"path": "res://assets/models/nature/TwistedTree_2.fbx", "height": 7.8, "sink": 0.04, "trunk": Color(0.38, 0.28, 0.22), "foliage": Color(0.22, 0.50, 0.27)},
+		"TwistedTree_2": {"path": "res://assets/models/nature/TwistedTree_2.fbx", "height": 7.8, "sink": 0.04, "trunk": Color(0.38, 0.28, 0.22), "foliage": Color(0.24, 0.52, 0.28)},
 		"Pine_1": {"path": "res://assets/models/nature/Pine_1.fbx", "height": 6.6, "sink": 0.04, "trunk": Color(0.45, 0.31, 0.21), "foliage": Color(0.18, 0.48, 0.25)},
 		"Pine_2": {"path": "res://assets/models/nature/Pine_2.fbx", "height": 6.8, "sink": 0.04, "trunk": Color(0.45, 0.31, 0.21), "foliage": Color(0.20, 0.52, 0.27)},
-		"Pine_3": {"path": "res://assets/models/nature/Pine_3.fbx", "height": 7.0, "sink": 0.04, "trunk": Color(0.45, 0.31, 0.21), "foliage": Color(0.22, 0.55, 0.32)},
+		"Pine_3": {"path": "res://assets/models/nature/Pine_3.fbx", "height": 7.0, "sink": 0.04, "trunk": Color(0.45, 0.31, 0.21), "foliage": Color(0.24, 0.56, 0.34)},
 		"Bush_Common": {"path": "res://assets/models/nature/Bush_Common.fbx", "height": 1.35, "sink": 0.14, "trunk": Color(0.24, 0.55, 0.25), "foliage": Color(0.26, 0.58, 0.27)},
 		"Bush_Common_Flowers": {"path": "res://assets/models/nature/Bush_Common_Flowers.fbx", "height": 1.40, "sink": 0.14, "trunk": Color(0.26, 0.58, 0.27), "foliage": Color(0.92, 0.72, 0.31)},
 		"Grass_Common_Short": {"path": "res://assets/models/nature/Grass_Common_Short.fbx", "height": 0.72, "sink": 0.05, "trunk": Color(0.30, 0.62, 0.26), "foliage": Color(0.30, 0.62, 0.26)},
@@ -325,14 +482,13 @@ static func get_zone_info_by_radius(r: float) -> Dictionary:
 		if r <= max_r + 3.0:
 			return {
 				"level": int(spec["level"]),
-				"name": "Зона %d · %s" % [int(spec["level"]), str(spec["biome_name"])],
+				"name": "Зона %d · %s (%d–%d ур.)" % [int(spec["level"]), str(spec["biome_name"]), int(spec["min_mob_level"]), int(spec["max_mob_level"])],
 				"in_safe": false
 			}
-	return {"level": 7, "name": "Зона 7 · Пляж острова (Боссы)", "in_safe": false}
+	return {"level": 7, "name": "Зона 7 · Пляж острова (Боссы 31–32 ур.)", "in_safe": false}
 
 static func get_talent_defs() -> Array:
 	var defs: Array = [
-		# Ветка 1: Повелитель нежити (army)
 		{"id": "minion_ranks", "branch": "army", "row": 0, "col": 1, "name": "Призыв миньонов", "desc": "Ранг 1 даёт 3 миньона, далее +1 скелет за ранг (до 6).", "per_rank": "+1 скелет-воин к отряду", "max_rank": 4, "min_level": 1, "req_id": "", "req_rank": 0},
 		{"id": "tank_ranks", "branch": "army", "row": 1, "col": 0, "name": "Авангард: Танки", "desc": "Открывает призыв 1, затем 2 бронированных скелетов-танков.", "per_rank": "+1 слот танка в строю", "max_rank": 2, "min_level": 2, "req_id": "minion_ranks", "req_rank": 1},
 		{"id": "crossbow_ranks", "branch": "army", "row": 1, "col": 2, "name": "Арбалетчики Плети", "desc": "Открывает от 1 до 5 стрелков-арбалетчиков дальнего боя.", "per_rank": "+1 слот арбалетчика", "max_rank": 5, "min_level": 2, "req_id": "minion_ranks", "req_rank": 1},
@@ -340,7 +496,6 @@ static func get_talent_defs() -> Array:
 		{"id": "unholy_might", "branch": "army", "row": 3, "col": 0, "name": "Нечестивая мощь", "desc": "Увеличивает силу атаки всей призванной нежити на 15% за ранг.", "per_rank": "+15% урона миньонов", "max_rank": 3, "min_level": 3, "req_id": "tank_ranks", "req_rank": 1},
 		{"id": "legion", "branch": "army", "row": 4, "col": 1, "name": "Легион Нежити", "desc": "+2 миньона к армии (до 18 всего) и +35% урона армии.", "per_rank": "+2 миньона и +35% урона", "max_rank": 1, "min_level": 4, "req_id": "mage_ranks", "req_rank": 2},
 
-		# Ветка 2: Тёмная магия (magic)
 		{"id": "skull_mastery", "branch": "magic", "row": 0, "col": 1, "name": "Власть синего черепа", "desc": "+18% к силе заклинаний и -2 маны за бросок Синего черепа.", "per_rank": "+18% магии и -2 маны", "max_rank": 3, "min_level": 1, "req_id": "", "req_rank": 0},
 		{"id": "mana_well", "branch": "magic", "row": 1, "col": 0, "name": "Источник Бездны", "desc": "+45 к макс. мане и +30% скорости восстановления маны.", "per_rank": "+45 маны и +30% реген", "max_rank": 3, "min_level": 1, "req_id": "skull_mastery", "req_rank": 1},
 		{"id": "dark_crit", "branch": "magic", "row": 1, "col": 2, "name": "Леденящий крит", "desc": "+6% шанса критического удара заклинаний (1.75x урона) за ранг.", "per_rank": "+6% крит. удара закл.", "max_rank": 5, "min_level": 2, "req_id": "skull_mastery", "req_rank": 1},
@@ -348,7 +503,6 @@ static func get_talent_defs() -> Array:
 		{"id": "mana_efficiency", "branch": "magic", "row": 3, "col": 2, "name": "Тёмная экономия", "desc": "Снижает затраты маны на все способности на 10% за ранг.", "per_rank": "-10% расхода маны", "max_rank": 3, "min_level": 3, "req_id": "dark_crit", "req_rank": 2},
 		{"id": "frost_nova_skull", "branch": "magic", "row": 4, "col": 1, "name": "Леденящий череп", "desc": "Синий череп взрывается при попадании в радиусе 4.5 м и замедляет.", "per_rank": "АоЕ-взрыв черепа 4.5 м", "max_rank": 1, "min_level": 4, "req_id": "bone_nova_power", "req_rank": 1},
 
-		# Ветка 3: Кровь и Кость (blood)
 		{"id": "bone_armor", "branch": "blood", "row": 0, "col": 1, "name": "Костяной бастион", "desc": "+8% ОЗ и +15 брони некроманту, +15% ОЗ миньонам за ранг.", "per_rank": "+8% ОЗ, +15 брони, +15% ОЗ армии", "max_rank": 5, "min_level": 1, "req_id": "", "req_rank": 0},
 		{"id": "bone_shield", "branch": "blood", "row": 1, "col": 1, "name": "Костяной щит", "desc": "Снижает урон на 45%/55% и ускоряет бег на 18%.", "per_rank": "Открывает / усиливает Щит", "max_rank": 2, "min_level": 2, "req_id": "bone_armor", "req_rank": 1},
 		{"id": "soul_harvest", "branch": "blood", "row": 2, "col": 0, "name": "Жатва душ", "desc": "Убийство врага восполняет +14 маны и +18 ОЗ за ранг.", "per_rank": "+14 маны и +18 ОЗ за убийство", "max_rank": 3, "min_level": 2, "req_id": "bone_shield", "req_rank": 1},

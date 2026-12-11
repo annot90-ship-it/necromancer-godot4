@@ -8,6 +8,13 @@ const MODEL_PATHS: Dictionary = {
 	"crossbow": "res://assets/models/Skeleton_Rogue_GameReady.glb"
 }
 
+const TARGET_HEIGHTS: Dictionary = {
+	"minion": 1.28,
+	"tank": 1.44,
+	"mage": 1.34,
+	"crossbow": 1.30
+}
+
 const MODEL_SCALES: Dictionary = {
 	"minion": 0.645,
 	"tank": 0.72,
@@ -107,19 +114,17 @@ func _ready() -> void:
 	if packed != null:
 		model_root = packed.instantiate() as Node3D
 		if model_root != null:
-			var sc: float = float(MODEL_SCALES.get(unit_type, 0.645))
-			model_root.scale = Vector3.ONE * sc
 			visual_pivot.add_child(model_root)
-			_disable_shadows(model_root)
+			_normalize_minion_model(model_root)
 			anim_player = _find_anim(model_root)
 			_configure_animations()
 	if model_root == null:
 		var mesh_inst: MeshInstance3D = MeshInstance3D.new()
 		var capsule: CapsuleMesh = CapsuleMesh.new()
-		capsule.radius = 0.35
-		capsule.height = 1.5
+		capsule.radius = 0.28
+		capsule.height = 1.25
 		mesh_inst.mesh = capsule
-		mesh_inst.position = Vector3(0.0, 0.75, 0.0)
+		mesh_inst.position = Vector3(0.0, 0.625, 0.0)
 		mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		visual_pivot.add_child(mesh_inst)
 
@@ -130,12 +135,39 @@ func _ready() -> void:
 		action_lock_timer = 0.55
 		anim_player.play("General_Spawn_Ground")
 
-func _disable_shadows(root_node: Node) -> void:
+func _normalize_minion_model(root_node: Node3D) -> void:
 	var found: Array[Node] = root_node.find_children("*", "MeshInstance3D", true, false)
+	var min_y: float = 999999.0
+	var max_y: float = -999999.0
 	for child_node in found:
 		var mi: MeshInstance3D = child_node as MeshInstance3D
-		if mi != null:
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if mi == null or mi.mesh == null:
+			continue
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var xf: Transform3D = _relative_transform(root_node, mi)
+		var aabb: AABB = mi.get_aabb()
+		for corner_idx: int in range(8):
+			var c: Vector3 = xf * aabb.get_endpoint(corner_idx)
+			min_y = minf(min_y, c.y)
+			max_y = maxf(max_y, c.y)
+	var desired_h: float = float(TARGET_HEIGHTS.get(unit_type, 1.28))
+	if max_y > min_y:
+		var raw_h: float = maxf(0.1, max_y - min_y)
+		var sc: float = desired_h / raw_h
+		root_node.scale = Vector3.ONE * sc
+		root_node.position = Vector3(0.0, -min_y * sc, 0.0)
+	else:
+		var fallback_sc: float = float(MODEL_SCALES.get(unit_type, 0.645))
+		root_node.scale = Vector3.ONE * fallback_sc
+
+func _relative_transform(ancestor: Node3D, node: Node3D) -> Transform3D:
+	var xf: Transform3D = Transform3D.IDENTITY
+	var cur: Node = node
+	while cur != null and cur != ancestor:
+		if cur is Node3D:
+			xf = (cur as Node3D).transform * xf
+		cur = cur.get_parent()
+	return xf
 
 func _find_anim(root_node: Node) -> AnimationPlayer:
 	var found: Array[Node] = root_node.find_children("*", "AnimationPlayer", true, false)

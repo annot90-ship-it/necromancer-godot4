@@ -3,10 +3,13 @@ class_name ZoneEnemy
 
 signal died(enemy: ZoneEnemy)
 
-const CULL_DISTANCE_SQ: float = 1600.0
+const CULL_DISTANCE_SQ: float = 2025.0
+
+static var _packed_scene_cache: Dictionary = {}
 
 var enemy_name: String = "Степной хищник"
 var zone_level: int = 1
+var mob_level: int = 1
 var tier: String = "medium"
 var xp_reward: int = 30
 var max_hp: float = 80.0
@@ -30,14 +33,15 @@ var home_pos: Vector3 = Vector3.ZERO
 var patrol_anchor: Vector3 = Vector3.ZERO
 var patrol_phase: float = 0.0
 var dead: bool = false
-var respawn_timer: float = 0.0
+var respawn_at_sec: float = 0.0
 var attack_cooldown: float = 0.0
 var slow_timer: float = 0.0
 var hit_flash_timer: float = 0.0
 var attack_anim_timer: float = 0.0
 var ai_timer: float = 0.0
 var cached_target: Node3D = null
-var is_culled: bool = false
+var is_culled: bool = true
+var visual_built: bool = false
 var model_yaw: float = 0.0
 var velocity: Vector3 = Vector3.ZERO
 
@@ -57,9 +61,16 @@ var ring_mesh: MeshInstance3D
 var hit_area: Area3D
 var body_collider: CollisionShape3D
 
+static func prewarm_scene(path: String) -> void:
+	if path != "" and not _packed_scene_cache.has(path) and ResourceLoader.exists(path):
+		var ps: PackedScene = load(path) as PackedScene
+		if ps != null:
+			_packed_scene_cache[path] = ps
+
 func configure(config: Dictionary) -> void:
 	enemy_name = str(config.get("name", "Монстр"))
 	zone_level = int(config.get("zone_level", 1))
+	mob_level = int(config.get("mob_level", zone_level))
 	tier = str(config.get("tier", "medium"))
 	xp_reward = int(config.get("xp_reward", 30))
 	max_hp = float(config.get("hp", 80.0))
@@ -85,12 +96,21 @@ func _ready() -> void:
 	home_pos = global_position
 	patrol_anchor = home_pos
 	ai_timer = randf_range(0.0, 0.22)
+	visible = false
+	is_culled = true
+	set_physics_process(false)
+
+func _ensure_visual_and_collider_built() -> void:
+	if visual_built:
+		return
+	visual_built = true
 
 	hit_area = Area3D.new()
 	hit_area.collision_layer = 4
 	hit_area.collision_mask = 0
 	hit_area.monitoring = false
 	hit_area.monitorable = true
+	hit_area.set_meta("zone_enemy", self)
 	add_child(hit_area)
 
 	body_collider = CollisionShape3D.new()
@@ -102,15 +122,16 @@ func _ready() -> void:
 	hit_area.add_child(body_collider)
 
 	_build_visual()
-	_apply_cull_state(true)
 
 func _build_visual() -> void:
 	visual_pivot = Node3D.new()
 	add_child(visual_pivot)
 
 	var loaded_ok: bool = false
-	if model_path != "" and ResourceLoader.exists(model_path):
-		var packed: PackedScene = load(model_path) as PackedScene
+	if model_path != "":
+		if not _packed_scene_cache.has(model_path) and ResourceLoader.exists(model_path):
+			_packed_scene_cache[model_path] = load(model_path) as PackedScene
+		var packed: PackedScene = _packed_scene_cache.get(model_path, null) as PackedScene
 		if packed != null:
 			model_root = packed.instantiate() as Node3D
 			if model_root != null:
@@ -266,7 +287,7 @@ func _build_nameplate_and_hp() -> void:
 	var top_y: float = target_height * tier_scale + hover_offset + (0.65 if (is_boss or is_miniboss) else 0.42)
 
 	name_label = Label3D.new()
-	name_label.text = enemy_name
+	name_label.text = "[%d] %s" % [mob_level, enemy_name]
 	name_label.font_size = 34 if is_boss else 26
 	name_label.pixel_size = 0.0065
 	name_label.modulate = Color(1.0, 0.85, 0.25) if is_boss else (Color(1.0, 0.62, 0.22) if is_miniboss else Color(0.96, 0.96, 0.98))
@@ -371,13 +392,17 @@ func _play_mob_anim(clip_name: String, force: bool = false) -> void:
 	if force or anim_player.current_animation != clip_name or not anim_player.is_playing():
 		anim_player.play(clip_name, 0.15)
 
-func update_distance_culling(player_pos: Vector3, step_dt: float = 0.0) -> void:
+func update_distance_culling(player_pos: Vector3, now_sec: float = 0.0) -> void:
 	if dead:
-		respawn_timer -= step_dt
-		if respawn_timer <= 0.0:
-			_respawn()
+		if now_sec <= 0.0:
+			now_sec = float(Time.get_ticks_msec()) * 0.001
+		if now_sec >= respawn_at_sec:
+			_respawn(player_pos)
 	var dist_sq: float = global_position.distance_squared_to(player_pos)
 	_apply_cull_state(dist_sq > CULL_DISTANCE_SQ)
+
+func force_cull() -> void:
+	_apply_cull_state(true)
 
 func _apply_cull_state(culled: bool) -> void:
 	if culled:
@@ -397,6 +422,7 @@ func _apply_cull_state(culled: bool) -> void:
 		is_culled = true
 		return
 
+	_ensure_visual_and_collider_built()
 	visible = true
 	if dead:
 		if body_collider != null and not body_collider.disabled:
@@ -449,7 +475,7 @@ func _physics_process(delta: float) -> void:
 			var p_rad: float = 6.5
 			var px: float = home_pos.x + cos(patrol_phase) * p_rad
 			var pz: float = home_pos.z + sin(patrol_phase) * p_rad
-			if Vector2(px, pz).length() > WorldData.SAFE_ZONE_RADIUS + 2.0:
+			if Vector2(px, pz).length() > WorldData.SAFE_ZONE_RADIUS + 2.0 and WorldData.get_water_level_at(px, pz) < -500.0:
 				patrol_anchor = Vector3(px, home_pos.y, pz)
 	elif cached_target != null:
 		if not is_instance_valid(cached_target):
@@ -588,7 +614,7 @@ func take_damage(amount: float) -> void:
 	if hp <= 0.0:
 		dead = true
 		cached_target = null
-		respawn_timer = randf_range(15.0, 20.0)
+		respawn_at_sec = float(Time.get_ticks_msec()) * 0.001 + randf_range(15.0, 20.0)
 		velocity = Vector3.ZERO
 		if is_in_group("active_enemies"):
 			remove_from_group("active_enemies")
@@ -610,7 +636,7 @@ func take_damage(amount: float) -> void:
 	elif clip_hit != "":
 		_play_mob_anim(clip_hit, true)
 
-func _respawn() -> void:
+func _respawn(player_pos: Vector3) -> void:
 	dead = false
 	hp = max_hp
 	slow_timer = 0.0
@@ -626,10 +652,8 @@ func _respawn() -> void:
 	if hp_bar_holder != null:
 		hp_bar_holder.visible = true
 	_refresh_hp_bar()
-	if is_inside_tree():
-		var player_node: Node3D = get_tree().get_first_node_in_group("player") as Node3D
-		if player_node != null and global_position.distance_squared_to(player_node.global_position) <= CULL_DISTANCE_SQ:
-			_apply_cull_state(false)
-			_play_mob_anim(clip_idle, true)
-		else:
-			_apply_cull_state(true)
+	if global_position.distance_squared_to(player_pos) <= CULL_DISTANCE_SQ:
+		_apply_cull_state(false)
+		_play_mob_anim(clip_idle, true)
+	else:
+		_apply_cull_state(true)

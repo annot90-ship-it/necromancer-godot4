@@ -7,6 +7,7 @@ const HUD_SCENE: PackedScene = preload("res://scenes/HUD.tscn")
 
 const BASE_BAG_SLOTS: int = 30
 const EXTRA_BAG_SLOTS: int = 8
+const MAX_PLAYER_LEVEL: int = 30
 
 var player: NecromancerPlayer
 var hud: GameHUD
@@ -17,8 +18,12 @@ var sanctuary_shadow_meshes: Array[MeshInstance3D] = []
 
 var minions: Array[UndeadMinion] = []
 var enemies: Array[ZoneEnemy] = []
+var boss_and_miniboss_enemies: Array[ZoneEnemy] = []
+var zone_enemies: Dictionary = {}
 var active_pickups: Array[LootPickup] = []
 var zone_nature_nodes: Dictionary = {}
+var water_materials: Array[StandardMaterial3D] = []
+var last_cull_center_zone: int = -1
 var world_static_body: StaticBody3D
 var dais_ring: MeshInstance3D
 
@@ -87,6 +92,7 @@ func _ready() -> void:
 	player.loot_clicked.connect(_on_loot_clicked)
 	player.merchant_clicked.connect(_on_merchant_clicked)
 	player.buffs_changed.connect(_on_player_buffs_changed)
+	player.target_changed.connect(_on_player_target_changed)
 
 	hud = HUD_SCENE.instantiate() as GameHUD
 	add_child(hud)
@@ -113,7 +119,7 @@ func _ready() -> void:
 	_apply_player_stats(true)
 	_summon_unit_type("minion", false)
 	_spawn_all_zone_encounters()
-	_update_distance_culling(0.0)
+	_update_distance_culling(float(Time.get_ticks_msec()) * 0.001)
 	_push_hud_snapshot()
 
 func _create_environment_and_lights() -> void:
@@ -177,13 +183,13 @@ func _create_terrain_detail_texture() -> ImageTexture:
 		var fy: float = float(py) / float(tex_size)
 		for px: int in range(tex_size):
 			var fx: float = float(px) / float(tex_size)
-			var n_macro: float = _tile_value_noise(fx * 8.0, fy * 8.0, 8)
-			var n_mid: float = _tile_value_noise(fx * 24.0, fy * 24.0, 24)
-			var n_fine: float = _tile_value_noise(fx * 64.0, fy * 64.0, 64)
+			var n_macro: float = _tile_value_noise(fx * 12.0, fy * 12.0, 12)
+			var n_mid: float = _tile_value_noise(fx * 32.0, fy * 32.0, 32)
+			var n_fine: float = _tile_value_noise(fx * 80.0, fy * 80.0, 80)
 			var blade: float = _hash2(px, py)
-			var shade: float = 0.85 + n_macro * 0.08 + n_mid * 0.06 + n_fine * 0.04 + (blade - 0.5) * 0.04
-			shade = clampf(shade, 0.78, 1.04)
-			img.set_pixel(px, py, Color(shade, shade * 1.01, shade * 0.99, 1.0))
+			var shade: float = 0.80 + n_macro * 0.07 + n_mid * 0.08 + n_fine * 0.06 + (blade - 0.5) * 0.07
+			shade = clampf(shade, 0.72, 1.08)
+			img.set_pixel(px, py, Color(shade, shade * 1.02, shade * 0.98, 1.0))
 	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
 
@@ -256,7 +262,7 @@ func _create_terrain_mesh_and_collision() -> void:
 	var terrain_mat: StandardMaterial3D = StandardMaterial3D.new()
 	terrain_mat.vertex_color_use_as_albedo = true
 	terrain_mat.albedo_texture = _create_terrain_detail_texture()
-	terrain_mat.uv1_scale = Vector3(60.0, 60.0, 60.0)
+	terrain_mat.uv1_scale = Vector3(88.0, 88.0, 88.0)
 	terrain_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	terrain_mat.roughness = 0.94
 	terrain_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
@@ -282,51 +288,151 @@ func _add_cylinder_collider(pos: Vector3, radius: float, height: float) -> void:
 	col.position = Vector3(pos.x, pos.y + height * 0.5, pos.z)
 	world_static_body.add_child(col)
 
+func _create_water_ripple_texture() -> ImageTexture:
+	var tex_size: int = 256
+	var img: Image = Image.create(tex_size, tex_size, false, Image.FORMAT_RGBA8)
+	for py: int in range(tex_size):
+		var fy: float = float(py) / float(tex_size)
+		for px: int in range(tex_size):
+			var fx: float = float(px) / float(tex_size)
+			var w1: float = sin((fx * 6.0 + fy * 4.0) * TAU) * 0.5 + 0.5
+			var w2: float = cos((fx * 5.0 - fy * 7.0) * TAU) * 0.5 + 0.5
+			var n_rip: float = _tile_value_noise(fx * 12.0, fy * 12.0, 12)
+			var crest: float = clampf(0.76 + (w1 * w2) * 0.18 + n_rip * 0.12, 0.72, 1.0)
+			img.set_pixel(px, py, Color(crest * 0.94, crest, crest * 1.02, 1.0))
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+func _build_organic_lake_mesh(lk: Dictionary) -> ArrayMesh:
+	var rx: float = float(lk["rx"])
+	var rz: float = float(lk["rz"])
+	var rot: float = float(lk["rot"])
+	var cs: float = cos(rot)
+	var sn: float = sin(rot)
+	var segs: int = 64
+	var rings: int = 8
+	var max_d: float = 1.03
+
+	var ring_verts: Array = []
+	var ring_uvs: Array = []
+	for r_idx: int in range(rings + 1):
+		var d_norm: float = (float(r_idx) / float(rings)) * max_d
+		var pts: Array[Vector3] = []
+		var uvs: Array[Vector2] = []
+		pts.resize(segs + 1)
+		uvs.resize(segs + 1)
+		for s_idx: int in range(segs + 1):
+			var ang: float = (float(s_idx % segs) / float(segs)) * TAU
+			var wobble: float = 1.0 + sin(ang * 3.0 + rot * 2.0) * 0.08 + cos(ang * 5.0 - rot) * 0.04
+			var r_eff: float = d_norm * wobble
+			var lx: float = cos(ang) * r_eff * rx
+			var lz: float = sin(ang) * r_eff * rz
+			var dx: float = lx * cs - lz * sn
+			var dz: float = lx * sn + lz * cs
+			pts[s_idx] = Vector3(dx, 0.0, dz)
+			uvs[s_idx] = Vector2(dx * 0.03, dz * 0.03)
+		ring_verts.append(pts)
+		ring_uvs.append(uvs)
+
+	var st: SurfaceTool = SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var up_n: Vector3 = Vector3.UP
+	for r_idx: int in range(rings):
+		var cur_pts: Array = ring_verts[r_idx] as Array
+		var nxt_pts: Array = ring_verts[r_idx + 1] as Array
+		var cur_uvs: Array = ring_uvs[r_idx] as Array
+		var nxt_uvs: Array = ring_uvs[r_idx + 1] as Array
+		for s_idx: int in range(segs):
+			var a: Vector3 = cur_pts[s_idx] as Vector3
+			var b: Vector3 = nxt_pts[s_idx] as Vector3
+			var c: Vector3 = nxt_pts[s_idx + 1] as Vector3
+			var d: Vector3 = cur_pts[s_idx + 1] as Vector3
+			var ua: Vector2 = cur_uvs[s_idx] as Vector2
+			var ub: Vector2 = nxt_uvs[s_idx] as Vector2
+			var uc: Vector2 = nxt_uvs[s_idx + 1] as Vector2
+			var ud: Vector2 = cur_uvs[s_idx + 1] as Vector2
+
+			if r_idx > 0:
+				st.set_normal(up_n)
+				st.set_uv(ua)
+				st.add_vertex(a)
+				st.set_normal(up_n)
+				st.set_uv(ub)
+				st.add_vertex(b)
+				st.set_normal(up_n)
+				st.set_uv(ud)
+				st.add_vertex(d)
+
+			st.set_normal(up_n)
+			st.set_uv(ub)
+			st.add_vertex(b)
+			st.set_normal(up_n)
+			st.set_uv(uc)
+			st.add_vertex(c)
+			st.set_normal(up_n)
+			st.set_uv(ud)
+			st.add_vertex(d)
+
+	return st.commit()
+
 func _create_ocean_and_swamp() -> void:
+	water_materials.clear()
+	var ripple_tex: ImageTexture = _create_water_ripple_texture()
+
 	var ocean: MeshInstance3D = MeshInstance3D.new()
+	ocean.name = "OceanWater"
 	var ocean_cyl: CylinderMesh = CylinderMesh.new()
-	ocean_cyl.top_radius = 3800.0
-	ocean_cyl.bottom_radius = 3800.0
+	ocean_cyl.top_radius = 4000.0
+	ocean_cyl.bottom_radius = 4000.0
 	ocean_cyl.height = 0.2
-	ocean_cyl.radial_segments = 64
+	ocean_cyl.radial_segments = 96
 	ocean.mesh = ocean_cyl
 	ocean.position = Vector3(0.0, -0.35, 0.0)
 	ocean.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var ocean_mat: StandardMaterial3D = StandardMaterial3D.new()
-	ocean_mat.albedo_color = Color(0.08, 0.36, 0.52)
-	ocean_mat.roughness = 0.42
+	ocean_mat.albedo_color = Color(0.09, 0.44, 0.62, 0.86)
+	ocean_mat.albedo_texture = ripple_tex
+	ocean_mat.uv1_scale = Vector3(56.0, 56.0, 1.0)
+	ocean_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	ocean_mat.roughness = 0.18
+	ocean_mat.metallic = 0.14
+	ocean_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	ocean.material_override = ocean_mat
 	add_child(ocean)
+	water_materials.append(ocean_mat)
 
-	var swamp: MeshInstance3D = MeshInstance3D.new()
-	var swamp_st: SurfaceTool = SurfaceTool.new()
-	swamp_st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var swamp_segs: int = 64
-	var r_in: float = 748.0
-	var r_out: float = 1228.0
-	for i: int in range(swamp_segs):
-		var a0: float = (float(i) / float(swamp_segs)) * TAU
-		var a1: float = (float(i + 1) / float(swamp_segs)) * TAU
-		var p_in0: Vector3 = Vector3(cos(a0) * r_in, 0.0, sin(a0) * r_in)
-		var p_out0: Vector3 = Vector3(cos(a0) * r_out, 0.0, sin(a0) * r_out)
-		var p_out1: Vector3 = Vector3(cos(a1) * r_out, 0.0, sin(a1) * r_out)
-		var p_in1: Vector3 = Vector3(cos(a1) * r_in, 0.0, sin(a1) * r_in)
-		swamp_st.add_vertex(p_in0)
-		swamp_st.add_vertex(p_out0)
-		swamp_st.add_vertex(p_in1)
-		swamp_st.add_vertex(p_out0)
-		swamp_st.add_vertex(p_out1)
-		swamp_st.add_vertex(p_in1)
-	swamp_st.generate_normals()
-	swamp.mesh = swamp_st.commit()
-	swamp.position = Vector3(0.0, -0.04, 0.0)
-	swamp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var swamp_mat: StandardMaterial3D = StandardMaterial3D.new()
-	swamp_mat.albedo_color = Color(0.15, 0.38, 0.30, 0.72)
-	swamp_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	swamp_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	swamp.material_override = swamp_mat
-	add_child(swamp)
+	var clear_lake_mat: StandardMaterial3D = StandardMaterial3D.new()
+	clear_lake_mat.albedo_color = Color(0.11, 0.60, 0.72, 0.74)
+	clear_lake_mat.albedo_texture = ripple_tex
+	clear_lake_mat.uv1_scale = Vector3(4.5, 4.5, 1.0)
+	clear_lake_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	clear_lake_mat.roughness = 0.14
+	clear_lake_mat.metallic = 0.14
+	clear_lake_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	clear_lake_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	water_materials.append(clear_lake_mat)
+
+	var swamp_lake_mat: StandardMaterial3D = StandardMaterial3D.new()
+	swamp_lake_mat.albedo_color = Color(0.14, 0.46, 0.36, 0.76)
+	swamp_lake_mat.albedo_texture = ripple_tex
+	swamp_lake_mat.uv1_scale = Vector3(5.0, 5.0, 1.0)
+	swamp_lake_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	swamp_lake_mat.roughness = 0.20
+	swamp_lake_mat.metallic = 0.10
+	swamp_lake_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	swamp_lake_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	water_materials.append(swamp_lake_mat)
+
+	var lakes: Array = WorldData.get_lakes()
+	for i: int in range(lakes.size()):
+		var lk: Dictionary = lakes[i] as Dictionary
+		var lake_mesh: MeshInstance3D = MeshInstance3D.new()
+		lake_mesh.name = "LakeWater_%d" % i
+		lake_mesh.mesh = _build_organic_lake_mesh(lk)
+		lake_mesh.position = Vector3(float(lk["cx"]), float(lk["water_y"]), float(lk["cz"]))
+		lake_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		lake_mesh.material_override = swamp_lake_mat if bool(lk["swamp"]) else clear_lake_mat
+		add_child(lake_mesh)
 
 func _create_sanctuary() -> void:
 	var floor_inst: MeshInstance3D = MeshInstance3D.new()
@@ -853,6 +959,10 @@ func _build_nature_placements() -> Array:
 	var add_item: Callable = func(asset_id: String, zone: int, r: float, a: float, sc: float, col_r: float) -> void:
 		var x: float = cos(a) * r
 		var z: float = sin(a) * r
+		if WorldData.get_water_level_at(x, z) > -500.0:
+			return
+		if zone >= 4 and WorldData.get_mountain_trail_factor(r, a) > 0.26:
+			return
 		var y: float = WorldData.get_terrain_height(x, z)
 		out.append({
 			"asset_id": asset_id,
@@ -865,110 +975,157 @@ func _build_nature_placements() -> Array:
 			"collider_radius": col_r
 		})
 
-	# Zone 1: Green Foothills
-	for i: int in range(48):
+	# Zone 1: Green Foothills (3-4x dense forest, flowers, bushes, rocks; avoid lakes & roads)
+	for i: int in range(360):
 		var a: float = float(i) * golden
 		if WorldData.get_cardinal_road_factor(a, 0.14) > 0.1:
 			a += 0.24
-		var r: float = 40.0 + float((i * 23) % 210)
-		add_item.call("CommonTree_1" if i % 2 == 0 else "CommonTree_2", 1, r, a, 0.88 + float(i % 4) * 0.14, 0.85)
-	for i: int in range(92):
+		var r: float = 36.0 + float((i * 23) % 220)
+		var tree_id: String = "CommonTree_1" if i % 3 == 0 else ("CommonTree_2" if i % 3 == 1 else "CommonTree_3")
+		add_item.call(tree_id, 1, r, a, 0.84 + float(i % 5) * 0.12, 0.85)
+	for i: int in range(620):
 		var a: float = float(i) * golden * 1.13 + 0.5
 		if WorldData.get_cardinal_road_factor(a, 0.1) > 0.1:
 			a += 0.18
-		var r: float = 32.0 + float((i * 17) % 224)
+		var r: float = 30.0 + float((i * 17) % 230)
 		var g_id: String = "Grass_Common_Short"
-		if i % 4 == 1:
+		var mod5: int = i % 5
+		if mod5 == 1:
 			g_id = "Grass_Common_Tall"
-		elif i % 4 == 2:
+		elif mod5 == 2:
 			g_id = "Flower_3_Group"
-		elif i % 4 == 3:
+		elif mod5 == 3:
 			g_id = "Bush_Common"
-		add_item.call(g_id, 1, r, a, 0.85 + float(i % 3) * 0.18, 0.0)
-	for i: int in range(28):
+		elif mod5 == 4:
+			g_id = "Bush_Common_Flowers"
+		add_item.call(g_id, 1, r, a, 0.85 + float(i % 4) * 0.16, 0.0)
+	for i: int in range(84):
 		var a: float = float(i) * golden + 1.1
 		if WorldData.get_cardinal_road_factor(a, 0.15) > 0.1:
 			a += 0.25
-		var r: float = 44.0 + float((i * 29) % 205)
-		var sc: float = 0.8 + float(i % 3) * 0.28
-		add_item.call("Rock_Medium_1", 1, r, a, sc, 1.15 * sc)
+		var r: float = 42.0 + float((i * 29) % 210)
+		var sc: float = 0.78 + float(i % 4) * 0.22
+		add_item.call("Rock_Medium_1" if i % 2 == 0 else "Rock_Medium_2", 1, r, a, sc, 1.12 * sc)
 
-	# Zone 2: Wasteland
-	for i: int in range(52):
+	# Zone 2: Wasteland (3-4x dense dead woods, dry brush, rocks)
+	for i: int in range(360):
 		var a: float = float(i) * golden + 0.3
-		var r: float = 290.0 + float((i * 37) % 430)
-		add_item.call("DeadTree_1" if i % 2 == 0 else "DeadTree_2", 2, r, a, 0.85 + float(i % 3) * 0.16, 0.85)
-	for i: int in range(46):
+		var r: float = 286.0 + float((i * 37) % 442)
+		add_item.call("DeadTree_1" if i % 2 == 0 else "DeadTree_2", 2, r, a, 0.82 + float(i % 4) * 0.15, 0.85)
+	for i: int in range(280):
+		var a: float = float(i) * golden * 1.09 + 0.9
+		var r: float = 282.0 + float((i * 29) % 448)
+		add_item.call("Grass_Wispy_Tall" if i % 3 != 0 else "Bush_Common", 2, r, a, 0.86 + float(i % 3) * 0.20, 0.0)
+	for i: int in range(140):
 		var a: float = float(i) * golden + 1.7
-		var r: float = 295.0 + float((i * 41) % 425)
-		var sc: float = 0.9 + float(i % 4) * 0.28
-		add_item.call("Rock_Medium_2", 2, r, a, sc, 1.2 * sc)
+		var r: float = 290.0 + float((i * 41) % 436)
+		var sc: float = 0.85 + float(i % 4) * 0.26
+		add_item.call("Rock_Medium_2" if i % 2 == 0 else "Rock_Medium_1", 2, r, a, sc, 1.18 * sc)
 
-	# Zone 3: Swamp
-	for i: int in range(52):
+	# Zone 3: Swamp (3-4x twisted marsh trees, ferns, mushrooms, boulders; skip lake basins)
+	for i: int in range(420):
 		var a: float = float(i) * golden + 0.7
-		var r: float = 772.0 + float((i * 43) % 430)
-		add_item.call("TwistedTree_1" if i % 2 == 0 else "TwistedTree_2", 3, r, a, 0.84 + float(i % 3) * 0.14, 0.92)
-	for i: int in range(66):
+		var r: float = 768.0 + float((i * 43) % 442)
+		add_item.call("TwistedTree_1" if i % 2 == 0 else "TwistedTree_2", 3, r, a, 0.82 + float(i % 4) * 0.14, 0.90)
+	for i: int in range(480):
 		var a: float = float(i) * golden + 2.1
-		var r: float = 768.0 + float((i * 31) % 435)
-		add_item.call("Mushroom_Common" if i % 3 == 0 else "Fern_1", 3, r, a, 0.9 + float(i % 3) * 0.22, 0.0)
-	for i: int in range(32):
+		var r: float = 764.0 + float((i * 31) % 448)
+		var sw_id: String = "Fern_1" if i % 3 == 0 else ("Mushroom_Common" if i % 3 == 1 else "Bush_Common")
+		add_item.call(sw_id, 3, r, a, 0.88 + float(i % 4) * 0.18, 0.0)
+	for i: int in range(115):
 		var a: float = float(i) * golden + 0.2
-		var r: float = 775.0 + float((i * 47) % 420)
-		var sc: float = 0.85 + float(i % 3) * 0.26
-		add_item.call("Rock_Medium_2", 3, r, a, sc, 1.18 * sc)
+		var r: float = 772.0 + float((i * 47) % 432)
+		var sc: float = 0.84 + float(i % 4) * 0.24
+		add_item.call("Rock_Medium_2", 3, r, a, sc, 1.16 * sc)
 
-	# Zone 4: Foothills
-	for i: int in range(54):
+	# Zone 4: Foothills (dense pine forests, bushes, rock ledges; trails kept clear)
+	for i: int in range(480):
 		var a: float = float(i) * golden + 0.9
-		var r: float = 1250.0 + float((i * 39) % 432)
-		add_item.call("Pine_1" if i % 2 == 0 else "Pine_2", 4, r, a, 0.9 + float(i % 4) * 0.14, 0.85)
-	for i: int in range(56):
+		var r: float = 1245.0 + float((i * 39) % 445)
+		var p_id: String = "Pine_1" if i % 3 == 0 else ("Pine_2" if i % 3 == 1 else "Pine_3")
+		add_item.call(p_id, 4, r, a, 0.86 + float(i % 4) * 0.15, 0.85)
+	for i: int in range(440):
 		var a: float = float(i) * golden + 1.4
-		var r: float = 1248.0 + float((i * 29) % 440)
-		add_item.call("Grass_Wispy_Tall", 4, r, a, 0.95 + float(i % 3) * 0.2, 0.0)
-	for i: int in range(44):
+		var r: float = 1244.0 + float((i * 29) % 448)
+		var f_id: String = "Grass_Wispy_Tall" if i % 3 == 0 else ("Bush_Common" if i % 3 == 1 else "Fern_1")
+		add_item.call(f_id, 4, r, a, 0.90 + float(i % 3) * 0.20, 0.0)
+	for i: int in range(180):
 		var a: float = float(i) * golden + 2.5
-		var r: float = 1255.0 + float((i * 41) % 430)
-		var sc: float = 0.95 + float(i % 4) * 0.26
-		add_item.call("Rock_Medium_1", 4, r, a, sc, 1.22 * sc)
+		var r: float = 1250.0 + float((i * 41) % 438)
+		var sc: float = 0.92 + float(i % 4) * 0.26
+		add_item.call("Rock_Medium_1" if i % 2 == 0 else "Rock_Medium_2", 4, r, a, sc, 1.20 * sc)
 
-	# Zone 5: Mountains
-	for i: int in range(40):
+	# Zone 5: Mountains (alpine pines & craggy rocks off walkable passes)
+	for i: int in range(360):
 		var a: float = float(i) * golden + 0.4
-		if WorldData.get_cardinal_road_factor(a, 0.2) > 0.1:
-			a += 0.28
-		var r: float = 1732.0 + float((i * 37) % 425)
-		add_item.call("Pine_3", 5, r, a, 0.88 + float(i % 3) * 0.14, 0.85)
-	for i: int in range(52):
+		var r: float = 1726.0 + float((i * 37) % 442)
+		add_item.call("Pine_3" if i % 2 == 0 else "Pine_2", 5, r, a, 0.84 + float(i % 4) * 0.15, 0.85)
+	for i: int in range(260):
+		var a: float = float(i) * golden + 1.3
+		var r: float = 1728.0 + float((i * 29) % 440)
+		add_item.call("Grass_Wispy_Tall" if i % 3 != 0 else "Bush_Common", 5, r, a, 0.92 + float(i % 3) * 0.18, 0.0)
+	for i: int in range(220):
 		var a: float = float(i) * golden + 1.9
-		if WorldData.get_cardinal_road_factor(a, 0.2) > 0.1:
-			a += 0.28
-		var r: float = 1730.0 + float((i * 43) % 435)
-		var sc: float = 1.0 + float(i % 4) * 0.3
-		add_item.call("Rock_Medium_1" if i % 2 == 0 else "Rock_Medium_2", 5, r, a, sc, 1.25 * sc)
+		var r: float = 1725.0 + float((i * 43) % 445)
+		var sc: float = 0.96 + float(i % 4) * 0.30
+		add_item.call("Rock_Medium_1" if i % 2 == 0 else "Rock_Medium_2", 5, r, a, sc, 1.24 * sc)
 
-	# Zone 6: Coast
-	for i: int in range(40):
+	# Zone 6: Coast (lush coastal groves, flowers, bushes; keep beach exits & coves open)
+	for i: int in range(380):
 		var a: float = float(i) * golden + 1.2
-		var r: float = 2215.0 + float((i * 33) % 415)
-		add_item.call("CommonTree_3", 6, r, a, 0.88 + float(i % 3) * 0.14, 0.85)
-	for i: int in range(54):
+		var r: float = 2210.0 + float((i * 33) % 430)
+		add_item.call("CommonTree_3" if i % 2 == 0 else "CommonTree_1", 6, r, a, 0.85 + float(i % 4) * 0.14, 0.85)
+	for i: int in range(440):
 		var a: float = float(i) * golden + 2.6
-		var r: float = 2212.0 + float((i * 29) % 425)
-		add_item.call("Bush_Common_Flowers" if i % 2 == 0 else "Grass_Wispy_Tall", 6, r, a, 0.92 + float(i % 3) * 0.2, 0.0)
-	for i: int in range(36):
+		var r: float = 2208.0 + float((i * 29) % 438)
+		var c_id: String = "Bush_Common_Flowers" if i % 3 == 0 else ("Grass_Wispy_Tall" if i % 3 == 1 else "Grass_Common_Tall")
+		add_item.call(c_id, 6, r, a, 0.90 + float(i % 3) * 0.20, 0.0)
+	for i: int in range(150):
 		var a: float = float(i) * golden + 0.6
-		var r: float = 2220.0 + float((i * 41) % 410)
-		var sc: float = 0.92 + float(i % 3) * 0.25
-		add_item.call("Rock_Medium_1", 6, r, a, sc, 1.2 * sc)
+		var r: float = 2216.0 + float((i * 41) % 426)
+		var sc: float = 0.88 + float(i % 4) * 0.25
+		add_item.call("Rock_Medium_1" if i % 2 == 0 else "Rock_Medium_2", 6, r, a, sc, 1.18 * sc)
 
 	return out
 
+func _find_dry_spawn_xz(x: float, z: float, min_r: float, max_r: float) -> Vector2:
+	if WorldData.get_water_level_at(x, z) < -500.0:
+		return Vector2(x, z)
+	var base_r: float = clampf(sqrt(x * x + z * z), min_r + 3.0, max_r - 3.0)
+	var base_a: float = atan2(z, x)
+	for step: int in range(1, 13):
+		var try_a: float = base_a + float(step) * 0.26
+		var try_r: float = clampf(base_r + (28.0 if step % 2 == 0 else -28.0), min_r + 3.0, max_r - 3.0)
+		var tx: float = cos(try_a) * try_r
+		var tz: float = sin(try_a) * try_r
+		if WorldData.get_water_level_at(tx, tz) < -500.0:
+			return Vector2(tx, tz)
+	return Vector2(x, z)
+
+func _compute_mob_level_for_zone(spec: Dictionary, tier_id: String, radial_t: float) -> int:
+	var min_lvl: int = int(spec.get("min_mob_level", 1))
+	var max_lvl: int = int(spec.get("max_mob_level", min_lvl + 4))
+	if tier_id == "miniboss":
+		return max_lvl
+	var span_lvl: int = maxi(1, max_lvl - min_lvl)
+	var base_lvl: int = min_lvl + roundi(clampf(radial_t, 0.0, 1.0) * float(span_lvl - 1))
+	if tier_id == "heavy" or tier_id == "elite":
+		base_lvl += 1
+	return clampi(base_lvl, min_lvl, max_lvl)
+
 func _spawn_all_zone_encounters() -> void:
+	zone_enemies.clear()
+	boss_and_miniboss_enemies.clear()
+	for z_id: int in range(1, 8):
+		var empty_z: Array = []
+		zone_enemies[z_id] = empty_z
+
 	var zone_specs: Array = WorldData.get_zone_specs()
 	var monster_defs: Dictionary = WorldData.get_monster_defs()
+	for def_key in monster_defs.keys():
+		var m_entry: Dictionary = monster_defs[str(def_key)] as Dictionary
+		ZoneEnemy.prewarm_scene(str(m_entry.get("path", "")))
+
 	var tier_specs: Dictionary = WorldData.get_tier_specs()
 	var golden: float = 2.399963229728653
 
@@ -983,11 +1140,11 @@ func _spawn_all_zone_encounters() -> void:
 		var boss_variant: String = str(spec["boss_variant"])
 		var tiers: Array[String] = ["light", "medium", "heavy", "elite"]
 
-		var pack_count: int = maxi(8, mob_count / 20)
+		var pack_count: int = maxi(10, mob_count / 18)
 		var pack_total: int = 0
 		for p_idx: int in range(pack_count):
 			var band_idx: int = p_idx % 4
-			var pack_size: int = 12 + ((p_idx * 3 + z_level * 2) % 9)
+			var pack_size: int = 14 + ((p_idx * 3 + z_level * 2) % 9)
 			var r_center: float
 			var a_center: float
 			if p_idx == 0:
@@ -1015,48 +1172,62 @@ func _spawn_all_zone_encounters() -> void:
 						clamped_xz = clamped_xz.normalized() * target_r
 						mx = clamped_xz.x
 						mz = clamped_xz.y
+				var dry_xz: Vector2 = _find_dry_spawn_xz(mx, mz, min_r, max_r)
+				mx = dry_xz.x
+				mz = dry_xz.y
+				var radial_t: float = (Vector2(mx, mz).length() - min_r) / maxf(1.0, span)
 				var tier_id: String = "elite" if m_idx == 0 and band_idx >= 2 else tiers[mini(3, band_idx + (1 if m_idx % 5 == 0 else 0))]
+				var mob_lvl: int = _compute_mob_level_for_zone(spec, tier_id, radial_t)
 				var v_id: String = pack_variant if m_idx % 3 != 0 else str(normal_variants[(p_idx + m_idx) % normal_variants.size()])
-				_spawn_enemy_at(spec, v_id, tier_id, z_level, mx, mz, monster_defs, tier_specs, false, 0.0)
+				_spawn_enemy_at(spec, v_id, tier_id, z_level, mob_lvl, mx, mz, monster_defs, tier_specs, false, 0.0)
 			pack_total += pack_size
 
-		var patrol_count: int = maxi(16, mob_count - pack_total)
+		var patrol_count: int = maxi(24, mob_count - pack_total)
 		for pt_idx: int in range(patrol_count):
 			var band_idx: int = pt_idx % 4
 			var r0: float = min_r + span * (float(band_idx) * 0.22 + 0.05)
 			var r1: float = min_r + span * (float(band_idx + 1) * 0.22)
 			var pr: float = (min_r + 10.0) if pt_idx == 0 else lerpf(r0, r1, fmod(float(pt_idx) * 0.41, 1.0))
 			var pa: float = (PI * 0.5) if pt_idx == 0 else ((float(pt_idx) / float(patrol_count)) * TAU + fmod(float(pt_idx) * golden, 0.45))
-			var mx: float = cos(pa) * pr
-			var mz: float = sin(pa) * pr
+			var dry_pt: Vector2 = _find_dry_spawn_xz(cos(pa) * pr, sin(pa) * pr, min_r, max_r)
+			var mx: float = dry_pt.x
+			var mz: float = dry_pt.y
+			var radial_t: float = (dry_pt.length() - min_r) / maxf(1.0, span)
 			var v_id: String = str(normal_variants[pt_idx % normal_variants.size()])
 			var tier_id: String = tiers[band_idx]
-			_spawn_enemy_at(spec, v_id, tier_id, z_level, mx, mz, monster_defs, tier_specs, true, float(pt_idx) * 0.85)
+			var mob_lvl: int = _compute_mob_level_for_zone(spec, tier_id, radial_t)
+			_spawn_enemy_at(spec, v_id, tier_id, z_level, mob_lvl, mx, mz, monster_defs, tier_specs, true, float(pt_idx) * 0.85)
 
 		var mb_count: int = int(spec["miniboss_count"])
-		var mb_r: float = min_r + span * 0.92
+		var mb_r: float = min_r + span * 0.90
 		for j: int in range(mb_count):
 			var ma: float = (float(j) / float(mb_count)) * TAU + 0.25
-			_spawn_enemy_at(spec, boss_variant, "miniboss", z_level, cos(ma) * mb_r, sin(ma) * mb_r, monster_defs, tier_specs, false, 0.0)
+			var dry_mb: Vector2 = _find_dry_spawn_xz(cos(ma) * mb_r, sin(ma) * mb_r, min_r, max_r)
+			var mob_lvl: int = _compute_mob_level_for_zone(spec, "miniboss", 1.0)
+			_spawn_enemy_at(spec, boss_variant, "miniboss", z_level, mob_lvl, dry_mb.x, dry_mb.y, monster_defs, tier_specs, false, 0.0)
 
-	# Zone 7: Boss Beach
+	# Zone 7: Boss Beach (4-5x bosses & elites: 96 Bosses lvl 31-32 + 128 Elite guards lvl 30-31)
 	var boss_mid_r: float = (WorldData.BOSS_ZONE_MIN_RADIUS + WorldData.BOSS_ZONE_MAX_RADIUS) * 0.5
 	var boss_variants: Array[String] = ["mushroom_king", "orc_skull", "demon", "yeti", "blue_demon", "orc"]
-	for i: int in range(24):
-		var spec: Dictionary = zone_specs[i % zone_specs.size()] as Dictionary
+	var boss_total: int = 96
+	for i: int in range(boss_total):
+		var spec: Dictionary = zone_specs[zone_specs.size() - 1] as Dictionary
 		var v_id: String = boss_variants[i % boss_variants.size()]
-		var a: float = (float(i) / 24.0) * TAU
-		var r: float = (WorldData.BOSS_ZONE_MIN_RADIUS + 20.0) if i == 0 else (boss_mid_r + (28.0 if i % 2 == 0 else -28.0))
-		_spawn_enemy_at(spec, v_id, "boss", 7, cos(a) * r, sin(a) * r, monster_defs, tier_specs, false, 0.0)
+		var a: float = (float(i) / float(boss_total)) * TAU
+		var r: float = (WorldData.BOSS_ZONE_MIN_RADIUS + 20.0) if i == 0 else (boss_mid_r + (34.0 if i % 2 == 0 else -34.0))
+		var b_lvl: int = 31 if (i % 2 == 0) else 32
+		_spawn_enemy_at(spec, v_id, "boss", 7, b_lvl, cos(a) * r, sin(a) * r, monster_defs, tier_specs, false, 0.0)
 
-	for p: int in range(24):
-		var spec: Dictionary = zone_specs[p % zone_specs.size()] as Dictionary
+	var elite_total: int = 128
+	for p: int in range(elite_total):
+		var spec: Dictionary = zone_specs[zone_specs.size() - 1] as Dictionary
 		var v_id: String = boss_variants[(p + 2) % boss_variants.size()]
-		var a: float = (float(p) / 24.0) * TAU + 0.13
-		var r: float = boss_mid_r + (-42.0 if p % 2 == 0 else 42.0)
-		_spawn_enemy_at(spec, v_id, "elite", 7, cos(a) * r, sin(a) * r, monster_defs, tier_specs, true, float(p) * 0.7)
+		var a: float = (float(p) / float(elite_total)) * TAU + 0.09
+		var r: float = boss_mid_r + (-48.0 if p % 3 == 0 else (0.0 if p % 3 == 1 else 48.0))
+		var e_lvl: int = 30 if (p % 2 == 0) else 31
+		_spawn_enemy_at(spec, v_id, "elite", 7, e_lvl, cos(a) * r, sin(a) * r, monster_defs, tier_specs, true, float(p) * 0.7)
 
-func _spawn_enemy_at(spec: Dictionary, variant_id: String, tier_id: String, z_level: int, mx: float, mz: float, monster_defs: Dictionary, tier_specs: Dictionary, is_patrol: bool = false, patrol_phase: float = 0.0) -> void:
+func _spawn_enemy_at(spec: Dictionary, variant_id: String, tier_id: String, z_level: int, mob_lvl: int, mx: float, mz: float, monster_defs: Dictionary, tier_specs: Dictionary, is_patrol: bool = false, patrol_phase: float = 0.0) -> void:
 	var m_def: Dictionary = monster_defs.get(variant_id, monster_defs["bunny"]) as Dictionary
 	var t_def: Dictionary = tier_specs.get(tier_id, tier_specs["medium"]) as Dictionary
 	var my: float = WorldData.get_terrain_height(mx, mz) + 0.05
@@ -1073,15 +1244,19 @@ func _spawn_enemy_at(spec: Dictionary, variant_id: String, tier_id: String, z_le
 	var hp_mult: float = float(t_def["hp_mult"])
 	var dmg_mult: float = float(t_def["dmg_mult"])
 	var scale_mult: float = float(t_def["scale_mult"])
-	var xp_val: int = roundi(float(t_def["xp"]) * (1.0 + float(z_level - 1) * 0.25))
+	var min_lvl: int = int(spec.get("min_mob_level", z_level))
+	var lvl_offset: int = maxi(0, mob_lvl - min_lvl)
+	var lvl_stat_mult: float = 1.0 + float(lvl_offset) * 0.08
+	var xp_val: int = roundi(float(t_def["xp"]) * (1.0 + float(mob_lvl - 1) * 0.10))
 
 	var cfg: Dictionary = {
 		"name": title,
 		"zone_level": z_level,
+		"mob_level": mob_lvl,
 		"tier": tier_id,
 		"xp_reward": xp_val,
-		"hp": roundf(float(spec["base_hp"]) * hp_mult),
-		"damage": roundf(float(spec["damage"]) * dmg_mult),
+		"hp": roundf(float(spec["base_hp"]) * hp_mult * lvl_stat_mult),
+		"damage": roundf(float(spec["damage"]) * dmg_mult * (1.0 + float(lvl_offset) * 0.06)),
 		"speed": float(spec["speed"]) * (0.94 if (tier_id == "boss" or tier_id == "miniboss") else 1.0),
 		"attack_range": float(spec["attack_range"]) * (1.25 if (tier_id == "boss" or tier_id == "miniboss") else 1.0),
 		"attack_cooldown": float(spec["attack_cooldown"]),
@@ -1104,6 +1279,11 @@ func _spawn_enemy_at(spec: Dictionary, variant_id: String, tier_id: String, z_le
 	enemy.patrol_anchor = enemy.global_position
 	enemy.died.connect(_on_enemy_died)
 	enemies.append(enemy)
+	if zone_enemies.has(z_level):
+		var z_arr: Array = zone_enemies[z_level] as Array
+		z_arr.append(enemy)
+	if tier_id == "boss" or tier_id == "miniboss":
+		boss_and_miniboss_enemies.append(enemy)
 
 func _on_enemy_died(enemy: ZoneEnemy) -> void:
 	kills_count += 1
@@ -1483,14 +1663,20 @@ func _on_auto_loot_toggled(enabled: bool) -> void:
 	_push_hud_snapshot()
 
 func _award_xp(amount: int) -> void:
+	if player_level >= MAX_PLAYER_LEVEL:
+		player_xp = player_xp_next
+		return
 	player_xp += amount
 	var leveled: bool = false
-	while player_xp >= player_xp_next:
+	while player_level < MAX_PLAYER_LEVEL and player_xp >= player_xp_next:
 		player_xp -= player_xp_next
 		player_level += 1
 		talent_points += 1
 		player_xp_next = roundi(float(player_xp_next) * 1.32 + 35.0)
 		leveled = true
+	if player_level >= MAX_PLAYER_LEVEL:
+		player_level = MAX_PLAYER_LEVEL
+		player_xp = player_xp_next
 	if leveled:
 		merchant_stock = LootSystem.generate_merchant_stock(player_level)
 		_apply_player_stats(true)
@@ -1498,6 +1684,7 @@ func _award_xp(amount: int) -> void:
 			audio_sys.play_level_up()
 		if is_instance_valid(hud):
 			hud.show_toast("Новый уровень %d! +1 очко талантов [N]" % player_level)
+			hud.add_log_line("[Система] Достигнут уровень %d!" % player_level, "system")
 
 func _compute_squad_caps() -> Dictionary:
 	var gear: Dictionary = LootSystem.compute_gear_bonuses(equipped_gear)
@@ -1846,7 +2033,7 @@ func teleport_to_zone(zone_level: int) -> void:
 		u.global_position = Vector3(sx, WorldData.get_terrain_height(sx, sz) + 0.1, sz)
 		u.velocity = Vector3.ZERO
 
-	_update_distance_culling(0.0)
+	_update_distance_culling(float(Time.get_ticks_msec()) * 0.001)
 	_push_hud_snapshot()
 
 func _on_graphics_settings_changed(_preset: String, render_dist: float, shadows_on: bool, fps_limit: int) -> void:
@@ -1873,28 +2060,45 @@ func _on_audio_settings_changed(music_vol: float, sfx_vol: float, is_muted: bool
 func _on_player_stats_changed(_hp: float, _max_hp: float, _mana: float, _max_mana: float) -> void:
 	pass
 
+func _on_player_target_changed(_target: ZoneEnemy) -> void:
+	_push_hud_snapshot()
+
 func _on_player_message(msg: String) -> void:
 	if is_instance_valid(hud):
 		hud.show_toast(msg)
+		var cat: String = "combat" if (msg.contains("Крит") or msg.contains("Череп") or msg.contains("Взрыв") or msg.contains("Щит") or msg.contains("пал")) else "system"
+		hud.add_log_line("[%s] %s" % [("Бой" if cat == "combat" else "Система"), msg], cat)
 
 func _process(delta: float) -> void:
 	if dais_ring != null:
 		dais_ring.rotation.y += delta * 0.35
 
+	for w_mat: StandardMaterial3D in water_materials:
+		w_mat.uv1_offset.x = fmod(w_mat.uv1_offset.x + delta * 0.042, 1.0)
+		w_mat.uv1_offset.y = fmod(w_mat.uv1_offset.y + delta * 0.026, 1.0)
+
 	cull_timer += delta
 	if cull_timer >= 0.2:
-		var step_dt: float = cull_timer
 		cull_timer = 0.0
-		_update_distance_culling(step_dt)
+		_update_distance_culling(float(Time.get_ticks_msec()) * 0.001)
 
 	hud_timer += delta
 	if hud_timer >= 0.16:
 		hud_timer = 0.0
 		_push_hud_snapshot()
 
-func _update_distance_culling(step_dt: float = 0.0) -> void:
+func _is_zone_near_player(z_id: int, center_z: int) -> bool:
+	if absi(z_id - center_z) <= 1:
+		return true
+	if center_z >= 6 and z_id >= 6:
+		return true
+	return false
+
+func _update_distance_culling(now_sec: float = 0.0) -> void:
 	if not is_instance_valid(player):
 		return
+	if now_sec <= 0.0:
+		now_sec = float(Time.get_ticks_msec()) * 0.001
 	var p_pos: Vector3 = player.global_position
 	var p_radius: float = Vector2(p_pos.x, p_pos.z).length()
 	var z_info: Dictionary = WorldData.get_zone_info_by_radius(p_radius)
@@ -1904,13 +2108,30 @@ func _update_distance_culling(step_dt: float = 0.0) -> void:
 		var z_id: int = int(z_key_raw)
 		var z_node: Node3D = zone_nature_nodes[z_key_raw] as Node3D
 		if z_node != null:
-			var center_z: int = clampi(p_zone, 1, 6)
-			z_node.visible = absi(z_id - center_z) <= 1
+			var nature_center_z: int = clampi(p_zone, 1, 6)
+			z_node.visible = absi(z_id - nature_center_z) <= 1
 
-	for enemy: ZoneEnemy in enemies:
-		if not is_instance_valid(enemy):
+	var enemy_center_z: int = clampi(p_zone, 1, 7)
+	if last_cull_center_zone != -1 and last_cull_center_zone != enemy_center_z:
+		for z_key_raw in zone_enemies.keys():
+			var z_id: int = int(z_key_raw)
+			if not _is_zone_near_player(z_id, enemy_center_z):
+				var far_arr: Array = zone_enemies[z_key_raw] as Array
+				for far_raw in far_arr:
+					var far_e: ZoneEnemy = far_raw as ZoneEnemy
+					if is_instance_valid(far_e) and not far_e.is_culled:
+						far_e.force_cull()
+	last_cull_center_zone = enemy_center_z
+
+	for z_key_raw in zone_enemies.keys():
+		var z_id: int = int(z_key_raw)
+		if not _is_zone_near_player(z_id, enemy_center_z):
 			continue
-		enemy.update_distance_culling(p_pos, step_dt)
+		var z_arr: Array = zone_enemies[z_key_raw] as Array
+		for e_raw in z_arr:
+			var enemy: ZoneEnemy = e_raw as ZoneEnemy
+			if is_instance_valid(enemy):
+				enemy.update_distance_culling(p_pos, now_sec)
 
 	if auto_loot_enabled and not active_pickups.is_empty():
 		for i: int in range(active_pickups.size() - 1, -1, -1):
@@ -1929,6 +2150,7 @@ func _push_hud_snapshot() -> void:
 	var pz: float = player.global_position.z
 	var p_r: float = Vector2(px, pz).length()
 	var z_info: Dictionary = WorldData.get_zone_info_by_radius(p_r)
+	var p_zone: int = int(z_info["level"])
 	var caps: Dictionary = _compute_squad_caps()
 
 	var minimap_entities: Array = []
@@ -1939,17 +2161,34 @@ func _push_hud_snapshot() -> void:
 				"x": u.global_position.x,
 				"z": u.global_position.z
 			})
-	for e: ZoneEnemy in enemies:
-		if is_instance_valid(e) and not e.dead:
-			var dx: float = e.global_position.x - px
-			var dz: float = e.global_position.z - pz
-			if dx * dx + dz * dz <= 220.0 * 220.0 or e.is_boss or e.is_miniboss:
-				minimap_entities.append({
-					"kind": "boss" if e.is_boss else ("miniboss" if e.is_miniboss else "enemy"),
-					"tier": e.tier,
-					"x": e.global_position.x,
-					"z": e.global_position.z
-				})
+
+	var enemy_center_z: int = clampi(p_zone, 1, 7)
+	for z_key_raw in zone_enemies.keys():
+		var z_id: int = int(z_key_raw)
+		if not _is_zone_near_player(z_id, enemy_center_z):
+			continue
+		var z_arr: Array = zone_enemies[z_key_raw] as Array
+		for e_raw in z_arr:
+			var e: ZoneEnemy = e_raw as ZoneEnemy
+			if is_instance_valid(e) and not e.dead and not e.is_boss and not e.is_miniboss:
+				var dx: float = e.global_position.x - px
+				var dz: float = e.global_position.z - pz
+				if dx * dx + dz * dz <= 220.0 * 220.0:
+					minimap_entities.append({
+						"kind": "enemy",
+						"tier": e.tier,
+						"x": e.global_position.x,
+						"z": e.global_position.z
+					})
+
+	for b: ZoneEnemy in boss_and_miniboss_enemies:
+		if is_instance_valid(b) and not b.dead:
+			minimap_entities.append({
+				"kind": "boss" if b.is_boss else "miniboss",
+				"tier": b.tier,
+				"x": b.global_position.x,
+				"z": b.global_position.z
+			})
 
 	var cooldowns: Dictionary = {
 		"blue_skull": player.skull_cooldown,
@@ -1959,12 +2198,25 @@ func _push_hud_snapshot() -> void:
 		"recall_sanctuary": player.recall_cooldown
 	}
 
+	var target_info: Variant = null
+	if player.selected_target != null and is_instance_valid(player.selected_target):
+		var tgt: ZoneEnemy = player.selected_target
+		target_info = {
+			"name": tgt.enemy_name,
+			"level": tgt.mob_level,
+			"hp": tgt.hp,
+			"max_hp": tgt.max_hp,
+			"tier": tgt.tier,
+			"dead": tgt.dead
+		}
+
 	var state: Dictionary = {
 		"hp": player.hp,
 		"max_hp": player.max_hp,
 		"mana": player.mana,
 		"max_mana": player.max_mana,
 		"level": player_level,
+		"max_level": MAX_PLAYER_LEVEL,
 		"xp": player_xp,
 		"xp_next": player_xp_next,
 		"kills": kills_count,
@@ -1974,8 +2226,10 @@ func _push_hud_snapshot() -> void:
 		"army_count": minions.size(),
 		"army_cap": int(caps["total"]),
 		"caps": caps,
+		"zone_level": p_zone,
 		"zone_name": str(z_info["name"]),
 		"in_safe": bool(z_info["in_safe"]),
+		"target": target_info,
 		"bone_shield_active": player.bone_shield_timer > 0.0,
 		"bone_shield_unlocked": int(talent_ranks.get("bone_shield", 0)) > 0,
 		"player_x": px,

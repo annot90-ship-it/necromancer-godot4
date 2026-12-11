@@ -160,6 +160,75 @@ static func get_talent_icon(talent_id: String, branch_col: Color) -> ImageTextur
 	_cache[cache_id] = tex
 	return tex
 
+static func get_ability_icon(ability_id: String, accent: Color) -> ImageTexture:
+	var cache_id: String = "ability_%s" % ability_id
+	if _cache.has(cache_id):
+		return _cache[cache_id] as ImageTexture
+
+	var img: Image = Image.create(32, 32, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.06, 0.08, 0.13, 1.0))
+	_draw_bg_vignette(img, accent)
+
+	match ability_id:
+		"summon_minion":
+			_draw_circle(img, 16, 13, 6, Color(0.84, 0.90, 0.94))
+			_draw_rect(img, 12, 19, 8, 5, Color(0.70, 0.78, 0.84))
+			_set_px(img, 14, 13, accent)
+			_set_px(img, 18, 13, accent)
+			_draw_line(img, 7, 25, 25, 25, accent)
+		"summon_tank":
+			_draw_circle(img, 16, 16, 8, Color(0.28, 0.38, 0.50))
+			_draw_circle(img, 16, 16, 6, Color(0.18, 0.26, 0.36))
+			_draw_rect(img, 14, 9, 4, 14, accent)
+			_draw_rect(img, 10, 14, 12, 4, Color(0.86, 0.92, 0.98))
+		"summon_mage":
+			_draw_line(img, 9, 25, 21, 11, Color(0.46, 0.32, 0.22))
+			_draw_circle(img, 21, 10, 5, accent)
+			_draw_circle(img, 21, 10, 2, Color(0.94, 0.88, 1.0))
+			_draw_circle(img, 10, 11, 2, Color(0.75, 0.52, 0.99))
+		"summon_crossbow":
+			_draw_line(img, 7, 16, 25, 16, Color(0.84, 0.72, 0.38))
+			_draw_line(img, 13, 7, 19, 16, accent)
+			_draw_line(img, 13, 25, 19, 16, accent)
+			_draw_circle(img, 24, 16, 2, Color(0.95, 1.0, 0.96))
+		"summon_squad":
+			for ox: int in [-6, 0, 6]:
+				_draw_circle(img, 16 + ox, 13, 3, Color(0.86, 0.92, 0.94))
+				_draw_rect(img, 14 + ox, 17, 4, 6, accent)
+			_draw_rect(img, 8, 25, 16, 2, Color(0.96, 0.80, 0.32))
+		"blue_skull":
+			_draw_circle(img, 16, 15, 7, Color(0.22, 0.74, 0.98))
+			_draw_circle(img, 16, 14, 5, Color(0.82, 0.94, 1.0))
+			_draw_rect(img, 13, 19, 6, 4, Color(0.70, 0.86, 0.96))
+			_set_px(img, 14, 14, Color(0.06, 0.22, 0.45))
+			_set_px(img, 18, 14, Color(0.06, 0.22, 0.45))
+		"bone_blast":
+			for k: int in range(8):
+				var a: float = (float(k) / 8.0) * TAU
+				_draw_line(img, 16, 16, 16 + roundi(cos(a) * 10.0), 16 + roundi(sin(a) * 10.0), accent)
+			_draw_circle(img, 16, 16, 5, Color(0.75, 0.56, 0.99))
+			_draw_circle(img, 16, 16, 2, Color(0.96, 0.94, 1.0))
+		"bone_shield":
+			_draw_circle(img, 16, 16, 9, Color(0.45, 0.52, 0.62))
+			_draw_circle(img, 16, 16, 6, Color(0.18, 0.22, 0.30))
+			_draw_rect(img, 11, 13, 10, 2, Color(0.90, 0.94, 0.98))
+			_draw_rect(img, 11, 17, 10, 2, Color(0.90, 0.94, 0.98))
+			_draw_circle(img, 16, 16, 2, Color(0.28, 0.82, 1.0))
+		"dark_heal":
+			_draw_rect(img, 14, 7, 4, 18, Color(0.26, 0.92, 0.52))
+			_draw_rect(img, 7, 14, 18, 4, Color(0.26, 0.92, 0.52))
+			_draw_circle(img, 16, 16, 3, Color(0.84, 1.0, 0.88))
+		"recall_sanctuary":
+			_draw_circle(img, 16, 16, 9, Color(0.96, 0.72, 0.22))
+			_draw_circle(img, 16, 16, 6, Color(0.18, 0.62, 0.92))
+			_draw_circle(img, 16, 16, 3, Color(0.85, 0.96, 1.0))
+		_:
+			_draw_circle(img, 16, 16, 7, accent)
+
+	var tex: ImageTexture = ImageTexture.create_from_image(img)
+	_cache[cache_id] = tex
+	return tex
+
 static func _draw_bg_vignette(img: Image, accent: Color) -> void:
 	for y: int in range(32):
 		for x: int in range(32):

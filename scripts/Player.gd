@@ -6,13 +6,14 @@ signal message_logged(text: String)
 signal loot_clicked(pickup: LootPickup)
 signal merchant_clicked
 signal buffs_changed
+signal target_changed(target: ZoneEnemy)
 
 const MODEL_PATH: String = "res://assets/models/Necromancer.gltf"
 const WALK_SPEED: float = 7.4
 const RUN_SPEED: float = 11.4
 const TURN_SPEED: float = 2.6
-const JUMP_VELOCITY: float = 10.5
-const GRAVITY: float = 28.0
+const JUMP_VELOCITY: float = 9.4
+const GRAVITY: float = 24.0
 
 var hp: float = 280.0
 var max_hp: float = 280.0
@@ -50,6 +51,14 @@ var bone_shield_timer: float = 0.0
 var scroll_power_timer: float = 0.0
 var scroll_armor_timer: float = 0.0
 var action_lock_timer: float = 0.0
+var was_airborne: bool = false
+var airborne_time: float = 0.0
+var landing_squash: float = 0.0
+var water_ripple_timer: float = 0.0
+var is_swimming: bool = false
+var base_model_scale: Vector3 = Vector3.ONE
+var base_model_y: float = 0.0
+var selected_target: ZoneEnemy = null
 
 var visual_pivot: Node3D
 var model_root: Node3D
@@ -63,7 +72,7 @@ func _ready() -> void:
 	add_to_group("player")
 	collision_layer = 2
 	collision_mask = 1
-	floor_max_angle = deg_to_rad(50.0)
+	floor_max_angle = deg_to_rad(52.0)
 	floor_snap_length = 0.35
 	floor_stop_on_slope = true
 	motion_mode = CharacterBody3D.MOTION_MODE_GROUNDED
@@ -121,10 +130,14 @@ func _normalize_player_model(root_node: Node3D, target_h: float) -> void:
 	if max_y > min_y:
 		var raw_h: float = maxf(0.1, max_y - min_y)
 		var sc: float = target_h / raw_h
-		root_node.scale = Vector3.ONE * sc
-		root_node.position = Vector3(0.0, -min_y * sc, 0.0)
+		base_model_scale = Vector3.ONE * sc
+		base_model_y = -min_y * sc
+		root_node.scale = base_model_scale
+		root_node.position = Vector3(0.0, base_model_y, 0.0)
 	else:
-		root_node.scale = Vector3.ONE
+		base_model_scale = Vector3.ONE
+		base_model_y = 0.0
+		root_node.scale = base_model_scale
 		root_node.position = Vector3.ZERO
 
 func _relative_transform(ancestor: Node3D, node: Node3D) -> Transform3D:
@@ -153,7 +166,7 @@ func _configure_animations() -> void:
 			var anim: Animation = anim_player.get_animation(clip_name)
 			if anim != null:
 				anim.loop_mode = Animation.LOOP_LINEAR
-	var oneshot_clips: Array[String] = ["Spell1", "Staff_Attack", "Punch", "RecieveHit", "Death"]
+	var oneshot_clips: Array[String] = ["Spell1", "Staff_Attack", "Punch", "RecieveHit", "Death", "Jump"]
 	for clip_name: String in oneshot_clips:
 		if anim_player.has_animation(clip_name):
 			var anim: Animation = anim_player.get_animation(clip_name)
@@ -294,6 +307,16 @@ func _input(event: InputEvent) -> void:
 		if spring_arm != null:
 			spring_arm.rotation.x = cam_pitch
 
+func clear_target() -> void:
+	if selected_target != null:
+		selected_target = null
+		target_changed.emit(null)
+
+func set_selected_target(enemy: ZoneEnemy) -> void:
+	if selected_target != enemy:
+		selected_target = enemy
+		target_changed.emit(enemy)
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb: InputEventMouseButton = event as InputEventMouseButton
@@ -301,18 +324,18 @@ func _unhandled_input(event: InputEvent) -> void:
 			mouse_look = true
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		elif mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed and not mouse_look:
-			_try_click_loot(mb.position)
+			_try_click_world(mb.position)
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
 			target_zoom = maxf(3.2, target_zoom - 0.95)
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
 			target_zoom = minf(22.0, target_zoom + 0.95)
 
-func _try_click_loot(screen_pos: Vector2) -> void:
+func _try_click_world(screen_pos: Vector2) -> void:
 	if camera == null or not is_inside_tree():
 		return
 	var origin: Vector3 = camera.project_ray_origin(screen_pos)
 	var dir: Vector3 = camera.project_ray_normal(screen_pos)
-	var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(origin, origin + dir * 40.0, 16)
+	var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(origin, origin + dir * 50.0, 16 | 4)
 	query.collide_with_areas = true
 	query.collide_with_bodies = false
 	var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(query)
@@ -328,6 +351,11 @@ func _try_click_loot(screen_pos: Vector2) -> void:
 			var pickup: LootPickup = area.get_meta("loot_pickup") as LootPickup
 			if pickup != null and is_instance_valid(pickup):
 				loot_clicked.emit(pickup)
+			return
+		if area.has_meta("zone_enemy"):
+			var enemy: ZoneEnemy = area.get_meta("zone_enemy") as ZoneEnemy
+			if enemy != null and is_instance_valid(enemy) and not enemy.dead:
+				set_selected_target(enemy)
 
 func _process(delta: float) -> void:
 	if spring_arm != null:
@@ -378,8 +406,21 @@ func _physics_process(delta: float) -> void:
 	if in_safe and hp < max_hp:
 		hp = minf(max_hp, hp + 22.0 * delta)
 
+	var terrain_y: float = WorldData.get_terrain_height(global_position.x, global_position.z)
+	var water_y: float = WorldData.get_water_level_at(global_position.x, global_position.z)
+	var water_depth: float = (water_y - terrain_y) if water_y > -500.0 else 0.0
+	var in_shallow_water: bool = water_y > -500.0 and water_depth > 0.10 and global_position.y <= water_y + 0.25
+	is_swimming = water_y > -500.0 and water_depth > 0.90 and global_position.y <= water_y + 0.15
+
 	var jump_pressed: bool = Input.is_action_just_pressed("jump")
-	if is_on_floor():
+	if is_swimming:
+		var target_swim_y: float = water_y - 0.68
+		if jump_pressed:
+			velocity.y = JUMP_VELOCITY * 0.85
+			is_swimming = false
+		else:
+			velocity.y = clampf((target_swim_y - global_position.y) * 8.5, -5.0, 5.0)
+	elif is_on_floor():
 		if jump_pressed:
 			velocity.y = JUMP_VELOCITY
 		else:
@@ -412,16 +453,28 @@ func _physics_process(delta: float) -> void:
 
 	var is_sprinting: bool = Input.is_action_pressed("sprint") or Input.is_key_pressed(KEY_SHIFT)
 	var shield_boost: float = 1.18 if bone_shield_timer > 0.0 else 1.0
-	var target_speed: float = (RUN_SPEED if is_sprinting else WALK_SPEED) * shield_boost
+	var water_speed_mult: float = 0.70 if is_swimming else (0.84 if in_shallow_water else 1.0)
+	var target_speed: float = (RUN_SPEED if is_sprinting else WALK_SPEED) * shield_boost * water_speed_mult
+	var grounded_or_swim: bool = is_on_floor() or is_swimming
 
 	if direction != Vector3.ZERO:
-		velocity.x = direction.x * target_speed
-		velocity.z = direction.z * target_speed
+		if grounded_or_swim:
+			velocity.x = direction.x * target_speed
+			velocity.z = direction.z * target_speed
+		else:
+			# Smooth mid-air steering while keeping jump run-up momentum
+			velocity.x = lerpf(velocity.x, direction.x * target_speed, minf(1.0, delta * 5.2))
+			velocity.z = lerpf(velocity.z, direction.z * target_speed, minf(1.0, delta * 5.2))
 		var desired_yaw: float = atan2(direction.x, direction.z)
 		model_yaw = lerp_angle(model_yaw, desired_yaw, minf(1.0, delta * 14.0))
 	else:
-		velocity.x = move_toward(velocity.x, 0.0, target_speed * 8.0 * delta)
-		velocity.z = move_toward(velocity.z, 0.0, target_speed * 8.0 * delta)
+		if grounded_or_swim:
+			velocity.x = move_toward(velocity.x, 0.0, target_speed * 8.0 * delta)
+			velocity.z = move_toward(velocity.z, 0.0, target_speed * 8.0 * delta)
+		else:
+			# Preserve horizontal run-up speed in mid-air with gentle air drag
+			velocity.x = move_toward(velocity.x, 0.0, 2.2 * delta)
+			velocity.z = move_toward(velocity.z, 0.0, 2.2 * delta)
 		if mouse_look or is_turning:
 			model_yaw = lerp_angle(model_yaw, cam_yaw + PI, minf(1.0, delta * 14.0))
 
@@ -429,7 +482,7 @@ func _physics_process(delta: float) -> void:
 		visual_pivot.rotation.y = model_yaw
 
 	move_and_slide()
-	if not jump_pressed and is_on_floor():
+	if not jump_pressed and not is_swimming and is_on_floor():
 		velocity.y = 0.0
 		apply_floor_snap()
 
@@ -439,18 +492,97 @@ func _physics_process(delta: float) -> void:
 		var clamped_xz: Vector2 = pos_xz.normalized() * (WorldData.ARENA_RADIUS - 2.0)
 		global_position.x = clamped_xz.x
 		global_position.z = clamped_xz.y
-	var terrain_y: float = WorldData.get_terrain_height(global_position.x, global_position.z)
+	terrain_y = WorldData.get_terrain_height(global_position.x, global_position.z)
 	if global_position.y < terrain_y - 0.65:
 		global_position.y = terrain_y + 0.02
 		if velocity.y < 0.0:
 			velocity.y = 0.0
 
 	var horiz_speed: float = Vector2(velocity.x, velocity.z).length()
-	_update_movement_animation(horiz_speed, is_sprinting, is_turning)
+	var airborne_now: bool = not is_on_floor() and not is_swimming
+	if was_airborne and not airborne_now:
+		landing_squash = 0.16
+	if airborne_now:
+		airborne_time += delta
+	else:
+		airborne_time = 0.0
+	was_airborne = airborne_now
+	landing_squash = maxf(0.0, landing_squash - delta)
+
+	if (is_swimming or in_shallow_water) and horiz_speed > 0.6:
+		water_ripple_timer -= delta
+		if water_ripple_timer <= 0.0:
+			water_ripple_timer = 0.34 if is_swimming else 0.42
+			_spawn_water_ripple(global_position.x, global_position.z, water_y)
+
+	if selected_target != null:
+		if not is_instance_valid(selected_target) or global_position.distance_squared_to(selected_target.global_position) > 3025.0:
+			clear_target()
+
+	_update_movement_animation(horiz_speed, is_sprinting, is_turning, airborne_now, delta)
 	stats_changed.emit(hp, max_hp, mana, max_mana)
 
-func _update_movement_animation(actual_speed: float, is_sprinting: bool, is_turning: bool = false) -> void:
+func _spawn_water_ripple(wx: float, wz: float, water_y: float) -> void:
+	if not is_inside_tree():
+		return
+	var scene_root: Node = get_tree().current_scene
+	if scene_root == null:
+		return
+	var ring: MeshInstance3D = MeshInstance3D.new()
+	var torus: TorusMesh = TorusMesh.new()
+	torus.inner_radius = 0.85
+	torus.outer_radius = 1.0
+	torus.rings = 18
+	torus.ring_segments = 4
+	ring.mesh = torus
+	ring.scale = Vector3(0.45, 0.08, 0.45)
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.albedo_color = Color(0.55, 0.90, 0.98, 0.55)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring.material_override = mat
+	scene_root.add_child(ring)
+	ring.global_position = Vector3(wx, water_y + 0.04, wz)
+	var tw: Tween = ring.create_tween()
+	tw.set_parallel(true)
+	tw.tween_property(ring, "scale", Vector3(2.2, 0.08, 2.2), 0.55)
+	tw.tween_property(mat, "albedo_color:a", 0.0, 0.55)
+	tw.chain().tween_callback(ring.queue_free)
+
+func _update_movement_animation(actual_speed: float, is_sprinting: bool, is_turning: bool = false, airborne_now: bool = false, delta: float = 0.016) -> void:
+	if model_root != null:
+		var target_pitch: float = 0.0
+		var target_y_off: float = 0.0
+		var target_scale_mult: Vector3 = Vector3.ONE
+		if is_swimming:
+			target_pitch = 0.24 if actual_speed > 0.4 else 0.08
+			target_y_off = sin(Time.get_ticks_msec() * 0.006) * 0.06
+		elif airborne_now:
+			target_pitch = clampf(-velocity.y * 0.020, -0.18, 0.14)
+			var stretch: float = clampf(absf(velocity.y) / JUMP_VELOCITY, 0.0, 1.0) * 0.05
+			target_scale_mult = Vector3(1.0 - stretch * 0.4, 1.0 + stretch, 1.0 - stretch * 0.4)
+		elif landing_squash > 0.0:
+			var sq: float = landing_squash / 0.16
+			target_scale_mult = Vector3(1.0 + sq * 0.06, 1.0 - sq * 0.10, 1.0 + sq * 0.06)
+
+		model_root.rotation.x = lerpf(model_root.rotation.x, target_pitch, minf(1.0, delta * 12.0))
+		model_root.position.y = lerpf(model_root.position.y, base_model_y + target_y_off, minf(1.0, delta * 12.0))
+		model_root.scale = model_root.scale.lerp(base_model_scale * target_scale_mult, minf(1.0, delta * 14.0))
+
 	if anim_player == null or action_lock_timer > 0.0:
+		return
+	if airborne_now:
+		if actual_speed > 1.4:
+			_play_clip("Run", 0.50)
+		else:
+			_play_clip("Idle_Weapon", 0.65)
+		return
+	if is_swimming:
+		if actual_speed > 0.4:
+			_play_clip("Run", 0.85)
+		else:
+			_play_clip("Idle_Weapon", 0.75)
 		return
 	var moving: bool = actual_speed > 0.35
 	if not moving:
@@ -561,7 +693,14 @@ func cast_skull() -> void:
 	skull_cooldown = 0.6
 	play_cast_animation()
 
-	var target: ZoneEnemy = _nearest_enemy(24.0)
+	var target: ZoneEnemy = null
+	if selected_target != null and is_instance_valid(selected_target) and not selected_target.dead and selected_target.visible:
+		if global_position.distance_squared_to(selected_target.global_position) <= 900.0:
+			target = selected_target
+	if target == null:
+		target = _nearest_enemy(24.0)
+		if target != null:
+			set_selected_target(target)
 	var target_pos: Vector3
 	if target != null:
 		target_pos = target.global_position
