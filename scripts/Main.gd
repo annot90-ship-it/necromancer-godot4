@@ -5,10 +5,19 @@ const MINION_SCENE: PackedScene = preload("res://scenes/Minion.tscn")
 const ENEMY_SCENE: PackedScene = preload("res://scenes/Enemy.tscn")
 const HUD_SCENE: PackedScene = preload("res://scenes/HUD.tscn")
 
+const BASE_BAG_SLOTS: int = 30
+const EXTRA_BAG_SLOTS: int = 8
+
 var player: NecromancerPlayer
 var hud: GameHUD
+var audio_sys: ProceduralAudio
+var world_env_node: WorldEnvironment
+var sun_light: DirectionalLight3D
+var sanctuary_shadow_meshes: Array[MeshInstance3D] = []
+
 var minions: Array[UndeadMinion] = []
 var enemies: Array[ZoneEnemy] = []
+var active_pickups: Array[LootPickup] = []
 var zone_nature_nodes: Dictionary = {}
 var world_static_body: StaticBody3D
 var dais_ring: MeshInstance3D
@@ -18,6 +27,9 @@ var player_xp: int = 0
 var player_xp_next: int = 55
 var talent_points: int = 1
 var kills_count: int = 0
+var player_gold: int = 25
+var auto_loot_enabled: bool = false
+
 var talent_ranks: Dictionary = {
 	"minion_ranks": 0,
 	"tank_ranks": 0,
@@ -33,72 +45,109 @@ var talent_ranks: Dictionary = {
 	"frost_nova_skull": 0
 }
 
+var equipped_gear: Dictionary = {}
+var bag_slots: Array = []
+var inventory: Array = []
+var current_stats_summary: Dictionary = {}
+
 var hud_timer: float = 0.0
 var cull_timer: float = 0.0
 
 func _ready() -> void:
+	equipped_gear = LootSystem.create_default_equipped()
+	bag_slots.resize(EXTRA_BAG_SLOTS)
+	for i: int in range(EXTRA_BAG_SLOTS):
+		bag_slots[i] = null
+	_sync_inventory_size()
+
+	audio_sys = ProceduralAudio.new()
+	add_child(audio_sys)
+
 	_create_environment_and_lights()
 	_create_terrain_mesh_and_collision()
 	_create_ocean_and_swamp()
 	_create_sanctuary()
 	_create_zone_boundary_rings()
-	_create_wasteland_spires()
+	_create_ancient_ruins_and_monoliths()
 	_populate_nature_fbx()
 
 	player = PLAYER_SCENE.instantiate() as NecromancerPlayer
 	add_child(player)
-	player.global_position = Vector3(0.0, WorldData.ground_height_at(0.0, 0.0) + 0.1, 0.0)
+	player.global_position = Vector3(0.0, WorldData.get_terrain_height(0.0, 0.0) + 0.1, 0.0)
 	player.stats_changed.connect(_on_player_stats_changed)
 	player.message_logged.connect(_on_player_message)
+	player.loot_clicked.connect(_on_loot_clicked)
 
 	hud = HUD_SCENE.instantiate() as GameHUD
 	add_child(hud)
-	hud.summon_requested.connect(_on_summon_requested)
-	hud.summon_squad_requested.connect(_on_summon_squad_requested)
-	hud.skull_requested.connect(player.cast_skull)
-	hud.nova_requested.connect(player.cast_bone_blast)
-	hud.shield_requested.connect(player.cast_bone_shield)
-	hud.heal_requested.connect(player.cast_dark_heal)
+	hud.ability_triggered.connect(_on_ability_triggered)
 	hud.talent_allocated.connect(_on_talent_allocated)
 	hud.talents_respec_requested.connect(_on_talents_respec)
 	hud.teleport_zone_requested.connect(teleport_to_zone)
+	hud.equip_or_use_item_requested.connect(_on_equip_or_use_item)
+	hud.unequip_gear_requested.connect(_on_unequip_gear)
+	hud.unequip_bag_requested.connect(_on_unequip_bag)
+	hud.sell_item_requested.connect(_on_sell_item)
+	hud.discard_item_requested.connect(_on_discard_item)
+	hud.auto_loot_toggled.connect(_on_auto_loot_toggled)
+	hud.loot_nearby_requested.connect(_collect_nearby_loot)
+	hud.graphics_settings_changed.connect(_on_graphics_settings_changed)
+	hud.audio_settings_changed.connect(_on_audio_settings_changed)
 
-	_apply_player_stats(false)
+	Engine.max_fps = 60
+	_apply_player_stats(true)
 	_summon_unit_type("minion", false)
 	_spawn_all_zone_encounters()
 	_update_distance_culling(0.0)
 	_push_hud_snapshot()
 
 func _create_environment_and_lights() -> void:
-	var world_env: WorldEnvironment = WorldEnvironment.new()
+	world_env_node = WorldEnvironment.new()
 	var env: Environment = Environment.new()
 	env.background_mode = Environment.BG_SKY
 	var sky: Sky = Sky.new()
 	var sky_mat: ProceduralSkyMaterial = ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.24, 0.45, 0.68)
-	sky_mat.sky_horizon_color = Color(0.58, 0.74, 0.85)
-	sky_mat.ground_bottom_color = Color(0.10, 0.16, 0.14)
-	sky_mat.ground_horizon_color = Color(0.42, 0.56, 0.50)
+	sky_mat.sky_top_color = Color(0.11, 0.21, 0.37)
+	sky_mat.sky_horizon_color = Color(0.42, 0.58, 0.68)
+	sky_mat.ground_bottom_color = Color(0.08, 0.12, 0.14)
+	sky_mat.ground_horizon_color = Color(0.30, 0.44, 0.45)
+	sky_mat.sun_angle_max = 18.0
+	sky_mat.sun_curve = 0.08
 	sky.sky_material = sky_mat
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.68, 0.74, 0.76)
+	env.ambient_light_color = Color(0.62, 0.70, 0.76)
 	env.ambient_light_energy = 0.85
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_DEPTH
-	env.fog_light_color = Color(0.55, 0.72, 0.66)
+	env.fog_light_color = Color(0.44, 0.58, 0.64)
 	env.fog_depth_begin = 65.0
 	env.fog_depth_end = 95.0
 	env.fog_aerial_perspective = 0.0
-	world_env.environment = env
-	add_child(world_env)
+	world_env_node.environment = env
+	add_child(world_env_node)
 
-	var sun: DirectionalLight3D = DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-48.0, -32.0, 0.0)
-	sun.light_color = Color(1.0, 0.96, 0.86)
-	sun.light_energy = 1.35
-	sun.shadow_enabled = false
-	add_child(sun)
+	sun_light = DirectionalLight3D.new()
+	sun_light.rotation_degrees = Vector3(-46.0, -32.0, 0.0)
+	sun_light.light_color = Color(0.95, 0.94, 0.88)
+	sun_light.light_energy = 1.32
+	sun_light.shadow_enabled = false
+	add_child(sun_light)
+
+func _create_terrain_detail_texture() -> ImageTexture:
+	var tex_size: int = 128
+	var img: Image = Image.create(tex_size, tex_size, false, Image.FORMAT_RGBA8)
+	for py: int in range(tex_size):
+		var v: float = (float(py) / float(tex_size)) * TAU
+		for px: int in range(tex_size):
+			var u: float = (float(px) / float(tex_size)) * TAU
+			var n1: float = sin(u * 2.0 + cos(v * 3.0)) * cos(v * 2.0 - sin(u * 2.0))
+			var n2: float = sin(u * 5.0 + v * 5.0) * 0.5 + cos(u * 7.0 - v * 6.0) * 0.5
+			var n3: float = sin(u * 13.0 + v * 11.0) * cos(u * 11.0 - v * 13.0)
+			var shade: float = clampf(0.92 + n1 * 0.09 + n2 * 0.06 + n3 * 0.05, 0.70, 1.0)
+			img.set_pixel(px, py, Color(shade, shade * 1.01, shade * 0.99, 1.0))
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
 
 func _create_terrain_mesh_and_collision() -> void:
 	var ring_radii: Array[float] = WorldData.TERRAIN_RING_RADII
@@ -119,11 +168,11 @@ func _create_terrain_mesh_and_collision() -> void:
 			var angle: float = (float(si) / float(segs)) * TAU
 			var x: float = cos(angle) * r
 			var z: float = sin(angle) * r
-			var y: float = WorldData.ground_height_at(x, z)
+			var y: float = WorldData.get_terrain_height(x, z)
 			var idx: int = ri * stride + si
 			verts[idx] = Vector3(x, y, z)
 			colors[idx] = WorldData.get_biome_color(r, x, z, y)
-			uvs[idx] = Vector2(x * 0.025, z * 0.025)
+			uvs[idx] = Vector2(x * 0.045, z * 0.045)
 
 	var st: SurfaceTool = SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -168,7 +217,10 @@ func _create_terrain_mesh_and_collision() -> void:
 
 	var terrain_mat: StandardMaterial3D = StandardMaterial3D.new()
 	terrain_mat.vertex_color_use_as_albedo = true
-	terrain_mat.roughness = 0.94
+	terrain_mat.albedo_texture = _create_terrain_detail_texture()
+	terrain_mat.uv1_scale = Vector3(3.5, 3.5, 1.0)
+	terrain_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	terrain_mat.roughness = 0.92
 	terrain_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	terrain_inst.material_override = terrain_mat
 	add_child(terrain_inst)
@@ -203,8 +255,8 @@ func _create_ocean_and_swamp() -> void:
 	ocean.position = Vector3(0.0, -0.35, 0.0)
 	ocean.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var ocean_mat: StandardMaterial3D = StandardMaterial3D.new()
-	ocean_mat.albedo_color = Color(0.09, 0.50, 0.68)
-	ocean_mat.roughness = 0.45
+	ocean_mat.albedo_color = Color(0.08, 0.36, 0.52)
+	ocean_mat.roughness = 0.42
 	ocean.material_override = ocean_mat
 	add_child(ocean)
 
@@ -250,7 +302,9 @@ func _create_sanctuary() -> void:
 	floor_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var floor_mat: StandardMaterial3D = StandardMaterial3D.new()
 	floor_mat.albedo_color = Color(0.32, 0.38, 0.46)
-	floor_mat.roughness = 0.9
+	floor_mat.albedo_texture = _create_terrain_detail_texture()
+	floor_mat.uv1_scale = Vector3(3.0, 3.0, 1.0)
+	floor_mat.roughness = 0.88
 	floor_inst.material_override = floor_mat
 	add_child(floor_inst)
 
@@ -284,8 +338,8 @@ func _create_sanctuary() -> void:
 	dais_inst.position = Vector3(0.0, 0.07, 0.0)
 	dais_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var plinth_mat: StandardMaterial3D = StandardMaterial3D.new()
-	plinth_mat.albedo_color = Color(0.62, 0.67, 0.74)
-	plinth_mat.roughness = 0.85
+	plinth_mat.albedo_color = Color(0.58, 0.64, 0.72)
+	plinth_mat.roughness = 0.84
 	dais_inst.material_override = plinth_mat
 	add_child(dais_inst)
 
@@ -307,9 +361,9 @@ func _create_sanctuary() -> void:
 	bronze_mat.roughness = 0.45
 
 	var ember_mat: StandardMaterial3D = StandardMaterial3D.new()
-	ember_mat.albedo_color = Color(0.98, 0.75, 0.14)
+	ember_mat.albedo_color = Color(0.22, 0.78, 0.96)
 	ember_mat.emission_enabled = true
-	ember_mat.emission = Color(0.98, 0.45, 0.09)
+	ember_mat.emission = Color(0.18, 0.68, 0.98)
 	ember_mat.emission_energy_multiplier = 2.4
 
 	var shaft_mesh: CylinderMesh = CylinderMesh.new()
@@ -349,6 +403,7 @@ func _create_sanctuary() -> void:
 		shaft.material_override = plinth_mat
 		shaft.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		pillar.add_child(shaft)
+		sanctuary_shadow_meshes.append(shaft)
 
 		var capital: MeshInstance3D = MeshInstance3D.new()
 		capital.mesh = cap_mesh
@@ -390,53 +445,101 @@ func _add_terrain_ring_ribbon(radius: float, color: Color) -> void:
 		var a: float = (float(i % segs) / float(segs)) * TAU
 		var x: float = cos(a) * radius
 		var z: float = sin(a) * radius
-		im.surface_add_vertex(Vector3(x, WorldData.ground_height_at(x, z) + 0.25, z))
+		im.surface_add_vertex(Vector3(x, WorldData.get_terrain_height(x, z) + 0.25, z))
 	im.surface_end()
 	var inst: MeshInstance3D = MeshInstance3D.new()
 	inst.mesh = im
 	inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var mat: StandardMaterial3D = StandardMaterial3D.new()
-	mat.albedo_color = Color(color.r, color.g, color.b, 0.6)
+	mat.albedo_color = Color(color.r, color.g, color.b, 0.55)
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	inst.material_override = mat
 	add_child(inst)
 
-func _create_wasteland_spires() -> void:
-	var spire_mesh: CylinderMesh = CylinderMesh.new()
-	spire_mesh.top_radius = 0.05
-	spire_mesh.bottom_radius = 1.35
-	spire_mesh.height = 5.6
-	spire_mesh.radial_segments = 6
+func _create_ancient_ruins_and_monoliths() -> void:
+	# Compound WoW-style stone ruins (pedestals, weathered pillars, broken archways, glowing runestones)
+	var stone_mat: StandardMaterial3D = StandardMaterial3D.new()
+	stone_mat.albedo_color = Color(0.36, 0.38, 0.44)
+	stone_mat.albedo_texture = _create_terrain_detail_texture()
+	stone_mat.roughness = 0.88
 
-	var spire_mat: StandardMaterial3D = StandardMaterial3D.new()
-	spire_mat.albedo_color = Color(0.42, 0.20, 0.16)
-	spire_mat.roughness = 0.9
+	var dark_stone_mat: StandardMaterial3D = StandardMaterial3D.new()
+	dark_stone_mat.albedo_color = Color(0.24, 0.27, 0.34)
+	dark_stone_mat.roughness = 0.82
 
-	var count: int = 120
-	var mm: MultiMesh = MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = spire_mesh
-	mm.instance_count = count
+	var rune_mat: StandardMaterial3D = StandardMaterial3D.new()
+	rune_mat.albedo_color = Color(0.22, 0.78, 0.96)
+	rune_mat.emission_enabled = true
+	rune_mat.emission = Color(0.18, 0.72, 0.98)
+	rune_mat.emission_energy_multiplier = 1.8
+	rune_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+	var plinth_mesh: BoxMesh = BoxMesh.new()
+	plinth_mesh.size = Vector3(2.6, 0.75, 2.6)
+
+	var pillar_mesh: BoxMesh = BoxMesh.new()
+	pillar_mesh.size = Vector3(1.1, 4.4, 1.1)
+
+	var cap_mesh: BoxMesh = BoxMesh.new()
+	cap_mesh.size = Vector3(1.5, 0.45, 1.5)
+
+	var rune_mesh: BoxMesh = BoxMesh.new()
+	rune_mesh.size = Vector3(1.22, 0.28, 1.22)
+
+	var count: int = 84
+	var mm_plinth: MultiMesh = MultiMesh.new()
+	mm_plinth.transform_format = MultiMesh.TRANSFORM_3D
+	mm_plinth.mesh = plinth_mesh
+	mm_plinth.instance_count = count
+
+	var mm_pillar: MultiMesh = MultiMesh.new()
+	mm_pillar.transform_format = MultiMesh.TRANSFORM_3D
+	mm_pillar.mesh = pillar_mesh
+	mm_pillar.instance_count = count
+
+	var mm_cap: MultiMesh = MultiMesh.new()
+	mm_cap.transform_format = MultiMesh.TRANSFORM_3D
+	mm_cap.mesh = cap_mesh
+	mm_cap.instance_count = count
+
+	var mm_rune: MultiMesh = MultiMesh.new()
+	mm_rune.transform_format = MultiMesh.TRANSFORM_3D
+	mm_rune.mesh = rune_mesh
+	mm_rune.instance_count = count
 
 	for i: int in range(count):
-		var r: float = 290.0 + float((i * 37) % 435)
-		var a: float = (float(i) / float(count)) * TAU + float(i % 4) * 0.19
+		var zone_band: int = i % 3
+		var r: float = (295.0 + float((i * 37) % 425)) if zone_band == 0 else ((1260.0 + float((i * 41) % 415)) if zone_band == 1 else (1750.0 + float((i * 31) % 400)))
+		var a: float = (float(i) / float(count)) * TAU + float(i % 5) * 0.21
 		var sx: float = cos(a) * r
 		var sz: float = sin(a) * r
-		var sy: float = WorldData.ground_height_at(sx, sz)
-		var sc: float = 0.95 + float(i % 4) * 0.38
-		var basis: Basis = Basis(Vector3.UP, a)
-		basis = basis.scaled(Vector3(sc, sc * 1.2, sc))
-		var xform: Transform3D = Transform3D(basis, Vector3(sx, sy + 2.2 * sc, sz))
-		mm.set_instance_transform(i, xform)
-		_add_cylinder_collider(Vector3(sx, sy, sz), 1.15 * sc, 5.0 * sc)
+		var sy: float = WorldData.get_terrain_height(sx, sz)
+		var sc: float = 0.85 + float(i % 4) * 0.22
+		var rot_y: float = a * 1.7 + float(i) * 0.45
+		var b_base: Basis = Basis(Vector3.UP, rot_y).scaled(Vector3(sc, sc, sc))
 
-	var mm_inst: MultiMeshInstance3D = MultiMeshInstance3D.new()
-	mm_inst.multimesh = mm
-	mm_inst.material_override = spire_mat
-	mm_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(mm_inst)
+		mm_plinth.set_instance_transform(i, Transform3D(b_base, Vector3(sx, sy + 0.30 * sc, sz)))
+		var tilt_x: float = (0.08 if i % 3 == 0 else 0.0)
+		var b_pil: Basis = Basis(Vector3.UP, rot_y).rotated(Vector3.RIGHT, tilt_x).scaled(Vector3(sc, sc * (0.78 if i % 4 == 0 else 1.0), sc))
+		mm_pillar.set_instance_transform(i, Transform3D(b_pil, Vector3(sx, sy + 2.4 * sc, sz)))
+		mm_cap.set_instance_transform(i, Transform3D(b_base, Vector3(sx, sy + 4.45 * sc, sz)))
+		mm_rune.set_instance_transform(i, Transform3D(b_base, Vector3(sx, sy + 2.6 * sc, sz)))
+		_add_cylinder_collider(Vector3(sx, sy, sz), 1.1 * sc, 4.8 * sc)
+
+	var meshes_and_mats: Array = [
+		{"mm": mm_plinth, "mat": dark_stone_mat},
+		{"mm": mm_pillar, "mat": stone_mat},
+		{"mm": mm_cap, "mat": dark_stone_mat},
+		{"mm": mm_rune, "mat": rune_mat}
+	]
+	for entry_raw in meshes_and_mats:
+		var entry: Dictionary = entry_raw as Dictionary
+		var mmi: MultiMeshInstance3D = MultiMeshInstance3D.new()
+		mmi.multimesh = entry["mm"] as MultiMesh
+		mmi.material_override = entry["mat"] as Material
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mmi)
 
 func _populate_nature_fbx() -> void:
 	var placements: Array = _build_nature_placements()
@@ -448,7 +551,6 @@ func _populate_nature_fbx() -> void:
 		add_child(z_node)
 		zone_nature_nodes[z] = z_node
 
-	# Group placements by zone + asset_id
 	var grouped: Dictionary = {}
 	for p_raw in placements:
 		var p: Dictionary = p_raw as Dictionary
@@ -464,7 +566,6 @@ func _populate_nature_fbx() -> void:
 		if col_r > 0.0:
 			_add_cylinder_collider(Vector3(float(p["x"]), float(p["y"]), float(p["z"])), col_r, 4.5)
 
-	# Extract meshes per FBX once and spawn MultiMeshInstance3D per zone
 	var extracted_cache: Dictionary = {}
 	for key_raw in grouped.keys():
 		var key: String = str(key_raw)
@@ -619,7 +720,7 @@ func _build_nature_placements() -> Array:
 	var add_item: Callable = func(asset_id: String, zone: int, r: float, a: float, sc: float, col_r: float) -> void:
 		var x: float = cos(a) * r
 		var z: float = sin(a) * r
-		var y: float = WorldData.ground_height_at(x, z)
+		var y: float = WorldData.get_terrain_height(x, z)
 		out.append({
 			"asset_id": asset_id,
 			"zone": zone,
@@ -632,17 +733,17 @@ func _build_nature_placements() -> Array:
 		})
 
 	# Zone 1: Green Foothills
-	for i: int in range(42):
+	for i: int in range(48):
 		var a: float = float(i) * golden
 		if WorldData.get_cardinal_road_factor(a, 0.14) > 0.1:
 			a += 0.24
-		var r: float = 42.0 + float((i * 23) % 210)
+		var r: float = 40.0 + float((i * 23) % 210)
 		add_item.call("CommonTree_1" if i % 2 == 0 else "CommonTree_2", 1, r, a, 0.88 + float(i % 4) * 0.14, 0.85)
-	for i: int in range(80):
+	for i: int in range(92):
 		var a: float = float(i) * golden * 1.13 + 0.5
 		if WorldData.get_cardinal_road_factor(a, 0.1) > 0.1:
 			a += 0.18
-		var r: float = 34.0 + float((i * 17) % 224)
+		var r: float = 32.0 + float((i * 17) % 224)
 		var g_id: String = "Grass_Common_Short"
 		if i % 4 == 1:
 			g_id = "Grass_Common_Tall"
@@ -651,20 +752,20 @@ func _build_nature_placements() -> Array:
 		elif i % 4 == 3:
 			g_id = "Bush_Common"
 		add_item.call(g_id, 1, r, a, 0.85 + float(i % 3) * 0.18, 0.0)
-	for i: int in range(24):
+	for i: int in range(28):
 		var a: float = float(i) * golden + 1.1
 		if WorldData.get_cardinal_road_factor(a, 0.15) > 0.1:
 			a += 0.25
-		var r: float = 46.0 + float((i * 29) % 205)
+		var r: float = 44.0 + float((i * 29) % 205)
 		var sc: float = 0.8 + float(i % 3) * 0.28
 		add_item.call("Rock_Medium_1", 1, r, a, sc, 1.15 * sc)
 
 	# Zone 2: Wasteland
-	for i: int in range(48):
+	for i: int in range(52):
 		var a: float = float(i) * golden + 0.3
 		var r: float = 290.0 + float((i * 37) % 430)
 		add_item.call("DeadTree_1" if i % 2 == 0 else "DeadTree_2", 2, r, a, 0.85 + float(i % 3) * 0.16, 0.85)
-	for i: int in range(42):
+	for i: int in range(46):
 		var a: float = float(i) * golden + 1.7
 		var r: float = 295.0 + float((i * 41) % 425)
 		var sc: float = 0.9 + float(i % 4) * 0.28
@@ -686,7 +787,7 @@ func _build_nature_placements() -> Array:
 		add_item.call("Rock_Medium_2", 3, r, a, sc, 1.18 * sc)
 
 	# Zone 4: Foothills
-	for i: int in range(52):
+	for i: int in range(54):
 		var a: float = float(i) * golden + 0.9
 		var r: float = 1250.0 + float((i * 39) % 432)
 		add_item.call("Pine_1" if i % 2 == 0 else "Pine_2", 4, r, a, 0.9 + float(i % 4) * 0.14, 0.85)
@@ -701,7 +802,7 @@ func _build_nature_placements() -> Array:
 		add_item.call("Rock_Medium_1", 4, r, a, sc, 1.22 * sc)
 
 	# Zone 5: Mountains
-	for i: int in range(36):
+	for i: int in range(40):
 		var a: float = float(i) * golden + 0.4
 		if WorldData.get_cardinal_road_factor(a, 0.2) > 0.1:
 			a += 0.28
@@ -716,7 +817,7 @@ func _build_nature_placements() -> Array:
 		add_item.call("Rock_Medium_1" if i % 2 == 0 else "Rock_Medium_2", 5, r, a, sc, 1.25 * sc)
 
 	# Zone 6: Coast
-	for i: int in range(38):
+	for i: int in range(40):
 		var a: float = float(i) * golden + 1.2
 		var r: float = 2215.0 + float((i * 33) % 415)
 		add_item.call("CommonTree_3", 6, r, a, 0.88 + float(i % 3) * 0.14, 0.85)
@@ -749,7 +850,6 @@ func _spawn_all_zone_encounters() -> void:
 		var boss_variant: String = str(spec["boss_variant"])
 		var tiers: Array[String] = ["light", "medium", "heavy", "elite"]
 
-		# Spawn cohesive packs of 12-20 enemies per zone
 		var pack_count: int = maxi(8, mob_count / 20)
 		var pack_total: int = 0
 		for p_idx: int in range(pack_count):
@@ -758,7 +858,7 @@ func _spawn_all_zone_encounters() -> void:
 			var r_center: float
 			var a_center: float
 			if p_idx == 0:
-				r_center = min_r + minf(16.0, span * 0.12)
+				r_center = min_r + minf(14.0, span * 0.12)
 				a_center = -PI * 0.5
 			else:
 				var r0: float = min_r + span * (float(band_idx) * 0.21 + 0.08)
@@ -787,7 +887,6 @@ func _spawn_all_zone_encounters() -> void:
 				_spawn_enemy_at(spec, v_id, tier_id, z_level, mx, mz, monster_defs, tier_specs, false, 0.0)
 			pack_total += pack_size
 
-		# Spawn roaming patrols across the zone
 		var patrol_count: int = maxi(16, mob_count - pack_total)
 		for pt_idx: int in range(patrol_count):
 			var band_idx: int = pt_idx % 4
@@ -807,7 +906,7 @@ func _spawn_all_zone_encounters() -> void:
 			var ma: float = (float(j) / float(mb_count)) * TAU + 0.25
 			_spawn_enemy_at(spec, boss_variant, "miniboss", z_level, cos(ma) * mb_r, sin(ma) * mb_r, monster_defs, tier_specs, false, 0.0)
 
-	# Zone 7: Boss Beach (24 bosses + 24 coastal elite patrols)
+	# Zone 7: Boss Beach
 	var boss_mid_r: float = (WorldData.BOSS_ZONE_MIN_RADIUS + WorldData.BOSS_ZONE_MAX_RADIUS) * 0.5
 	var boss_variants: Array[String] = ["mushroom_king", "orc_skull", "demon", "yeti", "blue_demon", "orc"]
 	for i: int in range(24):
@@ -827,7 +926,6 @@ func _spawn_all_zone_encounters() -> void:
 func _spawn_enemy_at(spec: Dictionary, variant_id: String, tier_id: String, z_level: int, mx: float, mz: float, monster_defs: Dictionary, tier_specs: Dictionary, is_patrol: bool = false, patrol_phase: float = 0.0) -> void:
 	var m_def: Dictionary = monster_defs.get(variant_id, monster_defs["bunny"]) as Dictionary
 	var t_def: Dictionary = tier_specs.get(tier_id, tier_specs["medium"]) as Dictionary
-
 	var my: float = WorldData.get_terrain_height(mx, mz) + 0.05
 
 	var base_label: String = str(m_def["label"])
@@ -882,6 +980,230 @@ func _on_enemy_died(enemy: ZoneEnemy) -> void:
 		player.mana = minf(player.max_mana, player.mana + float(harvest_rank) * 14.0)
 		player.hp = minf(player.max_hp, player.hp + float(harvest_rank) * 16.0)
 
+	var gold: int = LootSystem.roll_gold_for_kill(enemy.zone_level, enemy.tier)
+	var drops: Array = LootSystem.roll_drops_for_kill(enemy.zone_level, enemy.tier)
+	if gold <= 0 and drops.is_empty():
+		return
+
+	if auto_loot_enabled:
+		var leftover_items: Array = _grant_loot_bundle(gold, drops)
+		if not leftover_items.is_empty():
+			_spawn_loot_pickup(enemy.global_position, 0, leftover_items)
+	else:
+		_spawn_loot_pickup(enemy.global_position, gold, drops)
+
+func _spawn_loot_pickup(pos: Vector3, gold: int, drops: Array) -> void:
+	var pickup: LootPickup = LootPickup.new()
+	pickup.setup(gold, drops)
+	add_child(pickup)
+	pickup.global_position = Vector3(pos.x, WorldData.get_terrain_height(pos.x, pos.z) + 0.02, pos.z)
+	pickup.picked_up.connect(_on_pickup_removed.bind(pickup))
+	active_pickups.append(pickup)
+
+func _on_pickup_removed(pickup: LootPickup) -> void:
+	active_pickups.erase(pickup)
+
+func _on_loot_clicked(pickup: LootPickup) -> void:
+	if not is_instance_valid(pickup) or not is_instance_valid(player):
+		return
+	if player.global_position.distance_squared_to(pickup.global_position) > 256.0:
+		if is_instance_valid(hud):
+			hud.show_toast("Подойдите ближе, чтобы забрать трофей!")
+		return
+	_collect_pickup(pickup)
+
+func _collect_nearby_loot() -> void:
+	if not is_instance_valid(player):
+		return
+	var collected_any: bool = false
+	for i: int in range(active_pickups.size() - 1, -1, -1):
+		var pickup: LootPickup = active_pickups[i]
+		if not is_instance_valid(pickup) or pickup.collected:
+			active_pickups.remove_at(i)
+			continue
+		if player.global_position.distance_squared_to(pickup.global_position) <= 144.0:
+			_collect_pickup(pickup)
+			collected_any = true
+	if not collected_any and is_instance_valid(hud):
+		hud.show_toast("Рядом нет трофеев для сбора")
+
+func _collect_pickup(pickup: LootPickup) -> void:
+	if not is_instance_valid(pickup) or pickup.collected:
+		return
+	var leftover: Array = _grant_loot_bundle(pickup.gold_amount, pickup.items)
+	if leftover.is_empty():
+		pickup.collect()
+	else:
+		pickup.gold_amount = 0
+		pickup.items = leftover
+		if is_instance_valid(hud):
+			hud.show_toast("Инвентарь переполнен!")
+
+func _grant_loot_bundle(gold: int, items: Array) -> Array:
+	var leftover: Array = []
+	if gold > 0:
+		player_gold += gold
+	var added_names: PackedStringArray = PackedStringArray()
+	for item_raw in items:
+		if item_raw is Dictionary:
+			var item: Dictionary = item_raw as Dictionary
+			if _add_item_to_inventory(item):
+				added_names.append(str(item.get("name", "Вещь")))
+			else:
+				leftover.append(item)
+	if gold > 0 or not added_names.is_empty():
+		if audio_sys != null:
+			audio_sys.play_loot()
+		if is_instance_valid(hud):
+			if not added_names.is_empty():
+				hud.show_toast("Получено: %s (+%d зол.)" % [", ".join(added_names), gold])
+			elif gold > 0 and not auto_loot_enabled:
+				hud.show_toast("Получено золото: +%d" % gold)
+		_push_hud_snapshot()
+	return leftover
+
+func _get_inventory_capacity() -> int:
+	var total: int = BASE_BAG_SLOTS
+	for bag_raw in bag_slots:
+		if bag_raw is Dictionary:
+			total += int((bag_raw as Dictionary).get("bag_capacity", 0))
+	return total
+
+func _sync_inventory_size() -> void:
+	var target_cap: int = _get_inventory_capacity()
+	while inventory.size() < target_cap:
+		inventory.append(null)
+	if inventory.size() > target_cap:
+		inventory.resize(target_cap)
+
+func _add_item_to_inventory(item: Dictionary) -> bool:
+	var cap: int = _get_inventory_capacity()
+	_sync_inventory_size()
+	for i: int in range(cap):
+		if inventory[i] == null:
+			inventory[i] = item
+			return true
+	return false
+
+func _on_equip_or_use_item(inv_idx: int) -> void:
+	if inv_idx < 0 or inv_idx >= inventory.size():
+		return
+	var item_raw: Variant = inventory[inv_idx]
+	if not (item_raw is Dictionary):
+		return
+	var item: Dictionary = item_raw as Dictionary
+	var kind: String = str(item.get("kind", "equipment"))
+
+	if kind == "bag":
+		var empty_bag_idx: int = -1
+		for i: int in range(EXTRA_BAG_SLOTS):
+			if bag_slots[i] == null:
+				empty_bag_idx = i
+				break
+		if empty_bag_idx == -1:
+			if is_instance_valid(hud):
+				hud.show_toast("Все 8 слотов сумок уже заняты!")
+			return
+		bag_slots[empty_bag_idx] = item
+		inventory[inv_idx] = null
+		_sync_inventory_size()
+		if audio_sys != null:
+			audio_sys.play_loot()
+		if is_instance_valid(hud):
+			hud.show_toast("Надета сумка +%d яч. (всего %d)" % [int(item.get("bag_capacity", 12)), _get_inventory_capacity()])
+		_push_hud_snapshot()
+		return
+
+	var slot_id: String = str(item.get("slot", ""))
+	if not equipped_gear.has(slot_id):
+		return
+	var prev_gear: Variant = equipped_gear[slot_id]
+	equipped_gear[slot_id] = item
+	inventory[inv_idx] = prev_gear if (prev_gear is Dictionary) else null
+	if audio_sys != null:
+		audio_sys.play_ui_click()
+	_apply_player_stats(false)
+	_on_summon_squad_requested()
+	_push_hud_snapshot()
+
+func _on_unequip_gear(slot_id: String) -> void:
+	if not equipped_gear.has(slot_id):
+		return
+	var item_raw: Variant = equipped_gear[slot_id]
+	if not (item_raw is Dictionary):
+		return
+	if not _add_item_to_inventory(item_raw as Dictionary):
+		if is_instance_valid(hud):
+			hud.show_toast("Нет свободного места в сумках!")
+		return
+	equipped_gear[slot_id] = null
+	if audio_sys != null:
+		audio_sys.play_ui_click()
+	_apply_player_stats(false)
+	_on_summon_squad_requested()
+	_push_hud_snapshot()
+
+func _on_unequip_bag(bag_idx: int) -> void:
+	if bag_idx < 0 or bag_idx >= EXTRA_BAG_SLOTS:
+		return
+	var bag_raw: Variant = bag_slots[bag_idx]
+	if not (bag_raw is Dictionary):
+		return
+	var bag_item: Dictionary = bag_raw as Dictionary
+	var remove_cap: int = int(bag_item.get("bag_capacity", 0))
+	var new_cap: int = _get_inventory_capacity() - remove_cap
+
+	var non_empty: Array = []
+	for item_raw in inventory:
+		if item_raw is Dictionary:
+			non_empty.append(item_raw)
+	if non_empty.size() >= new_cap:
+		if is_instance_valid(hud):
+			hud.show_toast("Освободите место, чтобы снять эту сумку!")
+		return
+
+	bag_slots[bag_idx] = null
+	inventory.clear()
+	for item_raw in non_empty:
+		inventory.append(item_raw)
+	inventory.append(bag_item)
+	_sync_inventory_size()
+	if audio_sys != null:
+		audio_sys.play_ui_click()
+	_push_hud_snapshot()
+
+func _on_sell_item(inv_idx: int) -> void:
+	if inv_idx < 0 or inv_idx >= inventory.size():
+		return
+	var item_raw: Variant = inventory[inv_idx]
+	if not (item_raw is Dictionary):
+		return
+	var item: Dictionary = item_raw as Dictionary
+	var val: int = int(item.get("gold_value", 3))
+	player_gold += val
+	inventory[inv_idx] = null
+	if audio_sys != null:
+		audio_sys.play_loot()
+	if is_instance_valid(hud):
+		hud.show_toast("Продано: %s (+%d зол.)" % [str(item.get("name", "Вещь")), val])
+	_push_hud_snapshot()
+
+func _on_discard_item(inv_idx: int) -> void:
+	if inv_idx < 0 or inv_idx >= inventory.size():
+		return
+	if inventory[inv_idx] == null:
+		return
+	inventory[inv_idx] = null
+	if audio_sys != null:
+		audio_sys.play_ui_click()
+	_push_hud_snapshot()
+
+func _on_auto_loot_toggled(enabled: bool) -> void:
+	auto_loot_enabled = enabled
+	if audio_sys != null:
+		audio_sys.play_ui_click()
+	_push_hud_snapshot()
+
 func _award_xp(amount: int) -> void:
 	player_xp += amount
 	var leveled: bool = false
@@ -893,10 +1215,14 @@ func _award_xp(amount: int) -> void:
 		leveled = true
 	if leveled:
 		_apply_player_stats(true)
+		if audio_sys != null:
+			audio_sys.play_level_up()
 		if is_instance_valid(hud):
 			hud.show_toast("Новый уровень %d! +1 очко талантов [N]" % player_level)
 
 func _compute_squad_caps() -> Dictionary:
+	var gear: Dictionary = LootSystem.compute_gear_bonuses(equipped_gear)
+	var gear_minions: int = int(gear.get("max_minions", 0))
 	var tank_cap: int = mini(2, int(talent_ranks.get("tank_ranks", 0)))
 	var cross_cap: int = mini(5, int(talent_ranks.get("crossbow_ranks", 0)))
 	var mage_cap: int = mini(5, int(talent_ranks.get("mage_ranks", 0)))
@@ -904,7 +1230,7 @@ func _compute_squad_caps() -> Dictionary:
 	var base_minions: int = 1 if m_rank == 0 else (2 + m_rank)
 	var legion_bonus: int = 2 if int(talent_ranks.get("legion", 0)) > 0 else 0
 	var non_minion: int = tank_cap + cross_cap + mage_cap
-	var minion_cap: int = mini(base_minions + legion_bonus, maxi(0, WorldData.MAX_ARMY - non_minion))
+	var minion_cap: int = mini(base_minions + legion_bonus + gear_minions, maxi(0, WorldData.MAX_ARMY - non_minion))
 	var total_cap: int = mini(WorldData.MAX_ARMY, non_minion + minion_cap)
 	return {
 		"tank": tank_cap,
@@ -946,8 +1272,45 @@ func _build_formation_slots(caps: Dictionary) -> Array:
 
 	return slots
 
-func _on_summon_requested(kind: String) -> void:
-	_summon_unit_type(kind, true)
+func _on_ability_triggered(ability_id: String) -> void:
+	if not is_instance_valid(player):
+		return
+	match ability_id:
+		"summon_minion":
+			_summon_unit_type("minion", true)
+		"summon_tank":
+			_summon_unit_type("tank", true)
+		"summon_mage":
+			_summon_unit_type("mage", true)
+		"summon_crossbow":
+			_summon_unit_type("crossbow", true)
+		"summon_squad":
+			_on_summon_squad_requested()
+		"blue_skull":
+			player.cast_skull()
+			if audio_sys != null:
+				audio_sys.play_cast()
+		"bone_blast":
+			player.cast_bone_blast()
+			if audio_sys != null:
+				audio_sys.play_cast()
+		"bone_shield":
+			player.cast_bone_shield()
+			if audio_sys != null:
+				audio_sys.play_cast()
+		"dark_heal":
+			player.cast_dark_heal()
+			if audio_sys != null:
+				audio_sys.play_cast()
+		"recall_sanctuary":
+			if player.recall_cooldown > 0.0:
+				return
+			player.recall_cooldown = 8.0
+			teleport_to_zone(0)
+			if audio_sys != null:
+				audio_sys.play_cast()
+			if is_instance_valid(hud):
+				hud.show_toast("Возвращение в Святилище")
 
 func _on_summon_squad_requested() -> void:
 	_cleanup_dead_minions()
@@ -987,6 +1350,8 @@ func _on_summon_squad_requested() -> void:
 	minions = updated
 	if is_instance_valid(player):
 		player.play_cast_animation()
+	if audio_sys != null:
+		audio_sys.play_summon()
 	_push_hud_snapshot()
 
 func _summon_unit_type(kind: String, consume_mana: bool) -> void:
@@ -1003,6 +1368,8 @@ func _summon_unit_type(kind: String, consume_mana: bool) -> void:
 		if not player.spend_mana(cost):
 			return
 		player.play_cast_animation()
+		if audio_sys != null:
+			audio_sys.play_summon()
 
 	var slots: Array = _build_formation_slots(caps)
 	var kind_slots: Array = []
@@ -1036,10 +1403,10 @@ func _spawn_minion_at_slot(kind: String, lx: float, lz: float, hp_mult: float, d
 	var unit: UndeadMinion = MINION_SCENE.instantiate() as UndeadMinion
 	unit.setup(kind, player, lx, lz, hp_mult, dmg_mult)
 	add_child(unit)
-	var p_yaw: float = player.model_yaw
+	var p_yaw: float = player.cam_yaw + PI
 	var sx: float = player.global_position.x + sin(p_yaw) * lz + cos(p_yaw) * lx
 	var sz: float = player.global_position.z + cos(p_yaw) * lz - sin(p_yaw) * lx
-	unit.global_position = Vector3(sx, WorldData.ground_height_at(sx, sz) + 0.1, sz)
+	unit.global_position = Vector3(sx, WorldData.get_terrain_height(sx, sz) + 0.1, sz)
 	unit.tree_exited.connect(_on_minion_removed.bind(unit))
 	return unit
 
@@ -1053,11 +1420,15 @@ func _cleanup_dead_minions() -> void:
 
 func _minion_hp_mult() -> float:
 	var armor_rank: int = int(talent_ranks.get("bone_armor", 0))
-	return 1.0 + float(armor_rank) * 0.25 + float(player_level - 1) * 0.05
+	var gear: Dictionary = LootSystem.compute_gear_bonuses(equipped_gear)
+	var stam_bonus: float = float(gear.get("stamina", 0)) * 0.015
+	return 1.0 + float(armor_rank) * 0.25 + float(player_level - 1) * 0.05 + stam_bonus
 
 func _minion_dmg_mult() -> float:
 	var legion_rank: int = int(talent_ranks.get("legion", 0))
-	return 1.0 + (0.5 if legion_rank > 0 else 0.0) + float(player_level - 1) * 0.04
+	var gear: Dictionary = LootSystem.compute_gear_bonuses(equipped_gear)
+	var sp_bonus: float = float(gear.get("spell_power", 0)) * 0.008
+	return 1.0 + (0.5 if legion_rank > 0 else 0.0) + float(player_level - 1) * 0.04 + sp_bonus
 
 func _on_talent_allocated(id: String) -> void:
 	if talent_points <= 0:
@@ -1102,20 +1473,37 @@ func _on_talents_respec() -> void:
 func _apply_player_stats(restore_full: bool) -> void:
 	if not is_instance_valid(player):
 		return
-	var lvl_bonus: float = float(maxi(0, player_level - 1))
+	var lvl_bonus: int = maxi(0, player_level - 1)
 	var skull_rank: int = int(talent_ranks.get("skull_mastery", 0))
 	var mana_rank: int = int(talent_ranks.get("mana_well", 0))
+	var gear: Dictionary = LootSystem.compute_gear_bonuses(equipped_gear)
+
+	var intellect: int = 10 + lvl_bonus * 2 + int(gear["intellect"])
+	var stamina: int = 12 + lvl_bonus * 2 + int(gear["stamina"])
+	var armor_val: int = int(gear["armor"])
+	var gear_sp: int = int(gear["spell_power"])
+	var gear_minions: int = int(gear["max_minions"])
+
 	var prev_max_hp: float = player.max_hp
 	var prev_max_mana: float = player.max_mana
 
-	player.max_hp = 280.0 + lvl_bonus * 24.0
-	player.max_mana = 140.0 + lvl_bonus * 14.0 + float(mana_rank) * 45.0
-	player.mana_regen = (5.5 + lvl_bonus * 0.35) * (1.0 + float(mana_rank) * 0.35)
-	player.spell_power = roundf((46.0 + lvl_bonus * 4.5) * (1.0 + float(skull_rank) * 0.25))
+	player.max_hp = 160.0 + float(stamina) * 14.0
+	player.max_mana = 40.0 + float(intellect) * 12.0 + float(mana_rank) * 45.0
+	player.mana_regen = (4.5 + float(intellect) * 0.12 + float(lvl_bonus) * 0.25) * (1.0 + float(mana_rank) * 0.35)
+	player.spell_power = roundf((36.0 + float(intellect) * 1.2 + float(gear_sp) + float(lvl_bonus) * 3.5) * (1.0 + float(skull_rank) * 0.25))
+	player.armor_rating = armor_val
 	player.skull_mastery_rank = skull_rank
 	player.frost_nova_skull_rank = int(talent_ranks.get("frost_nova_skull", 0))
 	player.bone_shield_rank = int(talent_ranks.get("bone_shield", 0))
 	player.dark_pact_rank = int(talent_ranks.get("dark_pact", 0))
+
+	current_stats_summary = {
+		"intellect": intellect,
+		"stamina": stamina,
+		"spell_power": player.spell_power,
+		"armor": armor_val,
+		"max_minions_bonus": gear_minions
+	}
 
 	if restore_full:
 		player.hp = player.max_hp
@@ -1135,20 +1523,41 @@ func teleport_to_zone(zone_level: int) -> void:
 	elif zone_level == 7:
 		target_r = WorldData.BOSS_ZONE_MIN_RADIUS + 8.0
 
-	var ty: float = WorldData.ground_height_at(0.0, target_r)
+	var ty: float = WorldData.get_terrain_height(0.0, target_r)
 	player.global_position = Vector3(0.0, ty + 0.15, target_r)
 	player.velocity = Vector3.ZERO
 
 	_cleanup_dead_minions()
-	var p_yaw: float = player.model_yaw
+	var p_yaw: float = player.cam_yaw + PI
 	for u: UndeadMinion in minions:
 		var sx: float = player.global_position.x + sin(p_yaw) * u.form_local_z + cos(p_yaw) * u.form_local_x
 		var sz: float = player.global_position.z + cos(p_yaw) * u.form_local_z - sin(p_yaw) * u.form_local_x
-		u.global_position = Vector3(sx, WorldData.ground_height_at(sx, sz) + 0.1, sz)
+		u.global_position = Vector3(sx, WorldData.get_terrain_height(sx, sz) + 0.1, sz)
 		u.velocity = Vector3.ZERO
 
 	_update_distance_culling(0.0)
 	_push_hud_snapshot()
+
+func _on_graphics_settings_changed(_preset: String, render_dist: float, shadows_on: bool, fps_limit: int) -> void:
+	if is_instance_valid(player):
+		player.set_render_distance(render_dist)
+	if world_env_node != null and world_env_node.environment != null:
+		var env: Environment = world_env_node.environment
+		env.fog_depth_end = clampf(render_dist, 55.0, 200.0)
+		env.fog_depth_begin = maxf(25.0, env.fog_depth_end - 30.0)
+	if sun_light != null:
+		sun_light.shadow_enabled = shadows_on
+	for sm: MeshInstance3D in sanctuary_shadow_meshes:
+		if is_instance_valid(sm):
+			sm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadows_on else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	Engine.max_fps = fps_limit
+
+func _on_audio_settings_changed(music_vol: float, sfx_vol: float, is_muted: bool) -> void:
+	if audio_sys == null:
+		return
+	audio_sys.set_music_volume(music_vol)
+	audio_sys.set_sfx_volume(sfx_vol)
+	audio_sys.set_muted(is_muted)
 
 func _on_player_stats_changed(_hp: float, _max_hp: float, _mana: float, _max_mana: float) -> void:
 	pass
@@ -1192,6 +1601,15 @@ func _update_distance_culling(step_dt: float = 0.0) -> void:
 			continue
 		enemy.update_distance_culling(p_pos, step_dt)
 
+	if auto_loot_enabled and not active_pickups.is_empty():
+		for i: int in range(active_pickups.size() - 1, -1, -1):
+			var pk: LootPickup = active_pickups[i]
+			if not is_instance_valid(pk) or pk.collected:
+				active_pickups.remove_at(i)
+				continue
+			if pk.age >= 0.35 and p_pos.distance_squared_to(pk.global_position) <= 100.0:
+				_collect_pickup(pk)
+
 func _push_hud_snapshot() -> void:
 	if not is_instance_valid(hud) or not is_instance_valid(player):
 		return
@@ -1222,6 +1640,14 @@ func _push_hud_snapshot() -> void:
 					"z": e.global_position.z
 				})
 
+	var cooldowns: Dictionary = {
+		"blue_skull": player.skull_cooldown,
+		"bone_blast": player.nova_cooldown,
+		"bone_shield": player.shield_cooldown,
+		"dark_heal": player.heal_cooldown,
+		"recall_sanctuary": player.recall_cooldown
+	}
+
 	var state: Dictionary = {
 		"hp": player.hp,
 		"max_hp": player.max_hp,
@@ -1231,6 +1657,7 @@ func _push_hud_snapshot() -> void:
 		"xp": player_xp,
 		"xp_next": player_xp_next,
 		"kills": kills_count,
+		"gold": player_gold,
 		"talent_points": talent_points,
 		"talent_ranks": talent_ranks.duplicate(),
 		"army_count": minions.size(),
@@ -1239,9 +1666,17 @@ func _push_hud_snapshot() -> void:
 		"zone_name": str(z_info["name"]),
 		"in_safe": bool(z_info["in_safe"]),
 		"bone_shield_active": player.bone_shield_timer > 0.0,
+		"bone_shield_unlocked": int(talent_ranks.get("bone_shield", 0)) > 0,
 		"player_x": px,
 		"player_z": pz,
 		"player_yaw": player.model_yaw,
-		"minimap_entities": minimap_entities
+		"minimap_entities": minimap_entities,
+		"cooldowns": cooldowns,
+		"stats": current_stats_summary,
+		"equipped": equipped_gear,
+		"bag_slots": bag_slots,
+		"inventory": inventory,
+		"inv_capacity": _get_inventory_capacity(),
+		"auto_loot": auto_loot_enabled
 	}
 	hud.update_hud_state(state)

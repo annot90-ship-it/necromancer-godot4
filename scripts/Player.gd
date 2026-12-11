@@ -3,6 +3,7 @@ class_name NecromancerPlayer
 
 signal stats_changed(hp: float, max_hp: float, mana: float, max_mana: float)
 signal message_logged(text: String)
+signal loot_clicked(pickup: LootPickup)
 
 const MODEL_PATH: String = "res://assets/models/Necromancer.gltf"
 const WALK_SPEED: float = 7.4
@@ -17,6 +18,7 @@ var mana: float = 140.0
 var max_mana: float = 140.0
 var mana_regen: float = 5.5
 var spell_power: float = 46.0
+var armor_rating: int = 0
 
 var skull_mastery_rank: int = 0
 var frost_nova_skull_rank: int = 0
@@ -35,6 +37,7 @@ var skull_cooldown: float = 0.0
 var nova_cooldown: float = 0.0
 var shield_cooldown: float = 0.0
 var heal_cooldown: float = 0.0
+var recall_cooldown: float = 0.0
 var bone_shield_timer: float = 0.0
 var action_lock_timer: float = 0.0
 
@@ -258,6 +261,10 @@ func _build_camera() -> void:
 	camera.position = Vector3.ZERO
 	spring_arm.add_child(camera)
 
+func set_render_distance(far_dist: float) -> void:
+	if camera != null:
+		camera.far = clampf(far_dist, 50.0, 200.0)
+
 func release_mouse_look() -> void:
 	if mouse_look:
 		mouse_look = false
@@ -283,10 +290,31 @@ func _unhandled_input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
 			mouse_look = true
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		elif mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed and not mouse_look:
+			_try_click_loot(mb.position)
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
 			target_zoom = maxf(3.2, target_zoom - 0.95)
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
 			target_zoom = minf(22.0, target_zoom + 0.95)
+
+func _try_click_loot(screen_pos: Vector2) -> void:
+	if camera == null or not is_inside_tree():
+		return
+	var origin: Vector3 = camera.project_ray_origin(screen_pos)
+	var dir: Vector3 = camera.project_ray_normal(screen_pos)
+	var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(origin, origin + dir * 40.0, 16)
+	query.collide_with_areas = true
+	query.collide_with_bodies = false
+	var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(query)
+	if hit.is_empty():
+		return
+	var collider: Object = hit.get("collider")
+	if collider is Area3D:
+		var area: Area3D = collider as Area3D
+		if area.has_meta("loot_pickup"):
+			var pickup: LootPickup = area.get_meta("loot_pickup") as LootPickup
+			if pickup != null and is_instance_valid(pickup):
+				loot_clicked.emit(pickup)
 
 func _process(delta: float) -> void:
 	if spring_arm != null:
@@ -301,6 +329,7 @@ func _physics_process(delta: float) -> void:
 	nova_cooldown = maxf(0.0, nova_cooldown - delta)
 	shield_cooldown = maxf(0.0, shield_cooldown - delta)
 	heal_cooldown = maxf(0.0, heal_cooldown - delta)
+	recall_cooldown = maxf(0.0, recall_cooldown - delta)
 	bone_shield_timer = maxf(0.0, bone_shield_timer - delta)
 	action_lock_timer = maxf(0.0, action_lock_timer - delta)
 
@@ -431,6 +460,9 @@ func take_damage(amount: float) -> void:
 	if r <= WorldData.SAFE_ZONE_RADIUS:
 		return
 	var final_dmg: float = amount
+	if armor_rating > 0:
+		var armor_mit: float = minf(0.65, float(armor_rating) / (float(armor_rating) + 120.0))
+		final_dmg *= (1.0 - armor_mit)
 	if bone_shield_timer > 0.0:
 		var reduction: float = 0.55 if bone_shield_rank >= 2 else 0.45
 		final_dmg *= (1.0 - reduction)

@@ -1,10 +1,9 @@
-extends CharacterBody3D
+extends Node3D
 class_name ZoneEnemy
 
 signal died(enemy: ZoneEnemy)
 
-const GRAVITY: float = 28.0
-const CULL_DISTANCE_SQ: float = 2025.0
+const CULL_DISTANCE_SQ: float = 1600.0
 
 var enemy_name: String = "Степной хищник"
 var zone_level: int = 1
@@ -40,6 +39,7 @@ var ai_timer: float = 0.0
 var cached_target: Node3D = null
 var is_culled: bool = false
 var model_yaw: float = 0.0
+var velocity: Vector3 = Vector3.ZERO
 
 var visual_pivot: Node3D
 var model_root: Node3D
@@ -54,6 +54,7 @@ var hp_bar_holder: Node3D
 var hp_bar_fill: MeshInstance3D
 var name_label: Label3D
 var ring_mesh: MeshInstance3D
+var hit_area: Area3D
 var body_collider: CollisionShape3D
 
 func configure(config: Dictionary) -> void:
@@ -81,11 +82,16 @@ func configure(config: Dictionary) -> void:
 
 func _ready() -> void:
 	add_to_group("enemies")
-	collision_layer = 4
-	collision_mask = 0
 	home_pos = global_position
 	patrol_anchor = home_pos
 	ai_timer = randf_range(0.0, 0.22)
+
+	hit_area = Area3D.new()
+	hit_area.collision_layer = 4
+	hit_area.collision_mask = 0
+	hit_area.monitoring = false
+	hit_area.monitorable = true
+	add_child(hit_area)
 
 	body_collider = CollisionShape3D.new()
 	var cap: CapsuleShape3D = CapsuleShape3D.new()
@@ -93,7 +99,7 @@ func _ready() -> void:
 	cap.height = clampf(target_height * tier_scale, 1.1, 4.2)
 	body_collider.shape = cap
 	body_collider.position = Vector3(0.0, cap.height * 0.5, 0.0)
-	add_child(body_collider)
+	hit_area.add_child(body_collider)
 
 	_build_visual()
 	_apply_cull_state(true)
@@ -380,8 +386,10 @@ func _apply_cull_state(culled: bool) -> void:
 		visible = false
 		if body_collider != null and not body_collider.disabled:
 			body_collider.set_deferred("disabled", true)
+		if hit_area != null and hit_area.monitorable:
+			hit_area.set_deferred("monitorable", false)
 		if anim_player != null and anim_player.is_playing():
-			anim_player.stop()
+			anim_player.pause()
 		if is_in_group("active_enemies"):
 			remove_from_group("active_enemies")
 		if is_physics_processing():
@@ -393,6 +401,8 @@ func _apply_cull_state(culled: bool) -> void:
 	if dead:
 		if body_collider != null and not body_collider.disabled:
 			body_collider.set_deferred("disabled", true)
+		if hit_area != null and hit_area.monitorable:
+			hit_area.set_deferred("monitorable", false)
 		if is_in_group("active_enemies"):
 			remove_from_group("active_enemies")
 		if is_physics_processing():
@@ -402,12 +412,17 @@ func _apply_cull_state(culled: bool) -> void:
 
 	if body_collider != null and body_collider.disabled:
 		body_collider.set_deferred("disabled", false)
+	if hit_area != null and not hit_area.monitorable:
+		hit_area.set_deferred("monitorable", true)
 	if not is_in_group("active_enemies"):
 		add_to_group("active_enemies")
 	if not is_physics_processing():
 		set_physics_process(true)
-	if is_culled and clip_idle != "":
-		_play_mob_anim(clip_idle, false)
+	if is_culled and anim_player != null:
+		if anim_player.current_animation != "":
+			anim_player.play()
+		elif clip_idle != "":
+			_play_mob_anim(clip_idle, false)
 	is_culled = false
 
 func _physics_process(delta: float) -> void:
@@ -579,6 +594,8 @@ func take_damage(amount: float) -> void:
 			remove_from_group("active_enemies")
 		if body_collider != null:
 			body_collider.set_deferred("disabled", true)
+		if hit_area != null:
+			hit_area.set_deferred("monitorable", false)
 		if ring_mesh != null:
 			ring_mesh.visible = false
 		if hp_bar_holder != null:

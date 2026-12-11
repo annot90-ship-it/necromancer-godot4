@@ -2,5 +2,5 @@
 
 [ext_resource type="Script" path="res://scripts/Minion.gd" id="1"]
 
-[node name="Minion" type="CharacterBody3D"]
+[node name="Minion" type="Node3D"]
 script = ExtResource("1")

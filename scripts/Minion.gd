@@ -1,4 +1,4 @@
-extends CharacterBody3D
+extends Node3D
 class_name UndeadMinion
 
 const MODEL_PATHS: Dictionary = {
@@ -43,6 +43,7 @@ var form_local_x: float = 0.0
 var form_local_z: float = -2.5
 var owner_player: NecromancerPlayer = null
 var model_yaw: float = 0.0
+var velocity: Vector3 = Vector3.ZERO
 
 var visual_pivot: Node3D
 var model_root: Node3D
@@ -96,17 +97,7 @@ func set_formation_offset(local_x: float, local_z: float) -> void:
 
 func _ready() -> void:
 	add_to_group("minions")
-	collision_layer = 8
-	collision_mask = 0
 	ai_timer = randf_range(0.0, 0.22)
-
-	var col: CollisionShape3D = CollisionShape3D.new()
-	var cap: CapsuleShape3D = CapsuleShape3D.new()
-	cap.radius = 0.34
-	cap.height = 1.6
-	col.shape = cap
-	col.position = Vector3(0.0, 0.8, 0.0)
-	add_child(col)
 
 	visual_pivot = Node3D.new()
 	add_child(visual_pivot)
