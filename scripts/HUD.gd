@@ -13,6 +13,7 @@ signal discard_item_requested(inv_idx: int)
 signal auto_loot_toggled(enabled: bool)
 signal loot_nearby_requested
 signal graphics_settings_changed(preset: String, render_dist: float, shadows_on: bool, fps_limit: int)
+signal performance_settings_changed(render_scale: float, spell_effects_enabled: bool, fog_enabled: bool, small_vegetation_enabled: bool, render_distance: float)
 signal display_settings_changed(resolution_index: int, borderless_fullscreen: bool)
 signal audio_settings_changed(music_vol: float, sfx_vol: float, is_muted: bool)
 signal buy_merchant_item_requested(stock_idx: int)
@@ -338,6 +339,11 @@ var _ui_tex_cache: Dictionary = {}
 var settings_panel: PanelContainer
 var render_dist_slider: HSlider
 var render_dist_val_label: Label
+var render_scale_slider: HSlider
+var render_scale_val_label: Label
+var spell_effects_chk: CheckButton
+var fog_chk: CheckButton
+var vegetation_chk: CheckButton
 var shadows_chk: CheckButton
 var fps_opt: OptionButton
 var resolution_opt: OptionButton
@@ -350,7 +356,11 @@ var sfx_val_label: Label
 var keybind_list_box: VBoxContainer
 
 var current_gfx_preset: String = "medium"
-var current_render_dist: float = 68.0
+var current_render_dist: float = 45.0
+var current_render_scale: float = 0.70
+var current_spell_effects_enabled: bool = true
+var current_fog_enabled: bool = true
+var current_small_vegetation_enabled: bool = true
 var current_shadows_on: bool = false
 var current_fps_limit: int = 60
 var current_resolution_index: int = 1
@@ -3380,15 +3390,20 @@ func _build_settings_modal(root: Control) -> void:
 	tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	vbox.add_child(tabs)
 
-	# Tab 1: Графика
-	var gfx_tab: VBoxContainer = VBoxContainer.new()
+	# Tab 1: Graphics and performance.
+	var gfx_tab: ScrollContainer = ScrollContainer.new()
 	gfx_tab.name = "Графика"
-	gfx_tab.add_theme_constant_override("separation", 12)
+	gfx_tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	gfx_tab.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	tabs.add_child(gfx_tab)
+	var gfx_content: VBoxContainer = VBoxContainer.new()
+	gfx_content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	gfx_content.add_theme_constant_override("separation", 10)
+	gfx_tab.add_child(gfx_content)
 
 	var resolution_row: HBoxContainer = HBoxContainer.new()
 	resolution_row.add_theme_constant_override("separation", 10)
-	gfx_tab.add_child(resolution_row)
+	gfx_content.add_child(resolution_row)
 	var resolution_label: Label = Label.new()
 	resolution_label.text = "Разрешение окна:"
 	resolution_label.custom_minimum_size = Vector2(190, 0)
@@ -3406,7 +3421,7 @@ func _build_settings_modal(root: Control) -> void:
 
 	var display_mode_row: HBoxContainer = HBoxContainer.new()
 	display_mode_row.add_theme_constant_override("separation", 10)
-	gfx_tab.add_child(display_mode_row)
+	gfx_content.add_child(display_mode_row)
 	var display_mode_label: Label = Label.new()
 	display_mode_label.text = "Режим экрана:"
 	display_mode_label.custom_minimum_size = Vector2(190, 0)
@@ -3421,54 +3436,91 @@ func _build_settings_modal(root: Control) -> void:
 	display_mode_row.add_child(display_mode_opt)
 
 	var preset_lbl: Label = Label.new()
-	preset_lbl.text = "Пресет качества (для 60 FPS рекомендуется Среднее или Низкое):"
+	preset_lbl.text = "Пресет качества:"
 	preset_lbl.add_theme_font_size_override("font_size", 13)
-	gfx_tab.add_child(preset_lbl)
-
+	gfx_content.add_child(preset_lbl)
 	var preset_row: HBoxContainer = HBoxContainer.new()
 	preset_row.add_theme_constant_override("separation", 8)
-	gfx_tab.add_child(preset_row)
-	preset_row.add_child(_make_button("Низкое (Макс. FPS)", Vector2(170, 34), Color(0.28, 0.84, 0.50), _apply_graphics_preset.bind("low")))
-	preset_row.add_child(_make_button("Среднее (Баланс)", Vector2(170, 34), Color(0.22, 0.74, 0.97), _apply_graphics_preset.bind("medium")))
-	preset_row.add_child(_make_button("Высокое (Красота)", Vector2(170, 34), Color(0.96, 0.62, 0.04), _apply_graphics_preset.bind("high")))
+	gfx_content.add_child(preset_row)
+	preset_row.add_child(_make_button("Низкое", Vector2(100, 32), Color(0.28, 0.84, 0.50), _apply_graphics_preset.bind("low")))
+	preset_row.add_child(_make_button("Среднее", Vector2(100, 32), Color(0.22, 0.74, 0.97), _apply_graphics_preset.bind("medium")))
+	preset_row.add_child(_make_button("Высокое", Vector2(100, 32), Color(0.96, 0.62, 0.04), _apply_graphics_preset.bind("high")))
+
+	var render_scale_row: HBoxContainer = HBoxContainer.new()
+	render_scale_row.add_theme_constant_override("separation", 10)
+	gfx_content.add_child(render_scale_row)
+	var render_scale_label: Label = Label.new()
+	render_scale_label.text = "Масштаб 3D-рендера:"
+	render_scale_label.custom_minimum_size = Vector2(190, 0)
+	render_scale_row.add_child(render_scale_label)
+	render_scale_slider = HSlider.new()
+	render_scale_slider.min_value = 0.50
+	render_scale_slider.max_value = 1.0
+	render_scale_slider.step = 0.05
+	render_scale_slider.value = current_render_scale
+	render_scale_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	render_scale_slider.value_changed.connect(_on_render_scale_changed)
+	render_scale_row.add_child(render_scale_slider)
+	render_scale_val_label = Label.new()
+	render_scale_val_label.text = "%d%%" % roundi(current_render_scale * 100.0)
+	render_scale_val_label.custom_minimum_size = Vector2(48, 0)
+	render_scale_row.add_child(render_scale_val_label)
 
 	var dist_row: HBoxContainer = HBoxContainer.new()
 	dist_row.add_theme_constant_override("separation", 10)
-	gfx_tab.add_child(dist_row)
+	gfx_content.add_child(dist_row)
 	var dist_lbl: Label = Label.new()
 	dist_lbl.text = "Дальность прорисовки:"
-	dist_lbl.custom_minimum_size = Vector2(200, 0)
+	dist_lbl.custom_minimum_size = Vector2(190, 0)
 	dist_row.add_child(dist_lbl)
-
 	render_dist_slider = HSlider.new()
-	render_dist_slider.min_value = 55.0
-	render_dist_slider.max_value = 160.0
-	render_dist_slider.step = 5.0
+	render_dist_slider.min_value = 25.0
+	render_dist_slider.max_value = 45.0
+	render_dist_slider.step = 10.0
 	render_dist_slider.value = current_render_dist
 	render_dist_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	render_dist_slider.value_changed.connect(_on_render_dist_changed)
 	dist_row.add_child(render_dist_slider)
-
 	render_dist_val_label = Label.new()
 	render_dist_val_label.text = "%d м" % roundi(current_render_dist)
-	render_dist_val_label.custom_minimum_size = Vector2(54, 0)
+	render_dist_val_label.custom_minimum_size = Vector2(48, 0)
 	dist_row.add_child(render_dist_val_label)
 
+	spell_effects_chk = CheckButton.new()
+	spell_effects_chk.text = "Спецэффекты и частицы заклинаний"
+	spell_effects_chk.button_pressed = current_spell_effects_enabled
+	spell_effects_chk.focus_mode = Control.FOCUS_NONE
+	spell_effects_chk.toggled.connect(_on_spell_effects_toggled)
+	gfx_content.add_child(spell_effects_chk)
+
+	fog_chk = CheckButton.new()
+	fog_chk.text = "Атмосферный туман"
+	fog_chk.button_pressed = current_fog_enabled
+	fog_chk.focus_mode = Control.FOCUS_NONE
+	fog_chk.toggled.connect(_on_fog_toggled)
+	gfx_content.add_child(fog_chk)
+
+	vegetation_chk = CheckButton.new()
+	vegetation_chk.text = "Трава и мелкая растительность"
+	vegetation_chk.button_pressed = current_small_vegetation_enabled
+	vegetation_chk.focus_mode = Control.FOCUS_NONE
+	vegetation_chk.toggled.connect(_on_vegetation_toggled)
+	gfx_content.add_child(vegetation_chk)
+
 	shadows_chk = CheckButton.new()
-	shadows_chk.text = "Включить динамические тени (снижает FPS)"
+	shadows_chk.text = "Динамические тени"
 	shadows_chk.button_pressed = current_shadows_on
 	shadows_chk.focus_mode = Control.FOCUS_NONE
 	shadows_chk.toggled.connect(_on_shadows_toggled)
-	gfx_tab.add_child(shadows_chk)
+	gfx_content.add_child(shadows_chk)
 
 	var fps_row: HBoxContainer = HBoxContainer.new()
 	fps_row.add_theme_constant_override("separation", 10)
-	gfx_tab.add_child(fps_row)
+	gfx_content.add_child(fps_row)
 	var fps_lbl: Label = Label.new()
 	fps_lbl.text = "Ограничение FPS:"
-	fps_lbl.custom_minimum_size = Vector2(200, 0)
+	fps_lbl.custom_minimum_size = Vector2(190, 0)
 	fps_row.add_child(fps_lbl)
-
 	fps_opt = OptionButton.new()
 	fps_opt.focus_mode = Control.FOCUS_NONE
 	fps_opt.add_item("30 FPS", 30)
@@ -3479,12 +3531,11 @@ func _build_settings_modal(root: Control) -> void:
 	fps_opt.item_selected.connect(_on_fps_limit_selected)
 	fps_row.add_child(fps_opt)
 
-	# Tab 2: Звук
+	# Tab 2: Sound.
 	var snd_tab: VBoxContainer = VBoxContainer.new()
 	snd_tab.name = "Звук"
 	snd_tab.add_theme_constant_override("separation", 14)
 	tabs.add_child(snd_tab)
-
 	mute_chk = CheckButton.new()
 	mute_chk.text = "Отключить весь звук (Mute)"
 	mute_chk.button_pressed = current_muted
@@ -3499,7 +3550,6 @@ func _build_settings_modal(root: Control) -> void:
 	mus_lbl.text = "Громкость музыки:"
 	mus_lbl.custom_minimum_size = Vector2(180, 0)
 	mus_row.add_child(mus_lbl)
-
 	music_slider = HSlider.new()
 	music_slider.min_value = 0.0
 	music_slider.max_value = 1.0
@@ -3508,7 +3558,6 @@ func _build_settings_modal(root: Control) -> void:
 	music_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	music_slider.value_changed.connect(_on_music_slider_changed)
 	mus_row.add_child(music_slider)
-
 	music_val_label = Label.new()
 	music_val_label.text = "%d%%" % roundi(current_music_vol * 100.0)
 	music_val_label.custom_minimum_size = Vector2(54, 0)
@@ -3521,7 +3570,6 @@ func _build_settings_modal(root: Control) -> void:
 	sfx_lbl.text = "Громкость эффектов:"
 	sfx_lbl.custom_minimum_size = Vector2(180, 0)
 	sfx_row.add_child(sfx_lbl)
-
 	sfx_slider = HSlider.new()
 	sfx_slider.min_value = 0.0
 	sfx_slider.max_value = 1.0
@@ -3530,27 +3578,23 @@ func _build_settings_modal(root: Control) -> void:
 	sfx_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sfx_slider.value_changed.connect(_on_sfx_slider_changed)
 	sfx_row.add_child(sfx_slider)
-
 	sfx_val_label = Label.new()
 	sfx_val_label.text = "%d%%" % roundi(current_sfx_vol * 100.0)
 	sfx_val_label.custom_minimum_size = Vector2(54, 0)
 	sfx_row.add_child(sfx_val_label)
 
-	# Tab 3: Назначение клавиш
+	# Tab 3: Key bindings.
 	var kb_tab: VBoxContainer = VBoxContainer.new()
 	kb_tab.name = "Назначение клавиш"
 	kb_tab.add_theme_constant_override("separation", 8)
 	tabs.add_child(kb_tab)
-
 	var kb_scroll: ScrollContainer = ScrollContainer.new()
 	kb_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	kb_tab.add_child(kb_scroll)
-
 	keybind_list_box = VBoxContainer.new()
 	keybind_list_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	keybind_list_box.add_theme_constant_override("separation", 5)
 	kb_scroll.add_child(keybind_list_box)
-
 	var kb_footer: HBoxContainer = HBoxContainer.new()
 	kb_footer.alignment = BoxContainer.ALIGNMENT_END
 	kb_tab.add_child(kb_footer)
@@ -3562,7 +3606,6 @@ func _build_settings_modal(root: Control) -> void:
 		_refresh_action_bar_visuals()
 		show_toast("Клавиши сброшены по умолчанию")
 	))
-
 	_rebuild_keybinds_ui()
 	_set_modal_visible(settings_panel, false)
 
@@ -3599,21 +3642,38 @@ func _on_display_mode_selected(idx: int) -> void:
 func _apply_graphics_preset(preset: String) -> void:
 	current_gfx_preset = preset
 	if preset == "low":
-		current_render_dist = 52.0
+		current_render_dist = 25.0
+		current_render_scale = 0.50
+		current_spell_effects_enabled = false
+		current_fog_enabled = false
+		current_small_vegetation_enabled = false
 		current_shadows_on = false
 		current_fps_limit = 30
 	elif preset == "high":
-		current_render_dist = 110.0
+		current_render_dist = 45.0
+		current_render_scale = 1.0
+		current_spell_effects_enabled = true
+		current_fog_enabled = true
+		current_small_vegetation_enabled = true
 		current_shadows_on = true
 		current_fps_limit = 120
 	else:
-		current_render_dist = 68.0
+		current_render_dist = 35.0
+		current_render_scale = 0.70
+		current_spell_effects_enabled = true
+		current_fog_enabled = true
+		current_small_vegetation_enabled = true
 		current_shadows_on = false
 		current_fps_limit = 60
 
 	updating_settings_ui = true
 	render_dist_slider.value = current_render_dist
 	render_dist_val_label.text = "%d м" % roundi(current_render_dist)
+	render_scale_slider.value = current_render_scale
+	render_scale_val_label.text = "%d%%" % roundi(current_render_scale * 100.0)
+	spell_effects_chk.button_pressed = current_spell_effects_enabled
+	fog_chk.button_pressed = current_fog_enabled
+	vegetation_chk.button_pressed = current_small_vegetation_enabled
 	shadows_chk.button_pressed = current_shadows_on
 	for idx: int in range(fps_opt.item_count):
 		if fps_opt.get_item_id(idx) == current_fps_limit:
@@ -3621,14 +3681,74 @@ func _apply_graphics_preset(preset: String) -> void:
 			break
 	updating_settings_ui = false
 	graphics_settings_changed.emit(current_gfx_preset, current_render_dist, current_shadows_on, current_fps_limit)
+	_emit_performance_settings()
+
+func set_performance_settings(render_scale: float, spell_effects_enabled: bool, fog_enabled: bool, small_vegetation_enabled: bool, render_distance: float) -> void:
+	current_render_scale = clampf(render_scale, 0.50, 1.0)
+	current_spell_effects_enabled = spell_effects_enabled
+	current_fog_enabled = fog_enabled
+	current_small_vegetation_enabled = small_vegetation_enabled
+	current_render_dist = clampf(render_distance, 25.0, 45.0)
+	updating_settings_ui = true
+	if render_scale_slider != null:
+		render_scale_slider.value = current_render_scale
+	if render_scale_val_label != null:
+		render_scale_val_label.text = "%d%%" % roundi(current_render_scale * 100.0)
+	if render_dist_slider != null:
+		render_dist_slider.value = current_render_dist
+	if render_dist_val_label != null:
+		render_dist_val_label.text = "%d м" % roundi(current_render_dist)
+	if spell_effects_chk != null:
+		spell_effects_chk.button_pressed = current_spell_effects_enabled
+	if fog_chk != null:
+		fog_chk.button_pressed = current_fog_enabled
+	if vegetation_chk != null:
+		vegetation_chk.button_pressed = current_small_vegetation_enabled
+	updating_settings_ui = false
+
+
+func _emit_performance_settings() -> void:
+	performance_settings_changed.emit(current_render_scale, current_spell_effects_enabled, current_fog_enabled, current_small_vegetation_enabled, current_render_dist)
+
+
+func _on_render_scale_changed(val: float) -> void:
+	current_render_scale = clampf(val, 0.50, 1.0)
+	if render_scale_val_label != null:
+		render_scale_val_label.text = "%d%%" % roundi(current_render_scale * 100.0)
+	if not updating_settings_ui:
+		current_gfx_preset = "custom"
+		_emit_performance_settings()
+
+
+func _on_spell_effects_toggled(pressed: bool) -> void:
+	current_spell_effects_enabled = pressed
+	if not updating_settings_ui:
+		current_gfx_preset = "custom"
+		_emit_performance_settings()
+
+
+func _on_fog_toggled(pressed: bool) -> void:
+	current_fog_enabled = pressed
+	if not updating_settings_ui:
+		current_gfx_preset = "custom"
+		_emit_performance_settings()
+
+
+func _on_vegetation_toggled(pressed: bool) -> void:
+	current_small_vegetation_enabled = pressed
+	if not updating_settings_ui:
+		current_gfx_preset = "custom"
+		_emit_performance_settings()
+
 
 func _on_render_dist_changed(val: float) -> void:
-	current_render_dist = val
+	current_render_dist = clampf(val, 25.0, 45.0)
 	if render_dist_val_label != null:
-		render_dist_val_label.text = "%d м" % roundi(val)
+		render_dist_val_label.text = "%d м" % roundi(current_render_dist)
 	if not updating_settings_ui:
 		current_gfx_preset = "custom"
 		graphics_settings_changed.emit(current_gfx_preset, current_render_dist, current_shadows_on, current_fps_limit)
+		_emit_performance_settings()
 
 func _on_shadows_toggled(pressed: bool) -> void:
 	current_shadows_on = pressed

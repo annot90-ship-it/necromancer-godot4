@@ -29,19 +29,33 @@ var boss_and_miniboss_enemies: Array[ZoneEnemy] = []
 var zone_enemies: Dictionary = {}
 var enemy_spawn_records: Dictionary = {}
 var enemy_spawn_records_by_id: Dictionary = {}
+var enemy_spawn_chunks: Dictionary = {}
+var active_enemy_records: Array = []
 var next_enemy_spawn_id: int = 1
 var enemy_stream_timer: float = 0.0
-const ENEMY_STREAM_SPAWN_DISTANCE: float = 108.0
-const ENEMY_STREAM_DESPAWN_DISTANCE: float = 142.0
+const ENEMY_CHUNK_SIZE: float = 60.0
+const ENEMY_STREAM_SPAWN_DISTANCE: float = 60.0
+const ENEMY_STREAM_DESPAWN_DISTANCE: float = 90.0
 const ENEMY_STREAM_SPAWN_BUDGET: int = 28
 var active_pickups: Array[LootPickup] = []
 var zone_nature_nodes: Dictionary = {}
+var small_vegetation_nodes: Array[MultiMeshInstance3D] = []
 var water_materials: Array[StandardMaterial3D] = []
+var world_canvas_layer: CanvasLayer
+var world_viewport_container: SubViewportContainer
+var world_viewport: SubViewport
+var world_root: Node3D
+var world_render_resize_timer: float = 0.0
 var last_cull_center_zone: int = -1
 var world_static_body: StaticBody3D
 var dais_ring: MeshInstance3D
 var current_resolution_index: int = 1
 var current_borderless_fullscreen: bool = false
+var current_render_scale: float = 0.70
+var current_render_distance: float = 45.0
+var current_spell_effects_enabled: bool = true
+var current_fog_enabled: bool = true
+var current_small_vegetation_enabled: bool = true
 
 var player_level: int = 1
 var player_xp: int = 0
@@ -81,8 +95,58 @@ var current_stats_summary: Dictionary = {}
 var hud_timer: float = 0.0
 var cull_timer: float = 0.0
 
+func _initialize_world_viewport() -> void:
+	# Compatibility/ANGLE does not keep 2D and 3D in separate render buffers.
+	# Render only the 3D world at the selected scale; HUD stays in the root viewport.
+	world_canvas_layer = CanvasLayer.new()
+	world_canvas_layer.name = "WorldViewportLayer"
+	world_canvas_layer.layer = -10
+	add_child(world_canvas_layer)
+
+	world_viewport_container = SubViewportContainer.new()
+	world_viewport_container.name = "WorldViewportContainer"
+	world_viewport_container.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	world_viewport_container.stretch = true
+	world_viewport_container.mouse_filter = Control.MOUSE_FILTER_STOP
+	world_canvas_layer.add_child(world_viewport_container)
+
+	world_viewport = SubViewport.new()
+	world_viewport.name = "WorldViewport"
+	world_viewport.own_world_3d = true
+	world_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	world_viewport_container.add_child(world_viewport)
+
+	world_root = Node3D.new()
+	world_root.name = "WorldRoot"
+	world_viewport.add_child(world_root)
+	_apply_world_render_scale()
+
+
+func _add_world_child(child: Node) -> void:
+	if world_root != null:
+		world_root.add_child(child)
+	else:
+		add_child(child)
+
+
+func _apply_world_render_scale() -> void:
+	if world_viewport == null:
+		return
+	var output_size: Vector2 = get_viewport().get_visible_rect().size
+	if output_size.x < 1.0 or output_size.y < 1.0:
+		output_size = Vector2(1920.0, 1080.0)
+	var scale: float = clampf(current_render_scale, 0.50, 1.0)
+	var target_size: Vector2i = Vector2i(
+		maxi(1, roundi(output_size.x * scale)),
+		maxi(1, roundi(output_size.y * scale))
+	)
+	if world_viewport.size != target_size:
+		world_viewport.size = target_size
+
+
 func _ready() -> void:
 	_initialize_display_settings()
+	_initialize_world_viewport()
 	equipped_gear = LootSystem.create_default_equipped()
 	bag_slots.resize(EXTRA_BAG_SLOTS)
 	for i: int in range(EXTRA_BAG_SLOTS):
@@ -91,7 +155,8 @@ func _ready() -> void:
 	merchant_stock = LootSystem.generate_merchant_stock(player_level)
 
 	audio_sys = ProceduralAudio.new()
-	add_child(audio_sys)
+	audio_sys.name = "ProceduralAudio"
+	_add_world_child(audio_sys)
 
 	WorldData.start_height_cache_precompute()
 	_create_environment_and_lights()
@@ -103,7 +168,7 @@ func _ready() -> void:
 	_populate_nature_fbx()
 
 	player = PLAYER_SCENE.instantiate() as NecromancerPlayer
-	add_child(player)
+	_add_world_child(player)
 	WorldData.register_player(player)
 	player.global_position = Vector3(0.0, WorldData.get_terrain_height(0.0, 0.0) + 0.1, 0.0)
 	player.refresh_environment_cache()
@@ -130,12 +195,15 @@ func _ready() -> void:
 	hud.graphics_settings_changed.connect(_on_graphics_settings_changed)
 	hud.display_settings_changed.connect(_on_display_settings_changed)
 	hud.set_display_settings(current_resolution_index, current_borderless_fullscreen)
+	hud.performance_settings_changed.connect(_on_performance_settings_changed)
+	hud.set_performance_settings(current_render_scale, current_spell_effects_enabled, current_fog_enabled, current_small_vegetation_enabled, current_render_distance)
 	hud.audio_settings_changed.connect(_on_audio_settings_changed)
 	hud.buy_merchant_item_requested.connect(_on_buy_merchant_item)
 	hud.buy_consumable_requested.connect(_on_buy_consumable)
 	hud.refresh_merchant_requested.connect(_on_refresh_merchant)
 	hud.upgrade_equipped_requested.connect(_on_upgrade_equipped)
 	hud.sell_all_junk_requested.connect(_on_sell_all_junk)
+	_apply_performance_settings(false)
 
 	Engine.max_fps = 60
 	_apply_player_stats(true)
@@ -170,6 +238,11 @@ func _initialize_display_settings() -> void:
 			0,
 			DISPLAY_RESOLUTIONS.size() - 1
 		)
+	current_render_scale = clampf(float(config.get_value("graphics", "render_scale", 0.70)), 0.50, 1.0)
+	current_render_distance = clampf(float(config.get_value("graphics", "render_distance", 45.0)), 25.0, 45.0)
+	current_spell_effects_enabled = bool(config.get_value("graphics", "spell_effects_enabled", true))
+	current_fog_enabled = bool(config.get_value("graphics", "fog_enabled", true))
+	current_small_vegetation_enabled = bool(config.get_value("graphics", "small_vegetation_enabled", true))
 
 	# Older configs did not record a safe first boot and may contain a saved fullscreen flag.
 	# First start after this fix always opens in a decorated, closeable window.
@@ -221,6 +294,7 @@ func _apply_display_settings(resolution_index: int, borderless_fullscreen: bool,
 
 	if save_choice:
 		var config: ConfigFile = ConfigFile.new()
+		config.load(DISPLAY_CONFIG_PATH)
 		config.set_value("display", "resolution_index", current_resolution_index)
 		config.set_value("display", "borderless_fullscreen", current_borderless_fullscreen)
 		config.save(DISPLAY_CONFIG_PATH)
@@ -263,14 +337,14 @@ func _create_environment_and_lights() -> void:
 	env.fog_depth_end = 56.0
 	env.fog_aerial_perspective = 0.0
 	world_env_node.environment = env
-	add_child(world_env_node)
+	_add_world_child(world_env_node)
 
 	sun_light = DirectionalLight3D.new()
 	sun_light.rotation_degrees = Vector3(-44.0, -32.0, 0.0)
 	sun_light.light_color = Color(0.92, 0.91, 0.86)
 	sun_light.light_energy = 1.12
 	sun_light.shadow_enabled = false
-	add_child(sun_light)
+	_add_world_child(sun_light)
 
 func _hash2(ix: int, iy: int) -> float:
 	var n: int = (ix * 374761393 + iy * 668265263) & 0x7fffffff
@@ -417,7 +491,7 @@ func _create_terrain_mesh_and_collision() -> void:
 	terrain_mat.metallic = 0.0
 	terrain_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	terrain_inst.material_override = terrain_mat
-	add_child(terrain_inst)
+	_add_world_child(terrain_inst)
 
 	terrain_inst.create_trimesh_collision()
 
@@ -425,7 +499,7 @@ func _create_terrain_mesh_and_collision() -> void:
 	world_static_body.name = "WorldObstacles"
 	world_static_body.collision_layer = 1
 	world_static_body.collision_mask = 0
-	add_child(world_static_body)
+	_add_world_child(world_static_body)
 
 func _add_cylinder_collider(pos: Vector3, radius: float, height: float) -> void:
 	if world_static_body == null:
@@ -548,7 +622,7 @@ func _create_ocean_and_swamp() -> void:
 	ocean_mat.metallic = 0.14
 	ocean_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	ocean.material_override = ocean_mat
-	add_child(ocean)
+	_add_world_child(ocean)
 	water_materials.append(ocean_mat)
 
 	var clear_lake_mat: StandardMaterial3D = StandardMaterial3D.new()
@@ -582,7 +656,7 @@ func _create_ocean_and_swamp() -> void:
 		lake_mesh.position = Vector3(float(lk["cx"]), float(lk["water_y"]), float(lk["cz"]))
 		lake_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		lake_mesh.material_override = swamp_lake_mat if bool(lk["swamp"]) else clear_lake_mat
-		add_child(lake_mesh)
+		_add_world_child(lake_mesh)
 
 func _create_sanctuary() -> void:
 	var floor_inst: MeshInstance3D = MeshInstance3D.new()
@@ -602,7 +676,7 @@ func _create_sanctuary() -> void:
 	floor_mat.metallic_specular = 0.08
 	floor_mat.metallic = 0.0
 	floor_inst.material_override = floor_mat
-	add_child(floor_inst)
+	_add_world_child(floor_inst)
 
 	var safe_ring: MeshInstance3D = MeshInstance3D.new()
 	var safe_torus: TorusMesh = TorusMesh.new()
@@ -622,7 +696,7 @@ func _create_sanctuary() -> void:
 	safe_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	safe_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	safe_ring.material_override = safe_mat
-	add_child(safe_ring)
+	_add_world_child(safe_ring)
 
 	var dais_inst: MeshInstance3D = MeshInstance3D.new()
 	var dais_cyl: CylinderMesh = CylinderMesh.new()
@@ -639,7 +713,7 @@ func _create_sanctuary() -> void:
 	plinth_mat.metallic_specular = 0.08
 	plinth_mat.metallic = 0.0
 	dais_inst.material_override = plinth_mat
-	add_child(dais_inst)
+	_add_world_child(dais_inst)
 
 	dais_ring = MeshInstance3D.new()
 	var dais_torus: TorusMesh = TorusMesh.new()
@@ -652,7 +726,7 @@ func _create_sanctuary() -> void:
 	dais_ring.scale = Vector3(1.0, 0.2, 1.0)
 	dais_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	dais_ring.material_override = safe_mat
-	add_child(dais_ring)
+	_add_world_child(dais_ring)
 
 	var bronze_mat: StandardMaterial3D = StandardMaterial3D.new()
 	bronze_mat.albedo_color = Color(0.85, 0.61, 0.26)
@@ -687,7 +761,7 @@ func _create_sanctuary() -> void:
 		var pillar: Node3D = Node3D.new()
 		pillar.position = Vector3(px, 0.0, pz)
 		pillar.rotation.y = -angle
-		add_child(pillar)
+		_add_world_child(pillar)
 
 		var base: MeshInstance3D = MeshInstance3D.new()
 		base.mesh = cap_mesh
@@ -735,7 +809,7 @@ func _create_merchant_npc() -> void:
 	var npc_pos: Vector3 = Vector3(6.8, 0.0, 4.2)
 	npc.position = npc_pos
 	npc.rotation.y = atan2(-npc_pos.x, -npc_pos.z)
-	add_child(npc)
+	_add_world_child(npc)
 
 	var loaded: bool = false
 	var mage_path: String = "res://assets/models/Skeleton_Mage_GameReady.glb"
@@ -849,7 +923,7 @@ func _add_terrain_ring_ribbon(radius: float, color: Color) -> void:
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	inst.material_override = mat
-	add_child(inst)
+	_add_world_child(inst)
 
 func _create_ancient_ruins_and_monoliths() -> void:
 	# Compound WoW-style stone ruins (pedestals, weathered pillars, broken archways, glowing runestones)
@@ -937,16 +1011,17 @@ func _create_ancient_ruins_and_monoliths() -> void:
 		mmi.multimesh = entry["mm"] as MultiMesh
 		mmi.material_override = entry["mat"] as Material
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		add_child(mmi)
+		_add_world_child(mmi)
 
 func _populate_nature_fbx() -> void:
+	small_vegetation_nodes.clear()
 	var placements: Array = _build_nature_placements()
 	var specs: Dictionary = WorldData.get_nature_specs()
 
 	for z: int in range(1, 7):
 		var z_node: Node3D = Node3D.new()
 		z_node.name = "NatureZone_%d" % z
-		add_child(z_node)
+		_add_world_child(z_node)
 		zone_nature_nodes[z] = z_node
 
 	var grouped: Dictionary = {}
@@ -1009,9 +1084,12 @@ func _populate_nature_fbx() -> void:
 				mm.set_instance_transform(i, root_xf * local_xf)
 
 			var mmi: MultiMeshInstance3D = MultiMeshInstance3D.new()
+			mmi.name = "%s_MultiMesh" % asset_id
 			mmi.multimesh = mm
 			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			zone_parent.add_child(mmi)
+			if asset_id.begins_with("Grass_") or asset_id.begins_with("Bush_") or asset_id.begins_with("Fern_") or asset_id.begins_with("Flower_"):
+				small_vegetation_nodes.append(mmi)
 
 func _extract_nature_meshes(asset_id: String, spec: Dictionary) -> Array:
 	var out: Array = []
@@ -1305,6 +1383,8 @@ func _spawn_all_zone_encounters() -> void:
 	zone_enemies.clear()
 	enemy_spawn_records.clear()
 	enemy_spawn_records_by_id.clear()
+	enemy_spawn_chunks.clear()
+	active_enemy_records.clear()
 	boss_and_miniboss_enemies.clear()
 	enemies.clear()
 	next_enemy_spawn_id = 1
@@ -1455,7 +1535,9 @@ func _spawn_enemy_at(spec: Dictionary, variant_id: String, tier_id: String, z_le
 		"hover": float(m_def["hover"]),
 		"color": m_def["color"] as Color,
 		"tier_color": t_def["color"] as Color,
-		"tier_scale": scale_mult
+		"tier_scale": scale_mult,
+		"render_distance": current_render_distance,
+		"spell_effects_enabled": current_spell_effects_enabled
 	}
 
 	var spawn_id: int = next_enemy_spawn_id
@@ -1484,6 +1566,13 @@ func _spawn_enemy_at(spec: Dictionary, variant_id: String, tier_id: String, z_le
 	zone_records.append(record)
 	enemy_spawn_records[z_level] = zone_records
 	enemy_spawn_records_by_id[spawn_id] = record
+	var chunk_key: Vector2i = _enemy_chunk_key(mx, mz)
+	var chunk_records: Array = enemy_spawn_chunks.get(chunk_key, []) as Array
+	chunk_records.append(record)
+	enemy_spawn_chunks[chunk_key] = chunk_records
+
+func _enemy_chunk_key(x: float, z: float) -> Vector2i:
+	return Vector2i(floori(x / ENEMY_CHUNK_SIZE), floori(z / ENEMY_CHUNK_SIZE))
 
 func _update_enemy_streaming(force_initial: bool = false) -> void:
 	if not is_instance_valid(player):
@@ -1491,50 +1580,66 @@ func _update_enemy_streaming(force_initial: bool = false) -> void:
 
 	var now_sec: float = float(Time.get_ticks_msec()) * 0.001
 	var player_pos: Vector3 = player.global_position
-	var player_xz: Vector2 = Vector2(player_pos.x, player_pos.z)
+	var player_x: float = player_pos.x
+	var player_z: float = player_pos.z
 	var spawn_sq: float = ENEMY_STREAM_SPAWN_DISTANCE * ENEMY_STREAM_SPAWN_DISTANCE
 	var despawn_sq: float = ENEMY_STREAM_DESPAWN_DISTANCE * ENEMY_STREAM_DESPAWN_DISTANCE
-	var spawn_budget: int = ENEMY_STREAM_SPAWN_BUDGET if not force_initial else ENEMY_STREAM_SPAWN_BUDGET
+	var spawn_budget: int = ENEMY_STREAM_SPAWN_BUDGET if force_initial else ENEMY_STREAM_SPAWN_BUDGET
+	var center_chunk: Vector2i = _enemy_chunk_key(player_x, player_z)
 
-	for zone_id: int in range(1, 8):
-		var records: Array = enemy_spawn_records.get(zone_id, []) as Array
-		for record_raw in records:
-			var record: Dictionary = record_raw as Dictionary
-			var enemy: ZoneEnemy = record.get("instance") as ZoneEnemy
+	# Only active instances are considered for saving/despawning. Dormant spawn
+	# points are indexed separately and are never scanned globally.
+	for active_idx: int in range(active_enemy_records.size() - 1, -1, -1):
+		var active_record: Dictionary = active_enemy_records[active_idx] as Dictionary
+		var active_enemy: ZoneEnemy = active_record.get("instance") as ZoneEnemy
+		if not is_instance_valid(active_enemy):
+			active_record["spawned"] = false
+			active_record["instance"] = null
+			active_enemy_records.remove_at(active_idx)
+			continue
 
-			if bool(record.get("spawned", false)):
-				if not is_instance_valid(enemy):
-					record["spawned"] = false
-					record["instance"] = null
-				else:
-					if enemy.dead:
-						record["dead"] = true
-						record["respawn_at_sec"] = enemy.respawn_at_sec
-					else:
-						record["dead"] = false
-						record["hp"] = enemy.hp
-					var enemy_xz: Vector2 = Vector2(enemy.global_position.x, enemy.global_position.z)
-					if enemy_xz.distance_squared_to(player_xz) > despawn_sq:
-						_despawn_streamed_enemy(record, enemy)
+		if active_enemy.dead:
+			active_record["dead"] = true
+			active_record["respawn_at_sec"] = active_enemy.respawn_at_sec
+			active_record["hp"] = 0.0
+			if now_sec >= active_enemy.respawn_at_sec:
+				_despawn_streamed_enemy(active_record, active_enemy)
+				active_enemy_records.remove_at(active_idx)
+				continue
+		else:
+			active_record["dead"] = false
+
+		var dx: float = active_enemy.global_position.x - player_x
+		var dz: float = active_enemy.global_position.z - player_z
+		if dx * dx + dz * dz > despawn_sq:
+			_despawn_streamed_enemy(active_record, active_enemy)
+			active_enemy_records.remove_at(active_idx)
+
+	# The current chunk and its eight neighbours are the only dormant buckets scanned.
+	for chunk_x: int in range(center_chunk.x - 1, center_chunk.x + 2):
+		for chunk_z: int in range(center_chunk.y - 1, center_chunk.y + 2):
+			var chunk_records: Array = enemy_spawn_chunks.get(Vector2i(chunk_x, chunk_z), []) as Array
+			for record_raw in chunk_records:
+				var record: Dictionary = record_raw as Dictionary
+				if bool(record.get("spawned", false)):
 					continue
+				if bool(record.get("dead", false)):
+					if now_sec < float(record.get("respawn_at_sec", 0.0)):
+						continue
+					record["dead"] = false
+					record["hp"] = float((record["config"] as Dictionary).get("hp", 1.0))
+					record["position"] = record["home_position"]
+					record["patrol_anchor"] = record["home_position"]
+					record["attack_cooldown"] = 0.0
+					record["has_saved_state"] = true
 
-			if bool(record.get("dead", false)):
-				if now_sec < float(record.get("respawn_at_sec", 0.0)):
-					continue
-				record["dead"] = false
-				record["hp"] = float((record["config"] as Dictionary).get("hp", 1.0))
-				record["position"] = record["home_position"]
-				record["patrol_anchor"] = record["home_position"]
-				record["attack_cooldown"] = 0.0
-				record["has_saved_state"] = true
-
-			var record_pos: Vector3 = record["position"] as Vector3
-			var record_xz: Vector2 = Vector2(record_pos.x, record_pos.z)
-			if not bool(record.get("has_saved_state", false)):
-				record_xz = Vector2(float(record["x"]), float(record["z"]))
-			if record_xz.distance_squared_to(player_xz) <= spawn_sq and spawn_budget > 0:
-				_spawn_enemy_from_record(record)
-				spawn_budget -= 1
+				var dx: float = float(record["x"]) - player_x
+				var dz: float = float(record["z"]) - player_z
+				if dx * dx + dz * dz <= spawn_sq and spawn_budget > 0:
+					_spawn_enemy_from_record(record)
+					spawn_budget -= 1
+					if spawn_budget <= 0:
+						return
 
 func _spawn_enemy_from_record(record: Dictionary) -> void:
 	var cfg: Dictionary = record["config"] as Dictionary
@@ -1552,13 +1657,15 @@ func _spawn_enemy_from_record(record: Dictionary) -> void:
 
 	var enemy: ZoneEnemy = ENEMY_SCENE.instantiate() as ZoneEnemy
 	enemy.configure(cfg)
+	enemy.set_cull_distance(current_render_distance)
+	enemy.spell_effects_enabled = current_spell_effects_enabled
 	enemy.spawn_id = int(record["id"])
 	enemy.hp = clampf(float(record.get("hp", enemy.max_hp)), 0.0, enemy.max_hp)
 	enemy.attack_cooldown = float(record.get("attack_cooldown", 0.0))
 	enemy.patrol_phase = float(record.get("patrol_phase", 0.0))
 	enemy.model_yaw = float(record.get("model_yaw", 0.0))
 	enemy.died.connect(_on_enemy_died)
-	add_child(enemy)
+	_add_world_child(enemy)
 	enemy.global_position = spawn_pos
 	enemy.home_pos = record["home_position"] as Vector3
 	enemy.patrol_anchor = record.get("patrol_anchor", enemy.home_pos) as Vector3
@@ -1576,6 +1683,7 @@ func _spawn_enemy_from_record(record: Dictionary) -> void:
 	zone_enemies[zone_id] = zone_list
 	if enemy.is_boss or enemy.is_miniboss:
 		boss_and_miniboss_enemies.append(enemy)
+	active_enemy_records.append(record)
 
 func _despawn_streamed_enemy(record: Dictionary, enemy: ZoneEnemy) -> void:
 	record["position"] = enemy.global_position
@@ -1626,7 +1734,7 @@ func _on_enemy_died(enemy: ZoneEnemy) -> void:
 func _spawn_loot_pickup(pos: Vector3, gold: int, drops: Array) -> void:
 	var pickup: LootPickup = LootPickup.new()
 	pickup.setup(gold, drops)
-	add_child(pickup)
+	_add_world_child(pickup)
 	pickup.global_position = Vector3(pos.x, WorldData.get_terrain_height(pos.x, pos.z) + 0.02, pos.z)
 	pickup.picked_up.connect(_on_pickup_removed.bind(pickup))
 	active_pickups.append(pickup)
@@ -2186,7 +2294,7 @@ func _summon_unit_type(kind: String, consume_mana: bool) -> void:
 func _spawn_minion_at_slot(kind: String, lx: float, lz: float, hp_mult: float, dmg_mult: float) -> UndeadMinion:
 	var unit: UndeadMinion = MINION_SCENE.instantiate() as UndeadMinion
 	unit.setup(kind, player, lx, lz, hp_mult, dmg_mult)
-	add_child(unit)
+	_add_world_child(unit)
 	var p_yaw: float = player.cam_yaw + PI
 	var sx: float = player.global_position.x + sin(p_yaw) * lz + cos(p_yaw) * lx
 	var sz: float = player.global_position.z + cos(p_yaw) * lz - sin(p_yaw) * lx
@@ -2356,18 +2464,19 @@ func teleport_to_zone(zone_level: int) -> void:
 	_push_hud_snapshot()
 
 func _on_graphics_settings_changed(_preset: String, render_dist: float, shadows_on: bool, fps_limit: int) -> void:
+	current_render_distance = clampf(render_dist, 25.0, 45.0)
 	if is_instance_valid(player):
-		player.set_render_distance(render_dist)
-	if world_env_node != null and world_env_node.environment != null:
-		var env: Environment = world_env_node.environment
-		env.fog_depth_end = clampf(render_dist, 48.0, 160.0)
-		env.fog_depth_begin = maxf(24.0, env.fog_depth_end - 26.0)
+		player.set_render_distance(current_render_distance)
+	for enemy: ZoneEnemy in enemies:
+		if is_instance_valid(enemy):
+			enemy.set_cull_distance(current_render_distance)
 	if sun_light != null:
 		sun_light.shadow_enabled = shadows_on
 	for sm: MeshInstance3D in sanctuary_shadow_meshes:
 		if is_instance_valid(sm):
 			sm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadows_on else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	Engine.max_fps = fps_limit
+	_save_graphics_settings()
 
 func _on_audio_settings_changed(music_vol: float, sfx_vol: float, is_muted: bool) -> void:
 	if audio_sys == null:
@@ -2390,6 +2499,10 @@ func _on_player_message(msg: String) -> void:
 
 func _process(delta: float) -> void:
 	WorldData.poll_height_cache()
+	world_render_resize_timer += delta
+	if world_render_resize_timer >= 0.25:
+		world_render_resize_timer = 0.0
+		_apply_world_render_scale()
 	if dais_ring != null:
 		dais_ring.rotation.y += delta * 0.35
 
@@ -2408,7 +2521,7 @@ func _process(delta: float) -> void:
 		_update_distance_culling(float(Time.get_ticks_msec()) * 0.001)
 
 	hud_timer += delta
-	if hud_timer >= 0.15:
+	if hud_timer >= 0.10:
 		hud_timer = 0.0
 		_push_hud_snapshot()
 
@@ -2418,6 +2531,45 @@ func _is_zone_near_player(z_id: int, center_z: int) -> bool:
 	if center_z >= 6 and z_id >= 6:
 		return true
 	return false
+
+func _on_performance_settings_changed(render_scale: float, spell_effects_enabled: bool, fog_enabled: bool, small_vegetation_enabled: bool, render_distance: float) -> void:
+	current_render_scale = clampf(render_scale, 0.50, 1.0)
+	current_spell_effects_enabled = spell_effects_enabled
+	current_fog_enabled = fog_enabled
+	current_small_vegetation_enabled = small_vegetation_enabled
+	current_render_distance = clampf(render_distance, 25.0, 45.0)
+	_apply_performance_settings(true)
+
+
+func _apply_performance_settings(save_choice: bool = false) -> void:
+	current_render_scale = clampf(current_render_scale, 0.50, 1.0)
+	_apply_world_render_scale()
+	if is_instance_valid(player):
+		player.set_render_distance(current_render_distance)
+		player.set_spell_effects_enabled(current_spell_effects_enabled)
+	if world_env_node != null and world_env_node.environment != null:
+		world_env_node.environment.fog_enabled = current_fog_enabled
+	for foliage: MultiMeshInstance3D in small_vegetation_nodes:
+		if is_instance_valid(foliage):
+			foliage.visible = current_small_vegetation_enabled
+	for enemy: ZoneEnemy in enemies:
+		if is_instance_valid(enemy):
+			enemy.set_cull_distance(current_render_distance)
+			enemy.spell_effects_enabled = current_spell_effects_enabled
+	if save_choice:
+		_save_graphics_settings()
+
+
+func _save_graphics_settings() -> void:
+	var config: ConfigFile = ConfigFile.new()
+	config.load(DISPLAY_CONFIG_PATH)
+	config.set_value("graphics", "render_scale", current_render_scale)
+	config.set_value("graphics", "render_distance", current_render_distance)
+	config.set_value("graphics", "spell_effects_enabled", current_spell_effects_enabled)
+	config.set_value("graphics", "fog_enabled", current_fog_enabled)
+	config.set_value("graphics", "small_vegetation_enabled", current_small_vegetation_enabled)
+	config.save(DISPLAY_CONFIG_PATH)
+
 
 func _update_distance_culling(now_sec: float = 0.0) -> void:
 	if not is_instance_valid(player):

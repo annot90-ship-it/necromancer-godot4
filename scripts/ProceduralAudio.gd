@@ -3,7 +3,7 @@ class_name ProceduralAudio
 
 const SAMPLE_RATE: int = 22050
 const MUSIC_DURATION_SECONDS: int = 24
-const SFX_PLAYER_COUNT: int = 5
+const SFX_PLAYER_COUNT: int = 6
 
 var music_player: AudioStreamPlayer = null
 var sfx_players: Array[AudioStreamPlayer] = []
@@ -19,6 +19,7 @@ func _ready() -> void:
 	_setup_players()
 	_prebuild_common_sfx()
 	apply_volumes()
+	# All sound effects/music are in-memory WAV resources; no streaming generator is used.
 	# No frame callback is needed: music is a looping WAV and effects play on demand.
 	set_process(false)
 
@@ -60,6 +61,9 @@ func _build_music_stream() -> AudioStreamWAV:
 		var chord_idx: int = int(time_sec / 6.0) % chord_roots.size()
 		var root_hz: float = chord_roots[chord_idx]
 		var env: float = 0.65 + 0.35 * sin((time_sec / 6.0) * PI)
+		var fade_in: float = minf(1.0, time_sec / 0.18)
+		var fade_out: float = minf(1.0, (float(MUSIC_DURATION_SECONDS) - time_sec) / 0.18)
+		env *= sin(fade_in * PI * 0.5) * sin(fade_out * PI * 0.5)
 		var sample_phase: float = time_sec
 		var s1: float = sin(sample_phase * root_hz * TAU) * 0.14
 		var s2: float = sin(sample_phase * (root_hz * 1.5) * TAU) * 0.08
@@ -85,6 +89,7 @@ func _prebuild_common_sfx() -> void:
 	_get_tone_stream(150.0, 290.0, 0.22, 0.20)
 	_get_tone_stream(520.0, 880.0, 0.16, 0.20)
 	_get_tone_stream(330.0, 660.0, 0.28, 0.24)
+	_get_tone_stream(180.0, 105.0, 0.09, 0.20)
 
 func _tone_cache_key(f0: float, f1: float, dur: float, amp: float) -> String:
 	return "%d:%d:%d:%d" % [
@@ -109,7 +114,10 @@ func _get_tone_stream(f0: float, f1: float, dur: float, amp: float) -> AudioStre
 		var k: float = clampf(t / maxf(0.001, dur), 0.0, 1.0)
 		var freq: float = lerpf(f0, f1, k)
 		phase += freq * step
-		var sample: int = roundi(clampf(sin(phase * TAU) * amp * (1.0 - k), -1.0, 1.0) * 32767.0)
+		var fade_in: float = sin(minf(1.0, t / 0.012) * PI * 0.5)
+		var fade_out: float = sin(minf(1.0, (dur - t) / 0.035) * PI * 0.5)
+		var envelope: float = fade_in * fade_out
+		var sample: int = roundi(clampf(sin(phase * TAU) * amp * envelope, -1.0, 1.0) * 32767.0)
 		var byte_offset: int = frame * 4
 		pcm.encode_s16(byte_offset, sample)
 		pcm.encode_s16(byte_offset + 2, sample)
@@ -179,3 +187,6 @@ func play_loot() -> void:
 
 func play_level_up() -> void:
 	play_tone(330.0, 660.0, 0.28, 0.24)
+
+func play_hit() -> void:
+	play_tone(180.0, 105.0, 0.09, 0.20)

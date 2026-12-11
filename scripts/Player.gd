@@ -75,6 +75,10 @@ var cached_water_level: float = -999.0
 var cached_environment_xz: Vector2 = Vector2.ZERO
 var cached_water_xz: Vector2 = Vector2.ZERO
 var water_cache_timer: float = 0.0
+var environment_cache_timer: float = 0.0
+var stats_emit_timer: float = 0.0
+var last_stats_snapshot: Vector4 = Vector4(-1.0, -1.0, -1.0, -1.0)
+var spell_effects_enabled: bool = true
 var environment_cache_valid: bool = false
 
 func _ready() -> void:
@@ -109,8 +113,20 @@ func _refresh_environment_cache() -> void:
 	cached_environment_xz = xz
 	cached_water_xz = xz
 	water_cache_timer = 0.10
+	environment_cache_timer = 0.10
 	environment_cache_valid = true
 
+func set_spell_effects_enabled(enabled: bool) -> void:
+	spell_effects_enabled = enabled
+	if bone_shield_mesh != null:
+		bone_shield_mesh.visible = spell_effects_enabled and bone_shield_timer > 0.0 and not dead
+
+func _emit_stats_if_changed() -> void:
+	var snapshot: Vector4 = Vector4(hp, max_hp, mana, max_mana)
+	if snapshot == last_stats_snapshot:
+		return
+	last_stats_snapshot = snapshot
+	stats_changed.emit(hp, max_hp, mana, max_mana)
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT and mouse_look:
 		mouse_look = false
@@ -394,11 +410,12 @@ func _process(delta: float) -> void:
 	if spring_arm != null:
 		spring_arm.spring_length = lerpf(spring_arm.spring_length, target_zoom, minf(1.0, delta * 14.0))
 	if bone_shield_mesh != null:
-		bone_shield_mesh.visible = bone_shield_timer > 0.0 and not dead
+		bone_shield_mesh.visible = spell_effects_enabled and bone_shield_timer > 0.0 and not dead
 		if bone_shield_mesh.visible:
 			bone_shield_mesh.position.y = 1.05 + sin(Time.get_ticks_msec() * 0.005) * 0.04
 
 func _physics_process(delta: float) -> void:
+	stats_emit_timer += delta
 	skull_cooldown = maxf(0.0, skull_cooldown - delta)
 	nova_cooldown = maxf(0.0, nova_cooldown - delta)
 	shield_cooldown = maxf(0.0, shield_cooldown - delta)
@@ -430,25 +447,16 @@ func _physics_process(delta: float) -> void:
 			_refresh_environment_cache()
 			_play_clip("Idle_Weapon", 1.0)
 			message_logged.emit("Некромант возрождён в Святилище")
-		stats_changed.emit(hp, max_hp, mana, max_mana)
+		if stats_emit_timer >= 0.10:
+			stats_emit_timer = 0.0
+			_emit_stats_if_changed()
 		return
 
-	var radial_dist: float = Vector2(global_position.x, global_position.z).length()
-	var in_safe: bool = radial_dist <= WorldData.SAFE_ZONE_RADIUS
-	var regen_mult: float = 2.2 if in_safe else 1.0
-	mana = minf(max_mana, mana + mana_regen * regen_mult * delta)
-	if in_safe and hp < max_hp:
-		hp = minf(max_hp, hp + 22.0 * delta)
-
 	var current_xz: Vector2 = Vector2(global_position.x, global_position.z)
-	if not environment_cache_valid or current_xz.distance_squared_to(cached_environment_xz) > 16.0:
-		# A teleport or zone transition invalidates the previous position cache.
+	environment_cache_timer -= delta
+	if not environment_cache_valid or environment_cache_timer <= 0.0 or current_xz.distance_squared_to(cached_environment_xz) > 4.0:
+		# Sample terrain and water at 10 Hz; teleports still call the public refresh method.
 		_refresh_environment_cache()
-	water_cache_timer -= delta
-	if water_cache_timer <= 0.0 or current_xz.distance_squared_to(cached_water_xz) > 2.25:
-		cached_water_level = WorldData.get_water_level_at(current_xz.x, current_xz.y)
-		cached_water_xz = current_xz
-		water_cache_timer = 0.10
 	var terrain_y: float = cached_terrain_height
 	var water_y: float = cached_water_level
 	var water_depth: float = (water_y - terrain_y) if water_y > -500.0 else 0.0
@@ -505,7 +513,6 @@ func _physics_process(delta: float) -> void:
 			velocity.x = direction.x * target_speed
 			velocity.z = direction.z * target_speed
 		else:
-			# Smooth mid-air steering while keeping jump run-up momentum
 			velocity.x = lerpf(velocity.x, direction.x * target_speed, minf(1.0, delta * 5.2))
 			velocity.z = lerpf(velocity.z, direction.z * target_speed, minf(1.0, delta * 5.2))
 		var desired_yaw: float = atan2(direction.x, direction.z)
@@ -515,7 +522,6 @@ func _physics_process(delta: float) -> void:
 			velocity.x = move_toward(velocity.x, 0.0, target_speed * 8.0 * delta)
 			velocity.z = move_toward(velocity.z, 0.0, target_speed * 8.0 * delta)
 		else:
-			# Preserve horizontal run-up speed in mid-air with gentle air drag
 			velocity.x = move_toward(velocity.x, 0.0, 2.2 * delta)
 			velocity.z = move_toward(velocity.z, 0.0, 2.2 * delta)
 		if mouse_look or is_turning:
@@ -526,19 +532,15 @@ func _physics_process(delta: float) -> void:
 
 	move_and_slide()
 	if not jump_pressed and not is_swimming and is_on_floor():
+		# CharacterBody3D applies floor_snap_length during move_and_slide().
 		velocity.y = 0.0
-		apply_floor_snap()
 
-	# Keep inside island shore boundary and prevent falling below terrain surface
 	var pos_xz: Vector2 = Vector2(global_position.x, global_position.z)
 	if pos_xz.length() > WorldData.ARENA_RADIUS - 2.0:
 		var clamped_xz: Vector2 = pos_xz.normalized() * (WorldData.ARENA_RADIUS - 2.0)
 		global_position.x = clamped_xz.x
 		global_position.z = clamped_xz.y
-	terrain_y = WorldData.get_terrain_height(global_position.x, global_position.z)
-	cached_terrain_height = terrain_y
-	cached_environment_xz = Vector2(global_position.x, global_position.z)
-	environment_cache_valid = true
+	terrain_y = cached_terrain_height
 	if global_position.y < terrain_y - 0.65:
 		global_position.y = terrain_y + 0.02
 		if velocity.y < 0.0:
@@ -566,12 +568,14 @@ func _physics_process(delta: float) -> void:
 			clear_target()
 
 	_update_movement_animation(horiz_speed, is_sprinting, is_turning, airborne_now, delta)
-	stats_changed.emit(hp, max_hp, mana, max_mana)
+	if stats_emit_timer >= 0.10:
+		stats_emit_timer = 0.0
+		_emit_stats_if_changed()
 
 func _spawn_water_ripple(wx: float, wz: float, water_y: float) -> void:
 	if not is_inside_tree():
 		return
-	var scene_root: Node = get_tree().current_scene
+	var scene_root: Node = get_parent()
 	if scene_root == null:
 		return
 	var ring: MeshInstance3D = MeshInstance3D.new()
@@ -677,6 +681,9 @@ func take_damage(amount: float) -> void:
 		var reduction: float = 0.55 if bone_shield_rank >= 2 else 0.45
 		final_dmg *= (1.0 - reduction)
 	hp = maxf(0.0, hp - maxf(1.0, final_dmg))
+	var audio_node: ProceduralAudio = get_node_or_null("../ProceduralAudio") as ProceduralAudio
+	if audio_node != null:
+		audio_node.play_hit()
 	if hp <= 0.0:
 		dead = true
 		respawn_timer = 2.5
@@ -685,7 +692,7 @@ func take_damage(amount: float) -> void:
 	elif action_lock_timer <= 0.0:
 		action_lock_timer = 0.25
 		_play_clip("RecieveHit", 1.2, true)
-	stats_changed.emit(hp, max_hp, mana, max_mana)
+	_emit_stats_if_changed()
 
 func on_minion_dealt_damage(dmg_amount: float) -> void:
 	if dead or minion_vampirism_ratio <= 0.0:
@@ -763,7 +770,7 @@ func cast_skull() -> void:
 	if is_crit and target != null:
 		message_logged.emit("Крит! Синий череп (%d)" % roundi(dmg))
 	_spawn_blue_skull_projectile(target, target_pos, dmg)
-	stats_changed.emit(hp, max_hp, mana, max_mana)
+	_emit_stats_if_changed()
 
 func cast_bone_blast() -> void:
 	if dead or nova_cooldown > 0.0:
@@ -789,7 +796,7 @@ func cast_bone_blast() -> void:
 		message_logged.emit("Крит! Костяной взрыв (%d)" % roundi(dmg))
 	if dark_pact_rank > 0 and hit_total > 0.0:
 		hp = minf(max_hp, hp + hit_total * (0.25 * float(dark_pact_rank)))
-	stats_changed.emit(hp, max_hp, mana, max_mana)
+	_emit_stats_if_changed()
 
 func cast_bone_shield() -> void:
 	if dead:
@@ -805,7 +812,7 @@ func cast_bone_shield() -> void:
 	bone_shield_timer = 6.5
 	_spawn_pulse_ring(global_position, Color(0.88, 0.92, 0.98), 3.6)
 	message_logged.emit("Костяной щит активен!")
-	stats_changed.emit(hp, max_hp, mana, max_mana)
+	_emit_stats_if_changed()
 
 func cast_dark_heal() -> void:
 	if dead or heal_cooldown > 0.0:
@@ -822,7 +829,7 @@ func cast_dark_heal() -> void:
 			minion.heal(minion.max_hp * 0.45 * heal_mult)
 	_spawn_pulse_ring(global_position, Color(0.29, 0.87, 0.50), 4.4)
 	message_logged.emit("Тёмное лечение применено")
-	stats_changed.emit(hp, max_hp, mana, max_mana)
+	_emit_stats_if_changed()
 
 func _nearest_enemy(max_distance: float) -> ZoneEnemy:
 	if not is_inside_tree():
@@ -840,6 +847,8 @@ func _nearest_enemy(max_distance: float) -> ZoneEnemy:
 
 func _spawn_blue_skull_projectile(target: ZoneEnemy, target_pos: Vector3, dmg: float) -> void:
 	if not is_inside_tree():
+		return
+	if not spell_effects_enabled:
 		return
 	var skull_root: Node3D = Node3D.new()
 	var bone_mat: StandardMaterial3D = StandardMaterial3D.new()
@@ -903,7 +912,7 @@ func _spawn_blue_skull_projectile(target: ZoneEnemy, target_pos: Vector3, dmg: f
 	trail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	skull_root.add_child(trail)
 
-	var scene_root: Node = get_tree().current_scene
+	var scene_root: Node = get_parent()
 	if scene_root == null:
 		skull_root.queue_free()
 		return
@@ -951,7 +960,9 @@ func _on_skull_impact(skull_root: Node3D, target: ZoneEnemy, impact_pos: Vector3
 func _spawn_pulse_ring(center: Vector3, color: Color, max_radius: float) -> void:
 	if not is_inside_tree():
 		return
-	var scene_root: Node = get_tree().current_scene
+	if not spell_effects_enabled:
+		return
+	var scene_root: Node = get_parent()
 	if scene_root == null:
 		return
 	var ring: MeshInstance3D = MeshInstance3D.new()

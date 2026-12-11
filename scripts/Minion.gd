@@ -402,7 +402,7 @@ func _execute_attack(target: ZoneEnemy) -> void:
 func _fire_projectile(target_pos: Vector3, color: Color, is_bolt: bool, target: ZoneEnemy) -> void:
 	if not is_inside_tree():
 		return
-	var scene_root: Node = get_tree().current_scene
+	var scene_root: Node = get_parent()
 	if scene_root == null:
 		return
 	var proj: MeshInstance3D = MeshInstance3D.new()

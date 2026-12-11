@@ -3,7 +3,8 @@ class_name ZoneEnemy
 
 signal died(enemy: ZoneEnemy)
 
-const CULL_DISTANCE_SQ: float = 2025.0
+var cull_distance_meters: float = 45.0
+var spell_effects_enabled: bool = true
 
 static var _packed_scene_cache: Dictionary = {}
 
@@ -91,6 +92,8 @@ func configure(config: Dictionary) -> void:
 	fallback_color = config.get("color", Color(0.55, 0.75, 0.35)) as Color
 	tier_color = config.get("tier_color", Color(0.22, 0.74, 0.97)) as Color
 	tier_scale = float(config.get("tier_scale", 1.0))
+	cull_distance_meters = clampf(float(config.get("render_distance", 45.0)), 25.0, 45.0)
+	spell_effects_enabled = bool(config.get("spell_effects_enabled", true))
 
 func _ready() -> void:
 	add_to_group("enemies")
@@ -190,57 +193,36 @@ func _relative_transform(ancestor: Node3D, node: Node3D) -> Transform3D:
 	return xf
 
 func _brighten_mesh_materials(mi: MeshInstance3D) -> void:
-	var surf_count: int = mi.get_surface_override_material_count()
-	if surf_count <= 0 and mi.mesh != null:
-		surf_count = mi.mesh.get_surface_count()
-	for surface_idx: int in range(surf_count):
+	if mi.mesh == null:
+		return
+	var surface_count: int = mi.mesh.get_surface_count()
+	# Tint every FBX surface. This makes neutral/white imported materials readable
+	# in ANGLE while retaining the original albedo texture and vertex-color data.
+	var species_tint: Color = fallback_color.darkened(0.10).lerp(tier_color, 0.06)
+	for surface_idx: int in range(surface_count):
 		var source_material: Material = mi.get_active_material(surface_idx)
 		var surface_arrays: Array = mi.mesh.surface_get_arrays(surface_idx)
 		var has_vertex_colors: bool = false
-		var vertex_colors_neutral: bool = true
 		if surface_arrays.size() > Mesh.ARRAY_COLOR:
 			var color_data: Variant = surface_arrays[Mesh.ARRAY_COLOR]
 			if color_data is PackedColorArray:
-				var colors: PackedColorArray = color_data as PackedColorArray
-				has_vertex_colors = not colors.is_empty()
-				if has_vertex_colors:
-					var color_sum: Color = Color(0.0, 0.0, 0.0, 0.0)
-					for vertex_color: Color in colors:
-						color_sum += vertex_color
-					var average_color: Color = color_sum / float(colors.size())
-					var min_channel: float = minf(average_color.r, minf(average_color.g, average_color.b))
-					var max_channel: float = maxf(average_color.r, maxf(average_color.g, average_color.b))
-					vertex_colors_neutral = (max_channel - min_channel) <= 0.14
+				has_vertex_colors = not (color_data as PackedColorArray).is_empty()
 
 		var mat: StandardMaterial3D = StandardMaterial3D.new()
 		mat.roughness = 0.82
 		mat.metallic_specular = 0.08
 		mat.metallic = 0.0
 		mat.vertex_color_use_as_albedo = has_vertex_colors
-
-		var has_texture: bool = false
-		var source_color: Color = Color.WHITE
+		mat.albedo_color = species_tint
 		if source_material is BaseMaterial3D:
 			var base: BaseMaterial3D = source_material as BaseMaterial3D
 			if base.albedo_texture != null:
 				mat.albedo_texture = base.albedo_texture
-				has_texture = true
-			source_color = base.albedo_color
-
-		if has_texture:
-			mat.albedo_color = Color.WHITE
-		else:
-			var brightness: float = source_color.r + source_color.g + source_color.b
-			var source_is_neutral: bool = brightness < 0.25 or (
-				source_color.r >= 0.88 and source_color.g >= 0.88 and source_color.b >= 0.88
-			)
-			if source_is_neutral:
-				# Neutral/white untextured FBX surfaces always get the configured species/tier tint.
-				# Vertex colors remain enabled and continue to modulate this diffuse base.
-				mat.albedo_color = fallback_color
-			else:
-				mat.albedo_color = source_color
-
+			var src: Color = base.albedo_color
+			var src_brightness: float = src.r + src.g + src.b
+			var src_neutral: bool = src_brightness < 0.25 or (src.r >= 0.88 and src.g >= 0.88 and src.b >= 0.88)
+			if not src_neutral and base.albedo_texture == null:
+				mat.albedo_color = src * species_tint
 		mat.emission_enabled = false
 		mi.set_surface_override_material(surface_idx, mat)
 
@@ -420,7 +402,10 @@ func update_distance_culling(player_pos: Vector3, now_sec: float = 0.0) -> void:
 		if now_sec >= respawn_at_sec:
 			_respawn(player_pos)
 	var dist_sq: float = global_position.distance_squared_to(player_pos)
-	_apply_cull_state(dist_sq > CULL_DISTANCE_SQ)
+	_apply_cull_state(dist_sq > cull_distance_meters * cull_distance_meters)
+
+func set_cull_distance(meters: float) -> void:
+	cull_distance_meters = clampf(meters, 25.0, 45.0)
 
 func force_cull() -> void:
 	_apply_cull_state(true)
@@ -493,7 +478,7 @@ func _physics_process(delta: float) -> void:
 	if ai_timer <= 0.0:
 		ai_timer = 0.22
 		var player_node: Node3D = WorldData.get_cached_player()
-		if player_node != null and global_position.distance_squared_to(player_node.global_position) > CULL_DISTANCE_SQ:
+		if player_node != null and global_position.distance_squared_to(player_node.global_position) > cull_distance_meters * cull_distance_meters:
 			_apply_cull_state(true)
 			return
 		cached_target = _nearest_ally_outside_safe_zone(aggro_radius)
@@ -595,7 +580,11 @@ func _nearest_ally_outside_safe_zone(limit: float) -> Node3D:
 func _fire_enemy_orb(target: Node3D) -> void:
 	if not is_inside_tree() or not is_instance_valid(target):
 		return
-	var scene_root: Node = get_tree().current_scene
+	if not spell_effects_enabled:
+		if target.has_method("take_damage"):
+			target.take_damage(damage)
+		return
+	var scene_root: Node = get_parent()
 	if scene_root == null:
 		return
 	var orb: MeshInstance3D = MeshInstance3D.new()
@@ -659,7 +648,7 @@ func take_damage(amount: float) -> void:
 			visual_pivot.rotation.x = -PI * 0.45
 			visual_pivot.position.y = 0.25
 		died.emit(self)
-	elif clip_hit != "":
+	elif spell_effects_enabled and clip_hit != "":
 		_play_mob_anim(clip_hit, true)
 
 func _respawn(player_pos: Vector3) -> void:
