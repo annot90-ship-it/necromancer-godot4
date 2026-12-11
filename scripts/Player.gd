@@ -772,7 +772,9 @@ func cast_bone_blast() -> void:
 	var is_crit: bool = spell_crit_chance > 0.0 and randf() < spell_crit_chance
 	var dmg: float = spell_power * 1.45 * nova_power_mult * (1.75 if is_crit else 1.0)
 	var hit_total: float = 0.0
-	for enemy_node: Node3D in WorldData.get_active_enemies():
+	var active_enemy_snapshot: Array[Node3D] = []
+	active_enemy_snapshot.append_array(WorldData.get_active_enemies())
+	for enemy_node: Node3D in active_enemy_snapshot:
 		var enemy: ZoneEnemy = enemy_node as ZoneEnemy
 		if enemy != null and is_instance_valid(enemy) and not enemy.dead and global_position.distance_squared_to(enemy.global_position) <= 60.84:
 			enemy.apply_slow(4.0)
@@ -926,7 +928,9 @@ func _on_skull_impact(skull_root: Node3D, target: ZoneEnemy, impact_pos: Vector3
 		hit_total += dmg
 	if frost_nova_skull_rank > 0:
 		_spawn_pulse_ring(impact_pos, Color(0.22, 0.74, 0.97), 4.5)
-		for node: Node3D in WorldData.get_active_enemies():
+		var active_enemy_snapshot: Array[Node3D] = []
+		active_enemy_snapshot.append_array(WorldData.get_active_enemies())
+		for node: Node3D in active_enemy_snapshot:
 			var other: ZoneEnemy = node as ZoneEnemy
 			if other != null and is_instance_valid(other) and not other.dead and other != target:
 				if other.global_position.distance_squared_to(impact_pos) <= 21.16:

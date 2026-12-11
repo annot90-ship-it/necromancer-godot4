@@ -398,7 +398,7 @@ func _create_terrain_mesh_and_collision() -> void:
 	terrain_mat.uv1_scale = Vector3(88.0, 88.0, 88.0)
 	terrain_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	terrain_mat.roughness = 0.96
-	terrain_mat.specular_intensity = 0.06
+	terrain_mat.metallic_specular = 0.06
 	terrain_mat.metallic = 0.0
 	terrain_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	terrain_inst.material_override = terrain_mat
@@ -584,7 +584,7 @@ func _create_sanctuary() -> void:
 	floor_mat.albedo_texture = _create_terrain_detail_texture()
 	floor_mat.uv1_scale = Vector3(3.0, 3.0, 1.0)
 	floor_mat.roughness = 0.94
-	floor_mat.specular_intensity = 0.08
+	floor_mat.metallic_specular = 0.08
 	floor_mat.metallic = 0.0
 	floor_inst.material_override = floor_mat
 	add_child(floor_inst)
@@ -621,7 +621,7 @@ func _create_sanctuary() -> void:
 	var plinth_mat: StandardMaterial3D = StandardMaterial3D.new()
 	plinth_mat.albedo_color = Color(0.58, 0.64, 0.72)
 	plinth_mat.roughness = 0.94
-	plinth_mat.specular_intensity = 0.08
+	plinth_mat.metallic_specular = 0.08
 	plinth_mat.metallic = 0.0
 	dais_inst.material_override = plinth_mat
 	add_child(dais_inst)
@@ -642,7 +642,7 @@ func _create_sanctuary() -> void:
 	var bronze_mat: StandardMaterial3D = StandardMaterial3D.new()
 	bronze_mat.albedo_color = Color(0.85, 0.61, 0.26)
 	bronze_mat.roughness = 0.68
-	bronze_mat.specular_intensity = 0.16
+	bronze_mat.metallic_specular = 0.16
 
 	var ember_mat: StandardMaterial3D = StandardMaterial3D.new()
 	ember_mat.albedo_color = Color(0.22, 0.78, 0.96)
@@ -842,13 +842,13 @@ func _create_ancient_ruins_and_monoliths() -> void:
 	stone_mat.albedo_color = Color(0.36, 0.38, 0.44)
 	stone_mat.albedo_texture = _create_terrain_detail_texture()
 	stone_mat.roughness = 0.95
-	stone_mat.specular_intensity = 0.07
+	stone_mat.metallic_specular = 0.07
 	stone_mat.metallic = 0.0
 
 	var dark_stone_mat: StandardMaterial3D = StandardMaterial3D.new()
 	dark_stone_mat.albedo_color = Color(0.24, 0.27, 0.34)
 	dark_stone_mat.roughness = 0.94
-	dark_stone_mat.specular_intensity = 0.07
+	dark_stone_mat.metallic_specular = 0.07
 	dark_stone_mat.metallic = 0.0
 
 	var rune_mat: StandardMaterial3D = StandardMaterial3D.new()
@@ -1062,7 +1062,7 @@ func _extract_nature_meshes(asset_id: String, spec: Dictionary) -> Array:
 
 			var mat: StandardMaterial3D = StandardMaterial3D.new()
 			mat.roughness = 0.95
-			mat.specular_intensity = 0.025
+			mat.metallic_specular = 0.025
 			mat.metallic = 0.0
 			mat.vertex_color_use_as_albedo = has_vertex_colors
 			mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL

@@ -214,7 +214,7 @@ func _brighten_mesh_materials(mi: MeshInstance3D) -> void:
 
 		var mat: StandardMaterial3D = StandardMaterial3D.new()
 		mat.roughness = 0.82
-		mat.specular_intensity = 0.08
+		mat.metallic_specular = 0.08
 		mat.metallic = 0.0
 		mat.vertex_color_use_as_albedo = has_vertex_colors
 
@@ -234,11 +234,9 @@ func _brighten_mesh_materials(mi: MeshInstance3D) -> void:
 			var source_is_neutral: bool = brightness < 0.25 or (
 				source_color.r >= 0.88 and source_color.g >= 0.88 and source_color.b >= 0.88
 			)
-			if has_vertex_colors and not vertex_colors_neutral:
-				# Preserve colored FBX vertex data; white material tint lets it pass through unchanged.
-				mat.albedo_color = source_color if not source_is_neutral else Color.WHITE
-			elif source_is_neutral:
-				# FBX surfaces with no useful diffuse data get the configured species/tier color.
+			if source_is_neutral:
+				# Neutral/white untextured FBX surfaces always get the configured species/tier tint.
+				# Vertex colors remain enabled and continue to modulate this diffuse base.
 				mat.albedo_color = fallback_color
 			else:
 				mat.albedo_color = source_color
