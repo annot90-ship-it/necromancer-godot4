@@ -193,36 +193,58 @@ func _brighten_mesh_materials(mi: MeshInstance3D) -> void:
 	var surf_count: int = mi.get_surface_override_material_count()
 	if surf_count <= 0 and mi.mesh != null:
 		surf_count = mi.mesh.get_surface_count()
-	for s: int in range(surf_count):
-		var src_mat: Material = mi.get_active_material(s)
-		var mat: StandardMaterial3D = StandardMaterial3D.new()
-		mat.roughness = 0.72
-		mat.metallic = 0.08
-		mat.vertex_color_use_as_albedo = false
+	for surface_idx: int in range(surf_count):
+		var source_material: Material = mi.get_active_material(surface_idx)
+		var surface_arrays: Array = mi.mesh.surface_get_arrays(surface_idx)
+		var has_vertex_colors: bool = false
+		var vertex_colors_neutral: bool = true
+		if surface_arrays.size() > Mesh.ARRAY_COLOR:
+			var color_data: Variant = surface_arrays[Mesh.ARRAY_COLOR]
+			if color_data is PackedColorArray:
+				var colors: PackedColorArray = color_data as PackedColorArray
+				has_vertex_colors = not colors.is_empty()
+				if has_vertex_colors:
+					var color_sum: Color = Color(0.0, 0.0, 0.0, 0.0)
+					for vertex_color: Color in colors:
+						color_sum += vertex_color
+					var average_color: Color = color_sum / float(colors.size())
+					var min_channel: float = minf(average_color.r, minf(average_color.g, average_color.b))
+					var max_channel: float = maxf(average_color.r, maxf(average_color.g, average_color.b))
+					vertex_colors_neutral = (max_channel - min_channel) <= 0.14
 
-		var has_tex: bool = false
-		var src_col: Color = Color.BLACK
-		if src_mat is BaseMaterial3D:
-			var base: BaseMaterial3D = src_mat as BaseMaterial3D
+		var mat: StandardMaterial3D = StandardMaterial3D.new()
+		mat.roughness = 0.82
+		mat.specular_intensity = 0.08
+		mat.metallic = 0.0
+		mat.vertex_color_use_as_albedo = has_vertex_colors
+
+		var has_texture: bool = false
+		var source_color: Color = Color.WHITE
+		if source_material is BaseMaterial3D:
+			var base: BaseMaterial3D = source_material as BaseMaterial3D
 			if base.albedo_texture != null:
 				mat.albedo_texture = base.albedo_texture
-				mat.albedo_color = Color.WHITE
-				has_tex = true
-			src_col = base.albedo_color
+				has_texture = true
+			source_color = base.albedo_color
 
-		if not has_tex:
-			var brightness: float = src_col.r + src_col.g + src_col.b
-			var chosen: Color = src_col if brightness >= 0.25 else fallback_color
-			mat.albedo_color = chosen
-			mat.emission_enabled = true
-			mat.emission = chosen
-			mat.emission_energy_multiplier = 0.14
+		if has_texture:
+			mat.albedo_color = Color.WHITE
 		else:
-			mat.emission_enabled = true
-			mat.emission = Color(0.12, 0.12, 0.12)
-			mat.emission_energy_multiplier = 0.10
+			var brightness: float = source_color.r + source_color.g + source_color.b
+			var source_is_neutral: bool = brightness < 0.25 or (
+				source_color.r >= 0.88 and source_color.g >= 0.88 and source_color.b >= 0.88
+			)
+			if has_vertex_colors and not vertex_colors_neutral:
+				# Preserve colored FBX vertex data; white material tint lets it pass through unchanged.
+				mat.albedo_color = source_color if not source_is_neutral else Color.WHITE
+			elif source_is_neutral:
+				# FBX surfaces with no useful diffuse data get the configured species/tier color.
+				mat.albedo_color = fallback_color
+			else:
+				mat.albedo_color = source_color
 
-		mi.set_surface_override_material(s, mat)
+		mat.emission_enabled = false
+		mi.set_surface_override_material(surface_idx, mat)
 
 func _build_fallback_mesh() -> void:
 	var body: MeshInstance3D = MeshInstance3D.new()

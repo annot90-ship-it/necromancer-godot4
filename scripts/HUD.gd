@@ -13,6 +13,7 @@ signal discard_item_requested(inv_idx: int)
 signal auto_loot_toggled(enabled: bool)
 signal loot_nearby_requested
 signal graphics_settings_changed(preset: String, render_dist: float, shadows_on: bool, fps_limit: int)
+signal display_settings_changed(resolution_index: int, borderless_fullscreen: bool)
 signal audio_settings_changed(music_vol: float, sfx_vol: float, is_muted: bool)
 signal buy_merchant_item_requested(stock_idx: int)
 signal buy_consumable_requested(effect_id: String)
@@ -339,6 +340,8 @@ var render_dist_slider: HSlider
 var render_dist_val_label: Label
 var shadows_chk: CheckButton
 var fps_opt: OptionButton
+var resolution_opt: OptionButton
+var display_mode_opt: OptionButton
 var mute_chk: CheckButton
 var music_slider: HSlider
 var music_val_label: Label
@@ -350,6 +353,8 @@ var current_gfx_preset: String = "medium"
 var current_render_dist: float = 68.0
 var current_shadows_on: bool = false
 var current_fps_limit: int = 60
+var current_resolution_index: int = 1
+var current_borderless_fullscreen: bool = false
 var current_music_vol: float = 0.45
 var current_sfx_vol: float = 0.70
 var current_muted: bool = false
@@ -361,7 +366,7 @@ var selected_slot_id: String = ""
 var selected_bag_idx: int = -1
 
 var current_state: Dictionary = {}
-var minimap_timer: float = 0.2
+var minimap_timer: float = 0.15
 var perf_timer: float = 0.35
 var perf_label: Label
 var last_bars_sig: String = ""
@@ -402,7 +407,7 @@ func _process(delta: float) -> void:
 			toast_label.visible = false
 
 	minimap_timer += delta
-	if minimap_timer >= 0.2:
+	if minimap_timer >= 0.15:
 		minimap_timer = 0.0
 		_refresh_minimap_from_state()
 		if minimap_clock_label != null:
@@ -3352,8 +3357,8 @@ func _build_settings_modal(root: Control) -> void:
 	settings_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	settings_panel.offset_left = -330
 	settings_panel.offset_right = 330
-	settings_panel.offset_top = -255
-	settings_panel.offset_bottom = 255
+	settings_panel.offset_top = -295
+	settings_panel.offset_bottom = 295
 	settings_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.07, 0.12, 0.97), Color(0.55, 0.64, 0.78), 12))
 	root.add_child(settings_panel)
 
@@ -3380,6 +3385,40 @@ func _build_settings_modal(root: Control) -> void:
 	gfx_tab.name = "Графика"
 	gfx_tab.add_theme_constant_override("separation", 12)
 	tabs.add_child(gfx_tab)
+
+	var resolution_row: HBoxContainer = HBoxContainer.new()
+	resolution_row.add_theme_constant_override("separation", 10)
+	gfx_tab.add_child(resolution_row)
+	var resolution_label: Label = Label.new()
+	resolution_label.text = "Разрешение окна:"
+	resolution_label.custom_minimum_size = Vector2(190, 0)
+	resolution_row.add_child(resolution_label)
+	resolution_opt = OptionButton.new()
+	resolution_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	resolution_opt.focus_mode = Control.FOCUS_NONE
+	resolution_opt.add_item("1920 × 1080 (Full HD)", 0)
+	resolution_opt.add_item("1600 × 900", 1)
+	resolution_opt.add_item("1366 × 768 (ноутбук)", 2)
+	resolution_opt.add_item("1280 × 720", 3)
+	resolution_opt.select(current_resolution_index)
+	resolution_opt.item_selected.connect(_on_display_resolution_selected)
+	resolution_row.add_child(resolution_opt)
+
+	var display_mode_row: HBoxContainer = HBoxContainer.new()
+	display_mode_row.add_theme_constant_override("separation", 10)
+	gfx_tab.add_child(display_mode_row)
+	var display_mode_label: Label = Label.new()
+	display_mode_label.text = "Режим экрана:"
+	display_mode_label.custom_minimum_size = Vector2(190, 0)
+	display_mode_row.add_child(display_mode_label)
+	display_mode_opt = OptionButton.new()
+	display_mode_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	display_mode_opt.focus_mode = Control.FOCUS_NONE
+	display_mode_opt.add_item("Оконный", 0)
+	display_mode_opt.add_item("Полноэкранный без рамки", 1)
+	display_mode_opt.select(1 if current_borderless_fullscreen else 0)
+	display_mode_opt.item_selected.connect(_on_display_mode_selected)
+	display_mode_row.add_child(display_mode_opt)
 
 	var preset_lbl: Label = Label.new()
 	preset_lbl.text = "Пресет качества (для 60 FPS рекомендуется Среднее или Низкое):"
@@ -3526,6 +3565,36 @@ func _build_settings_modal(root: Control) -> void:
 
 	_rebuild_keybinds_ui()
 	_set_modal_visible(settings_panel, false)
+
+func set_display_settings(resolution_index: int, borderless_fullscreen: bool) -> void:
+	current_resolution_index = clampi(resolution_index, 0, 3)
+	current_borderless_fullscreen = borderless_fullscreen
+	updating_settings_ui = true
+	if resolution_opt != null:
+		for idx: int in range(resolution_opt.item_count):
+			if resolution_opt.get_item_id(idx) == current_resolution_index:
+				resolution_opt.select(idx)
+				break
+	if display_mode_opt != null:
+		for idx: int in range(display_mode_opt.item_count):
+			if display_mode_opt.get_item_id(idx) == (1 if current_borderless_fullscreen else 0):
+				display_mode_opt.select(idx)
+				break
+	updating_settings_ui = false
+
+func _on_display_resolution_selected(idx: int) -> void:
+	if resolution_opt == null:
+		return
+	current_resolution_index = clampi(resolution_opt.get_item_id(idx), 0, 3)
+	if not updating_settings_ui:
+		display_settings_changed.emit(current_resolution_index, current_borderless_fullscreen)
+
+func _on_display_mode_selected(idx: int) -> void:
+	if display_mode_opt == null:
+		return
+	current_borderless_fullscreen = display_mode_opt.get_item_id(idx) == 1
+	if not updating_settings_ui:
+		display_settings_changed.emit(current_resolution_index, current_borderless_fullscreen)
 
 func _apply_graphics_preset(preset: String) -> void:
 	current_gfx_preset = preset
@@ -3789,7 +3858,7 @@ func _refresh_minimap_from_state() -> void:
 		world_map_ctrl.update_data(px, pz, pyaw, ents)
 
 func _release_player_mouse() -> void:
-	var player_node: Node = get_tree().get_first_node_in_group("player")
+	var player_node: Node3D = WorldData.get_cached_player()
 	if player_node != null and player_node.has_method("release_mouse_look"):
 		player_node.release_mouse_look()
 	else:
@@ -3905,7 +3974,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif settings_panel != null and settings_panel.visible:
 				_set_modal_visible(settings_panel, false)
 			else:
-				var p_node: Node = get_tree().get_first_node_in_group("player")
+				var p_node: Node3D = WorldData.get_cached_player()
 				if p_node != null and p_node.get("selected_target") != null and p_node.has_method("clear_target"):
 					p_node.clear_target()
 					return

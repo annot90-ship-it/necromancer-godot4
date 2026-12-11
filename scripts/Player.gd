@@ -70,6 +70,13 @@ var spring_arm: SpringArm3D
 var camera: Camera3D
 var anim_player: AnimationPlayer
 
+var cached_terrain_height: float = 0.0
+var cached_water_level: float = -999.0
+var cached_environment_xz: Vector2 = Vector2.ZERO
+var cached_water_xz: Vector2 = Vector2.ZERO
+var water_cache_timer: float = 0.0
+var environment_cache_valid: bool = false
+
 func _ready() -> void:
 	add_to_group("player")
 	collision_layer = 2
@@ -90,6 +97,16 @@ func _ready() -> void:
 
 	_build_visual()
 	_build_camera()
+	_refresh_environment_cache()
+
+func _refresh_environment_cache() -> void:
+	var xz: Vector2 = Vector2(global_position.x, global_position.z)
+	cached_terrain_height = WorldData.get_terrain_height(xz.x, xz.y)
+	cached_water_level = WorldData.get_water_level_at(xz.x, xz.y)
+	cached_environment_xz = xz
+	cached_water_xz = xz
+	water_cache_timer = 0.10
+	environment_cache_valid = true
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT and mouse_look:
@@ -405,6 +422,7 @@ func _physics_process(delta: float) -> void:
 			mana = max_mana
 			global_position = Vector3(0.0, WorldData.get_terrain_height(0.0, 0.0) + 0.05, 0.0)
 			velocity = Vector3.ZERO
+			_refresh_environment_cache()
 			_play_clip("Idle_Weapon", 1.0)
 			message_logged.emit("Некромант возрождён в Святилище")
 		stats_changed.emit(hp, max_hp, mana, max_mana)
@@ -417,8 +435,17 @@ func _physics_process(delta: float) -> void:
 	if in_safe and hp < max_hp:
 		hp = minf(max_hp, hp + 22.0 * delta)
 
-	var terrain_y: float = WorldData.get_terrain_height(global_position.x, global_position.z)
-	var water_y: float = WorldData.get_water_level_at(global_position.x, global_position.z)
+	var current_xz: Vector2 = Vector2(global_position.x, global_position.z)
+	if not environment_cache_valid or current_xz.distance_squared_to(cached_environment_xz) > 16.0:
+		# A teleport or zone transition invalidates the previous position cache.
+		_refresh_environment_cache()
+	water_cache_timer -= delta
+	if water_cache_timer <= 0.0 or current_xz.distance_squared_to(cached_water_xz) > 2.25:
+		cached_water_level = WorldData.get_water_level_at(current_xz.x, current_xz.y)
+		cached_water_xz = current_xz
+		water_cache_timer = 0.10
+	var terrain_y: float = cached_terrain_height
+	var water_y: float = cached_water_level
 	var water_depth: float = (water_y - terrain_y) if water_y > -500.0 else 0.0
 	var in_shallow_water: bool = water_y > -500.0 and water_depth > 0.10 and global_position.y <= water_y + 0.25
 	is_swimming = water_y > -500.0 and water_depth > 0.90 and global_position.y <= water_y + 0.15
@@ -504,6 +531,9 @@ func _physics_process(delta: float) -> void:
 		global_position.x = clamped_xz.x
 		global_position.z = clamped_xz.y
 	terrain_y = WorldData.get_terrain_height(global_position.x, global_position.z)
+	cached_terrain_height = terrain_y
+	cached_environment_xz = Vector2(global_position.x, global_position.z)
+	environment_cache_valid = true
 	if global_position.y < terrain_y - 0.65:
 		global_position.y = terrain_y + 0.02
 		if velocity.y < 0.0:
@@ -742,8 +772,7 @@ func cast_bone_blast() -> void:
 	var is_crit: bool = spell_crit_chance > 0.0 and randf() < spell_crit_chance
 	var dmg: float = spell_power * 1.45 * nova_power_mult * (1.75 if is_crit else 1.0)
 	var hit_total: float = 0.0
-	var enemies: Array[Node] = get_tree().get_nodes_in_group("active_enemies")
-	for enemy_node in enemies:
+	for enemy_node: Node3D in WorldData.get_active_enemies():
 		var enemy: ZoneEnemy = enemy_node as ZoneEnemy
 		if enemy != null and is_instance_valid(enemy) and not enemy.dead and global_position.distance_squared_to(enemy.global_position) <= 60.84:
 			enemy.apply_slow(4.0)
@@ -780,8 +809,7 @@ func cast_dark_heal() -> void:
 	play_cast_animation()
 	var heal_amt: float = (max_hp * 0.35 + spell_power * 0.8) * heal_mult
 	hp = minf(max_hp, hp + heal_amt)
-	var minions: Array[Node] = get_tree().get_nodes_in_group("minions")
-	for ally_node in minions:
+	for ally_node: Node3D in WorldData.get_cached_minions():
 		var minion: UndeadMinion = ally_node as UndeadMinion
 		if minion != null:
 			minion.heal(minion.max_hp * 0.45 * heal_mult)
@@ -794,8 +822,7 @@ func _nearest_enemy(max_distance: float) -> ZoneEnemy:
 		return null
 	var best: ZoneEnemy = null
 	var best_d_sq: float = max_distance * max_distance
-	var enemies: Array[Node] = get_tree().get_nodes_in_group("active_enemies")
-	for node in enemies:
+	for node: Node3D in WorldData.get_active_enemies():
 		var enemy: ZoneEnemy = node as ZoneEnemy
 		if enemy != null and is_instance_valid(enemy) and not enemy.dead and enemy.visible:
 			var d_sq: float = global_position.distance_squared_to(enemy.global_position)
@@ -899,8 +926,7 @@ func _on_skull_impact(skull_root: Node3D, target: ZoneEnemy, impact_pos: Vector3
 		hit_total += dmg
 	if frost_nova_skull_rank > 0:
 		_spawn_pulse_ring(impact_pos, Color(0.22, 0.74, 0.97), 4.5)
-		var enemies: Array[Node] = get_tree().get_nodes_in_group("active_enemies")
-		for node in enemies:
+		for node: Node3D in WorldData.get_active_enemies():
 			var other: ZoneEnemy = node as ZoneEnemy
 			if other != null and is_instance_valid(other) and not other.dead and other != target:
 				if other.global_position.distance_squared_to(impact_pos) <= 21.16:

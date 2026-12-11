@@ -8,6 +8,13 @@ const HUD_SCENE: PackedScene = preload("res://scenes/HUD.tscn")
 const BASE_BAG_SLOTS: int = 30
 const EXTRA_BAG_SLOTS: int = 8
 const MAX_PLAYER_LEVEL: int = 30
+const DISPLAY_RESOLUTIONS: Array[Vector2i] = [
+	Vector2i(1920, 1080),
+	Vector2i(1600, 900),
+	Vector2i(1366, 768),
+	Vector2i(1280, 720)
+]
+const DISPLAY_CONFIG_PATH: String = "user://graphics_settings.cfg"
 
 var player: NecromancerPlayer
 var hud: GameHUD
@@ -33,6 +40,8 @@ var water_materials: Array[StandardMaterial3D] = []
 var last_cull_center_zone: int = -1
 var world_static_body: StaticBody3D
 var dais_ring: MeshInstance3D
+var current_resolution_index: int = 1
+var current_borderless_fullscreen: bool = false
 
 var player_level: int = 1
 var player_xp: int = 0
@@ -73,6 +82,7 @@ var hud_timer: float = 0.0
 var cull_timer: float = 0.0
 
 func _ready() -> void:
+	_initialize_display_settings()
 	equipped_gear = LootSystem.create_default_equipped()
 	bag_slots.resize(EXTRA_BAG_SLOTS)
 	for i: int in range(EXTRA_BAG_SLOTS):
@@ -96,6 +106,7 @@ func _ready() -> void:
 	add_child(player)
 	WorldData.register_player(player)
 	player.global_position = Vector3(0.0, WorldData.get_terrain_height(0.0, 0.0) + 0.1, 0.0)
+	player.refresh_environment_cache()
 	player.stats_changed.connect(_on_player_stats_changed)
 	player.message_logged.connect(_on_player_message)
 	player.loot_clicked.connect(_on_loot_clicked)
@@ -117,6 +128,8 @@ func _ready() -> void:
 	hud.auto_loot_toggled.connect(_on_auto_loot_toggled)
 	hud.loot_nearby_requested.connect(_collect_nearby_loot)
 	hud.graphics_settings_changed.connect(_on_graphics_settings_changed)
+	hud.display_settings_changed.connect(_on_display_settings_changed)
+	hud.set_display_settings(current_resolution_index, current_borderless_fullscreen)
 	hud.audio_settings_changed.connect(_on_audio_settings_changed)
 	hud.buy_merchant_item_requested.connect(_on_buy_merchant_item)
 	hud.buy_consumable_requested.connect(_on_buy_consumable)
@@ -131,6 +144,76 @@ func _ready() -> void:
 	_update_enemy_streaming(true)
 	_update_distance_culling(float(Time.get_ticks_msec()) * 0.001)
 	_push_hud_snapshot()
+
+func _choose_default_resolution(screen_size: Vector2i) -> int:
+	if screen_size.x >= 1920 and screen_size.y >= 1080:
+		return 0
+	if screen_size.x >= 1600 and screen_size.y >= 900:
+		return 1
+	if screen_size.x >= 1366 and screen_size.y >= 768:
+		return 2
+	return 3
+
+func _initialize_display_settings() -> void:
+	var screen_id: int = DisplayServer.window_get_current_screen()
+	var screen_size: Vector2i = DisplayServer.screen_get_size(screen_id)
+	if screen_size.x <= 0 or screen_size.y <= 0:
+		screen_size = Vector2i(1600, 900)
+	current_resolution_index = _choose_default_resolution(screen_size)
+	current_borderless_fullscreen = false
+
+	var config: ConfigFile = ConfigFile.new()
+	if config.load(DISPLAY_CONFIG_PATH) == OK:
+		current_resolution_index = clampi(
+			int(config.get_value("display", "resolution_index", current_resolution_index)),
+			0,
+			DISPLAY_RESOLUTIONS.size() - 1
+		)
+		current_borderless_fullscreen = bool(config.get_value("display", "borderless_fullscreen", false))
+
+	_apply_display_settings(current_resolution_index, current_borderless_fullscreen, false)
+
+func _apply_display_settings(resolution_index: int, borderless_fullscreen: bool, save_choice: bool = true) -> void:
+	current_resolution_index = clampi(resolution_index, 0, DISPLAY_RESOLUTIONS.size() - 1)
+	current_borderless_fullscreen = borderless_fullscreen
+	var screen_id: int = DisplayServer.window_get_current_screen()
+	var screen_size: Vector2i = DisplayServer.screen_get_size(screen_id)
+	if screen_size.x <= 0 or screen_size.y <= 0:
+		screen_size = Vector2i(1600, 900)
+
+	if current_borderless_fullscreen:
+		# Godot's WINDOW_MODE_FULLSCREEN is borderless and does not change the monitor video mode.
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+	else:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+		DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, false)
+		var usable_rect: Rect2i = DisplayServer.screen_get_usable_rect(screen_id)
+		if usable_rect.size.x <= 0 or usable_rect.size.y <= 0:
+			usable_rect = Rect2i(DisplayServer.screen_get_position(screen_id), screen_size)
+		var requested: Vector2i = DISPLAY_RESOLUTIONS[current_resolution_index]
+		# Leave space for the title bar/taskbar so small laptop panels never clip the window.
+		var max_window: Vector2i = usable_rect.size - Vector2i(32, 48)
+		max_window.x = maxi(800, max_window.x)
+		max_window.y = maxi(540, max_window.y)
+		var actual_size: Vector2i = Vector2i(
+			mini(requested.x, mini(1920, max_window.x)),
+			mini(requested.y, mini(1080, max_window.y))
+		)
+		DisplayServer.window_set_min_size(Vector2i(800, 540))
+		DisplayServer.window_set_max_size(Vector2i(1920, 1080))
+		DisplayServer.window_set_size(actual_size)
+		DisplayServer.window_set_position(usable_rect.position + (usable_rect.size - actual_size) / 2)
+
+	if save_choice:
+		var config: ConfigFile = ConfigFile.new()
+		config.set_value("display", "resolution_index", current_resolution_index)
+		config.set_value("display", "borderless_fullscreen", current_borderless_fullscreen)
+		config.save(DISPLAY_CONFIG_PATH)
+	if is_instance_valid(hud):
+		hud.set_display_settings(current_resolution_index, current_borderless_fullscreen)
+
+func _on_display_settings_changed(resolution_index: int, borderless_fullscreen: bool) -> void:
+	_apply_display_settings(resolution_index, borderless_fullscreen, true)
 
 func _create_environment_and_lights() -> void:
 	world_env_node = WorldEnvironment.new()
@@ -315,7 +398,7 @@ func _create_terrain_mesh_and_collision() -> void:
 	terrain_mat.uv1_scale = Vector3(88.0, 88.0, 88.0)
 	terrain_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	terrain_mat.roughness = 0.96
-	terrain_mat.specular = 0.06
+	terrain_mat.specular_intensity = 0.06
 	terrain_mat.metallic = 0.0
 	terrain_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	terrain_inst.material_override = terrain_mat
@@ -501,7 +584,7 @@ func _create_sanctuary() -> void:
 	floor_mat.albedo_texture = _create_terrain_detail_texture()
 	floor_mat.uv1_scale = Vector3(3.0, 3.0, 1.0)
 	floor_mat.roughness = 0.94
-	floor_mat.specular = 0.08
+	floor_mat.specular_intensity = 0.08
 	floor_mat.metallic = 0.0
 	floor_inst.material_override = floor_mat
 	add_child(floor_inst)
@@ -538,7 +621,7 @@ func _create_sanctuary() -> void:
 	var plinth_mat: StandardMaterial3D = StandardMaterial3D.new()
 	plinth_mat.albedo_color = Color(0.58, 0.64, 0.72)
 	plinth_mat.roughness = 0.94
-	plinth_mat.specular = 0.08
+	plinth_mat.specular_intensity = 0.08
 	plinth_mat.metallic = 0.0
 	dais_inst.material_override = plinth_mat
 	add_child(dais_inst)
@@ -559,7 +642,7 @@ func _create_sanctuary() -> void:
 	var bronze_mat: StandardMaterial3D = StandardMaterial3D.new()
 	bronze_mat.albedo_color = Color(0.85, 0.61, 0.26)
 	bronze_mat.roughness = 0.68
-	bronze_mat.specular = 0.16
+	bronze_mat.specular_intensity = 0.16
 
 	var ember_mat: StandardMaterial3D = StandardMaterial3D.new()
 	ember_mat.albedo_color = Color(0.22, 0.78, 0.96)
@@ -759,13 +842,13 @@ func _create_ancient_ruins_and_monoliths() -> void:
 	stone_mat.albedo_color = Color(0.36, 0.38, 0.44)
 	stone_mat.albedo_texture = _create_terrain_detail_texture()
 	stone_mat.roughness = 0.95
-	stone_mat.specular = 0.07
+	stone_mat.specular_intensity = 0.07
 	stone_mat.metallic = 0.0
 
 	var dark_stone_mat: StandardMaterial3D = StandardMaterial3D.new()
 	dark_stone_mat.albedo_color = Color(0.24, 0.27, 0.34)
 	dark_stone_mat.roughness = 0.94
-	dark_stone_mat.specular = 0.07
+	dark_stone_mat.specular_intensity = 0.07
 	dark_stone_mat.metallic = 0.0
 
 	var rune_mat: StandardMaterial3D = StandardMaterial3D.new()
@@ -979,7 +1062,7 @@ func _extract_nature_meshes(asset_id: String, spec: Dictionary) -> Array:
 
 			var mat: StandardMaterial3D = StandardMaterial3D.new()
 			mat.roughness = 0.95
-			mat.specular = 0.025
+			mat.specular_intensity = 0.025
 			mat.metallic = 0.0
 			mat.vertex_color_use_as_albedo = has_vertex_colors
 			mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
@@ -2244,6 +2327,7 @@ func teleport_to_zone(zone_level: int) -> void:
 	var ty: float = WorldData.get_terrain_height(0.0, target_r)
 	player.global_position = Vector3(0.0, ty + 0.15, target_r)
 	player.velocity = Vector3.ZERO
+	player.refresh_environment_cache()
 
 	_cleanup_dead_minions()
 	var p_yaw: float = player.cam_yaw + PI
@@ -2388,33 +2472,22 @@ func _push_hud_snapshot() -> void:
 				"z": u.global_position.z
 			})
 
-	var enemy_center_z: int = clampi(p_zone, 1, 7)
-	for z_key_raw in zone_enemies.keys():
-		var z_id: int = int(z_key_raw)
-		if not _is_zone_near_player(z_id, enemy_center_z):
+	# Marker snapshot is drawn from the central active-enemy registry; no group scans or dormant-zone walks.
+	for enemy_node: Node3D in WorldData.get_active_enemies():
+		var e: ZoneEnemy = enemy_node as ZoneEnemy
+		if not is_instance_valid(e) or e.dead:
 			continue
-		var z_arr: Array = zone_enemies[z_key_raw] as Array
-		for e_raw in z_arr:
-			var e: ZoneEnemy = e_raw as ZoneEnemy
-			if is_instance_valid(e) and not e.dead and not e.is_boss and not e.is_miniboss:
-				var dx: float = e.global_position.x - px
-				var dz: float = e.global_position.z - pz
-				if dx * dx + dz * dz <= 220.0 * 220.0:
-					minimap_entities.append({
-						"kind": "enemy",
-						"tier": e.tier,
-						"x": e.global_position.x,
-						"z": e.global_position.z
-					})
-
-	for b: ZoneEnemy in boss_and_miniboss_enemies:
-		if is_instance_valid(b) and not b.dead:
-			minimap_entities.append({
-				"kind": "boss" if b.is_boss else "miniboss",
-				"tier": b.tier,
-				"x": b.global_position.x,
-				"z": b.global_position.z
-			})
+		var dx: float = e.global_position.x - px
+		var dz: float = e.global_position.z - pz
+		if dx * dx + dz * dz > 220.0 * 220.0:
+			continue
+		var kind: String = "boss" if e.is_boss else ("miniboss" if e.is_miniboss else "enemy")
+		minimap_entities.append({
+			"kind": kind,
+			"tier": e.tier,
+			"x": e.global_position.x,
+			"z": e.global_position.z
+		})
 
 	var cooldowns: Dictionary = {
 		"blue_skull": player.skull_cooldown,
