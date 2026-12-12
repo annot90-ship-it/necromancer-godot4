@@ -97,6 +97,7 @@ func _add_world_child(child: Node) -> void:
 	add_child(child)
 func _ready() -> void:
 	_initialize_display_settings()
+	print("Necromancer renderer: %s | GPU: %s | vendor: %s | API: %s" % [RenderingServer.get_current_rendering_driver_name(), RenderingServer.get_video_adapter_name(), RenderingServer.get_video_adapter_vendor(), RenderingServer.get_video_adapter_api_version()])
 	equipped_gear = LootSystem.create_default_equipped()
 	bag_slots.resize(EXTRA_BAG_SLOTS)
 	for i: int in range(EXTRA_BAG_SLOTS):
@@ -1219,7 +1220,7 @@ func _build_nature_placements() -> Array:
 		var is_tree: bool = asset_id.begins_with("CommonTree_") or asset_id.begins_with("TwistedTree_") or asset_id.begins_with("Pine_") or asset_id.begins_with("DeadTree_")
 		if is_tree and _hash2(roundi(x * 17.0), roundi(z * 19.0)) > 0.38:
 			return
-		if WorldData.get_water_level_at(x, z) > -500.0
+		if WorldData.get_water_level_at(x, z) > -500.0:
 			return
 		if zone >= 3 and WorldData.get_mountain_trail_factor(r, a) > 0.24:
 			return

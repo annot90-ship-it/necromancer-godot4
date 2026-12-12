@@ -3629,8 +3629,16 @@ func _on_display_resolution_selected(idx: int) -> void:
 	if resolution_opt == null:
 		return
 	current_resolution_index = clampi(resolution_opt.get_item_id(idx), 0, 3)
+	# A borderless-fullscreen window always uses the monitor's native resolution.
+	# Switch to windowed mode when the user explicitly picks a different resolution.
+	current_borderless_fullscreen = false
+	if display_mode_opt != null:
+		for mode_idx: int in range(display_mode_opt.item_count):
+			if display_mode_opt.get_item_id(mode_idx) == 0:
+				display_mode_opt.select(mode_idx)
+				break
 	if not updating_settings_ui:
-		display_settings_changed.emit(current_resolution_index, current_borderless_fullscreen)
+		display_settings_changed.emit(current_resolution_index, false)
 
 func _on_display_mode_selected(idx: int) -> void:
 	if display_mode_opt == null:
