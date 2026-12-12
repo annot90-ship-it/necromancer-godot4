@@ -2131,7 +2131,7 @@ void GameWorld::cast_skull() {
     const float dmg = m_spell_power * 1.15f * (is_crit ? 1.75f : 1.0f);
     if (is_crit && target_idx >= 0) {
         char buf[96];
-        std::snprintf(buf, sizeof(buf), "Крит! Синий череп (%d)", static_cast<int>(std::lround(dmg)));
+        snprintf(buf, sizeof(buf), "Крит! Синий череп (%d)", static_cast<int>(std::lround(dmg)));
         push_toast(buf);
         push_log(std::string("[Бой] ") + buf, "combat");
     }
@@ -2160,7 +2160,7 @@ void GameWorld::cast_bone_blast() {
     }
     if (is_crit && hit_total > 0.0f) {
         char buf[96];
-        std::snprintf(buf, sizeof(buf), "Крит! Костяной взрыв (%d)", static_cast<int>(std::lround(dmg)));
+        snprintf(buf, sizeof(buf), "Крит! Костяной взрыв (%d)", static_cast<int>(std::lround(dmg)));
         push_toast(buf);
         push_log(std::string("[Бой] ") + buf, "combat");
     }
@@ -2289,7 +2289,7 @@ void GameWorld::award_xp(int amount) {
         apply_player_stats(true);
         if (m_audio) m_audio->play_level_up();
         char buf[96];
-        std::snprintf(buf, sizeof(buf), "Новый уровень %d! +1 очко талантов [N]", m_player_level);
+        snprintf(buf, sizeof(buf), "Новый уровень %d! +1 очко талантов [N]", m_player_level);
         push_toast(buf);
         push_log(std::string("[Система] Достигнут уровень ") + std::to_string(m_player_level) + "!", "system");
     }
@@ -2543,7 +2543,7 @@ void GameWorld::respec_talents() {
     const int cost = get_respec_cost();
     if (m_player_gold < cost) {
         char buf[96];
-        std::snprintf(buf, sizeof(buf), "Недостаточно золота для сброса (%d зол.)!", cost);
+        snprintf(buf, sizeof(buf), "Недостаточно золота для сброса (%d зол.)!", cost);
         push_toast(buf);
         return;
     }
@@ -2554,7 +2554,7 @@ void GameWorld::respec_talents() {
     if (cost == 0) push_toast("Таланты сброшены!");
     else {
         char buf[96];
-        std::snprintf(buf, sizeof(buf), "Таланты сброшены (-%d зол.)", cost);
+        snprintf(buf, sizeof(buf), "Таланты сброшены (-%d зол.)", cost);
         push_toast(buf);
     }
     apply_player_stats(false);
@@ -2842,7 +2842,7 @@ void GameWorld::equip_or_use_item(int inv_idx) {
         sync_inventory_size();
         if (m_audio) m_audio->play_loot();
         char buf[96];
-        std::snprintf(buf, sizeof(buf), "Надета сумка +%d яч. (всего %d)", m_bag_slots[static_cast<size_t>(empty_bag)].bag_capacity, get_inventory_capacity());
+        snprintf(buf, sizeof(buf), "Надета сумка +%d яч. (всего %d)", m_bag_slots[static_cast<size_t>(empty_bag)].bag_capacity, get_inventory_capacity());
         push_toast(buf);
         return;
     }
@@ -2995,7 +2995,7 @@ void GameWorld::sell_all_junk() {
     m_player_gold += gained;
     if (m_audio) m_audio->play_loot();
     char buf[96];
-    std::snprintf(buf, sizeof(buf), "Продано %d вещей (+%d зол.)", cnt, gained);
+    snprintf(buf, sizeof(buf), "Продано %d вещей (+%d зол.)", cnt, gained);
     push_toast(buf);
 }
 
