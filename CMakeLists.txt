@@ -43,6 +43,24 @@ if(NOT IRRLICHT_LIBRARY)
     )
 endif()
 
+add_library(ufbx STATIC
+    third_party/ufbx.c
+)
+
+target_include_directories(ufbx PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
+)
+
+if(MSVC)
+    set_property(TARGET ufbx PROPERTY
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+    target_compile_definitions(ufbx PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(ufbx PRIVATE /W0 /TC)
+else()
+    target_compile_options(ufbx PRIVATE -w)
+endif()
+
 add_executable(Necromancer WIN32
     src/main.cpp
     src/WorldData.cpp
@@ -51,7 +69,6 @@ add_executable(Necromancer WIN32
     src/ModelLoader.cpp
     src/GameWorld.cpp
     src/GameHUD.cpp
-    third_party/ufbx.c
 )
 
 target_include_directories(Necromancer PRIVATE
@@ -60,7 +77,10 @@ target_include_directories(Necromancer PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
 )
 
-target_link_libraries(Necromancer PRIVATE "${IRRLICHT_LIBRARY}")
+target_link_libraries(Necromancer PRIVATE
+    ufbx
+    "${IRRLICHT_LIBRARY}"
+)
 
 if(WIN32)
     target_link_libraries(Necromancer PRIVATE d3d9 dinput8 dxguid winmm)
@@ -74,15 +94,9 @@ if(MSVC)
         _CRT_SECURE_NO_WARNINGS
         NOMINMAX
     )
-    target_compile_options(Necromancer PRIVATE
-        $<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8>
-    )
-    set_source_files_properties(third_party/ufbx.c PROPERTIES COMPILE_OPTIONS "/W0")
+    target_compile_options(Necromancer PRIVATE /W4 /utf-8)
 else()
-    target_compile_options(Necromancer PRIVATE
-        $<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>
-    )
-    set_source_files_properties(third_party/ufbx.c PROPERTIES COMPILE_OPTIONS "-w")
+    target_compile_options(Necromancer PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
 set_target_properties(Necromancer PROPERTIES
