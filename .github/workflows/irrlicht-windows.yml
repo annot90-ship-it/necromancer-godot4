@@ -1,0 +1,76 @@
+name: Build Irrlicht Windows prototype
+
+on:
+  push:
+    branches: [irrlicht-prototype]
+    paths:
+      - "irrlicht-prototype/**"
+      - ".github/workflows/irrlicht-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-win32:
+    runs-on: windows-2022
+    defaults:
+      run:
+        working-directory: irrlicht-prototype
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Irrlicht 1.8.5 SDK
+        shell: pwsh
+        run: |
+          $url = "https://sourceforge.net/projects/irrlicht/files/Irrlicht%20SDK/1.8/1.8.5/irrlicht-1.8.5.zip/download"
+          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP/irrlicht.zip"
+          Expand-Archive -Path "$env:RUNNER_TEMP/irrlicht.zip" -DestinationPath "$env:RUNNER_TEMP/irrlicht-sdk" -Force
+          $root = Get-ChildItem "$env:RUNNER_TEMP/irrlicht-sdk" -Directory | Select-Object -First 1
+          if (-not $root) { throw "Irrlicht SDK archive did not contain a root directory." }
+          "IRRLICHT_ROOT=$($root.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Locate prebuilt Win32 library
+        shell: pwsh
+        run: |
+          $lib = Get-ChildItem $env:IRRLICHT_ROOT -Recurse -File -Filter Irrlicht.lib |
+            Where-Object { $_.FullName -match "Win32|x86" } |
+            Select-Object -First 1
+          if (-not $lib) {
+            Write-Host "Available library files:"
+            Get-ChildItem $env:IRRLICHT_ROOT -Recurse -File -Include *.lib | Select-Object -ExpandProperty FullName
+            throw "No Win32 Irrlicht.lib found in the official SDK."
+          }
+          "IRRLICHT_LIBRARY=$($lib.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "Using $($lib.FullName)"
+
+      - name: Configure Win32 Release
+        run: cmake -S . -B build -A Win32 "-DIRRLICHT_ROOT=$env:IRRLICHT_ROOT" "-DIRRLICHT_LIBRARY=$env:IRRLICHT_LIBRARY"
+
+      - name: Compile
+        run: cmake --build build --config Release --parallel
+
+      - name: Assemble portable folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out/NecromancerPrototype | Out-Null
+          Copy-Item build/Release/NecromancerPrototype.exe out/NecromancerPrototype/
+          $dll = Get-ChildItem $env:IRRLICHT_ROOT -Recurse -File -Filter Irrlicht.dll |
+            Where-Object { $_.FullName -match "Win32|x86" } |
+            Select-Object -First 1
+          if ($dll) {
+            Copy-Item $dll.FullName out/NecromancerPrototype/
+          } else {
+            Write-Host "No Irrlicht.dll found; checking whether the selected library is static."
+          }
+          Copy-Item README.md out/NecromancerPrototype/README.txt
+          Get-ChildItem out/NecromancerPrototype | Format-Table Name,Length
+
+      - name: Upload Windows build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NecromancerPrototype-Win32
+          path: irrlicht-prototype/out/NecromancerPrototype/
+          if-no-files-found: error
+          retention-days: 14
