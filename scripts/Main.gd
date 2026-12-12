@@ -1475,8 +1475,6 @@ func _spawn_all_zone_encounters() -> void:
 				_spawn_enemy_at(spec, v_id, tier_id, z_level, mob_lvl, mx, mz, monster_defs, tier_specs, false, 0.0)
 			pack_total += pack_size
 
-		# Keep the total ordinary population near 28% of the previous zone target.
-		# This reduces background AI/instances while preserving small visible groups.
 		# Keep encounter groups distributed across the whole biome. Spawn records
 		# remain dormant until the player approaches, so this does not instantiate
 		# the full population or run AI for distant enemies.

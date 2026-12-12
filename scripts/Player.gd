@@ -35,6 +35,10 @@ var heal_mult: float = 1.0
 var minion_vampirism_ratio: float = 0.0
 
 var mouse_look: bool = false
+var left_drag_pending: bool = false
+var left_drag_look: bool = false
+var left_press_over_ui: bool = false
+var left_press_position: Vector2 = Vector2.ZERO
 var cam_yaw: float = 0.0
 var cam_pitch: float = -0.32
 var target_zoom: float = 11.5
@@ -339,14 +343,32 @@ func _input(event: InputEvent) -> void:
 		var mb: InputEventMouseButton = event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_RIGHT and not mb.pressed:
 			release_mouse_look()
-	elif event is InputEventMouseMotion and mouse_look:
+		elif mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				left_press_over_ui = get_viewport().gui_get_hovered_control() != null
+				left_drag_pending = not left_press_over_ui
+				left_drag_look = false
+				left_press_position = mb.position
+			else:
+				if left_drag_look:
+					left_drag_look = false
+					Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if mouse_look else Input.MOUSE_MODE_VISIBLE
+				elif left_drag_pending and not left_press_over_ui and get_viewport().gui_get_hovered_control() == null and not mouse_look:
+					_try_click_world(mb.position)
+				left_drag_pending = false
+				left_press_over_ui = false
+	elif event is InputEventMouseMotion:
 		var mm: InputEventMouseMotion = event as InputEventMouseMotion
-		cam_yaw -= mm.relative.x * 0.0045
-		cam_pitch = clampf(cam_pitch - mm.relative.y * 0.0035, -1.05, 0.28)
-		if camera_pivot != null:
-			camera_pivot.rotation.y = cam_yaw
-		if spring_arm != null:
-			spring_arm.rotation.x = cam_pitch
+		if left_drag_pending and not left_drag_look and mm.position.distance_to(left_press_position) >= 6.0:
+			left_drag_look = true
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		if mouse_look or left_drag_look:
+			cam_yaw -= mm.relative.x * 0.0045
+			cam_pitch = clampf(cam_pitch - mm.relative.y * 0.0035, -1.05, 0.28)
+			if camera_pivot != null:
+				camera_pivot.rotation.y = cam_yaw
+			if spring_arm != null:
+				spring_arm.rotation.x = cam_pitch
 
 func clear_target() -> void:
 	if selected_target != null:
@@ -364,8 +386,6 @@ func _unhandled_input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
 			mouse_look = true
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-		elif mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed and not mouse_look:
-			_try_click_world(mb.position)
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
 			target_zoom = maxf(3.2, target_zoom - 0.95)
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
