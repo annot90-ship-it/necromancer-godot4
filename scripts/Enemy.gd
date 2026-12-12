@@ -176,10 +176,10 @@ func _normalize_fbx_model(root_node: Node3D, offset_node: Node3D) -> void:
 				fallback_mat.albedo_color = fallback_color
 				fallback_mat.roughness = 0.78
 				mi.set_surface_override_material(surface_idx, fallback_mat)
-			elif active_material is StandardMaterial3D:
-				var source_mat: StandardMaterial3D = active_material as StandardMaterial3D
+			elif active_material is BaseMaterial3D:
+				var source_mat: BaseMaterial3D = active_material as BaseMaterial3D
 				if source_mat.albedo_texture == null and source_mat.albedo_color.is_equal_approx(Color.WHITE):
-					var material_copy: StandardMaterial3D = source_mat.duplicate() as StandardMaterial3D
+					var material_copy: BaseMaterial3D = source_mat.duplicate() as BaseMaterial3D
 					var has_vertex_colors: bool = (mi.mesh.surface_get_format(surface_idx) & Mesh.ARRAY_FORMAT_COLOR) != 0
 					if has_vertex_colors:
 						material_copy.vertex_color_use_as_albedo = true
@@ -533,7 +533,7 @@ func _physics_process(delta: float) -> void:
 
 	global_position.x += velocity.x * delta
 	global_position.z += velocity.z * delta
-	global_position.y = WorldData.get_terrain_height(global_position.x, global_position.z) + 0.02
+	global_position.y = WorldData.ground_height_at(global_position.x, global_position.z) + 0.02
 
 	if hit_flash_timer <= 0.0 and attack_anim_timer <= 0.0:
 		_play_mob_anim(clip_move if is_moving else clip_idle)

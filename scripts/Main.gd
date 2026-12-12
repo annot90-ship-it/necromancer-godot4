@@ -49,7 +49,7 @@ var world_static_body: StaticBody3D
 var dais_ring: MeshInstance3D
 var current_resolution_index: int = 1
 var current_borderless_fullscreen: bool = false
-var current_render_scale: float = 0.50
+var current_render_scale: float = 1.0
 var applied_render_scale: float = -1.0
 var current_render_distance: float = 25.0
 var current_spell_effects_enabled: bool = false
@@ -163,7 +163,7 @@ func _ready() -> void:
 	hud.sell_all_junk_requested.connect(_on_sell_all_junk)
 	_apply_performance_settings(false)
 
-	Engine.max_fps = 30
+	Engine.max_fps = 60
 	_apply_player_stats(true)
 	_summon_unit_type("minion", false)
 	_spawn_all_zone_encounters()
@@ -196,7 +196,7 @@ func _initialize_display_settings() -> void:
 			0,
 			DISPLAY_RESOLUTIONS.size() - 1
 		)
-	current_render_scale = clampf(float(config.get_value("graphics", "render_scale", 0.50)), 0.50, 1.0)
+	current_render_scale = clampf(float(config.get_value("graphics", "render_scale", 1.0)), 0.75, 1.0)
 	current_render_distance = clampf(float(config.get_value("graphics", "render_distance", 25.0)), 25.0, 45.0)
 	current_spell_effects_enabled = bool(config.get_value("graphics", "spell_effects_enabled", false))
 	current_fog_enabled = bool(config.get_value("graphics", "fog_enabled", false))
@@ -206,8 +206,8 @@ func _initialize_display_settings() -> void:
 	current_audio_muted = bool(config.get_value("audio", "muted", false))
 
 	# Apply a one-time low-spec profile on dual-core systems, then preserve user changes.
-	if OS.get_processor_count() <= 2 and not bool(config.get_value("graphics", "low_end_profile_v1", false)):
-		current_render_scale = 0.50
+	if OS.get_processor_count() <= 2 and not bool(config.get_value("graphics", "low_end_profile_v2", false)):
+		current_render_scale = 1.0
 		current_render_distance = 25.0
 		current_spell_effects_enabled = false
 		current_fog_enabled = false
@@ -217,7 +217,7 @@ func _initialize_display_settings() -> void:
 		config.set_value("graphics", "spell_effects_enabled", current_spell_effects_enabled)
 		config.set_value("graphics", "fog_enabled", current_fog_enabled)
 		config.set_value("graphics", "small_vegetation_enabled", false)
-		config.set_value("graphics", "low_end_profile_v1", true)
+		config.set_value("graphics", "low_end_profile_v2", true)
 		config.save(DISPLAY_CONFIG_PATH)
 
 	# Older configs did not record a safe first boot and may contain a saved fullscreen flag.
@@ -266,8 +266,12 @@ func _apply_display_settings(resolution_index: int, borderless_fullscreen: bool,
 		)
 		DisplayServer.window_set_min_size(Vector2i(800, 540))
 		DisplayServer.window_set_max_size(Vector2i(1920, 1080))
+		var target_position: Vector2i = usable_rect.position + Vector2i(roundi(float((usable_rect.size - actual_size).x) / 2.0), roundi(float((usable_rect.size - actual_size).y) / 2.0))
+		# Update both the native window and its content viewport so the selected size is visible in-game.
+		get_window().size = actual_size
+		get_window().position = target_position
 		DisplayServer.window_set_size(actual_size)
-		DisplayServer.window_set_position(usable_rect.position + Vector2i(roundi(float((usable_rect.size - actual_size).x) / 2.0), roundi(float((usable_rect.size - actual_size).y) / 2.0)))
+		DisplayServer.window_set_position(target_position)
 
 	if save_choice:
 		var config: ConfigFile = ConfigFile.new()
@@ -1685,7 +1689,7 @@ func _spawn_enemy_from_record(record: Dictionary) -> void:
 	else:
 		var sx: float = float(record["x"])
 		var sz: float = float(record["z"])
-		spawn_pos = Vector3(sx, WorldData.get_terrain_height(sx, sz) + 0.05, sz)
+		spawn_pos = Vector3(sx, WorldData.ground_height_at(sx, sz) + 0.08, sz)
 		# The first terrain sample becomes the persistent home/respawn height.
 		record["home_position"] = spawn_pos
 		record["position"] = spawn_pos
@@ -2582,7 +2586,7 @@ func _on_performance_settings_changed(render_scale: float, spell_effects_enabled
 
 
 func _apply_main_viewport_render_scale() -> void:
-	var target_scale: float = clampf(current_render_scale, 0.50, 1.0)
+	var target_scale: float = clampf(current_render_scale, 0.75, 1.0)
 	if is_equal_approx(target_scale, applied_render_scale):
 		return
 	get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
@@ -2591,7 +2595,7 @@ func _apply_main_viewport_render_scale() -> void:
 
 
 func _apply_performance_settings(save_choice: bool = false) -> void:
-	current_render_scale = clampf(current_render_scale, 0.50, 1.0)
+	current_render_scale = clampf(current_render_scale, 0.75, 1.0)
 	_apply_main_viewport_render_scale()
 	if is_instance_valid(player):
 		player.set_render_distance(current_render_distance)
@@ -2714,6 +2718,7 @@ func _push_hud_snapshot() -> void:
 		minimap_entities.append({
 			"kind": kind,
 			"tier": e.tier,
+			"color": e.fallback_color,
 			"x": e.global_position.x,
 			"z": e.global_position.z
 		})

@@ -357,12 +357,12 @@ var keybind_list_box: VBoxContainer
 
 var current_gfx_preset: String = "low"
 var current_render_dist: float = 25.0
-var current_render_scale: float = 0.50
+var current_render_scale: float = 1.0
 var current_spell_effects_enabled: bool = false
 var current_fog_enabled: bool = false
 var current_small_vegetation_enabled: bool = false
 var current_shadows_on: bool = false
-var current_fps_limit: int = 30
+var current_fps_limit: int = 60
 var current_resolution_index: int = 1
 var current_borderless_fullscreen: bool = false
 var current_music_vol: float = 0.45
@@ -3454,7 +3454,7 @@ func _build_settings_modal(root: Control) -> void:
 	render_scale_label.custom_minimum_size = Vector2(190, 0)
 	render_scale_row.add_child(render_scale_label)
 	render_scale_slider = HSlider.new()
-	render_scale_slider.min_value = 0.50
+	render_scale_slider.min_value = 0.75
 	render_scale_slider.max_value = 1.0
 	render_scale_slider.step = 0.05
 	render_scale_slider.value = current_render_scale
@@ -3529,7 +3529,7 @@ func _build_settings_modal(root: Control) -> void:
 	fps_opt.add_item("60 FPS", 60)
 	fps_opt.add_item("120 FPS", 120)
 	fps_opt.add_item("Без лимита", 0)
-	fps_opt.selected = 0
+	fps_opt.selected = 1
 	fps_opt.item_selected.connect(_on_fps_limit_selected)
 	fps_row.add_child(fps_opt)
 
@@ -3668,12 +3668,12 @@ func _apply_graphics_preset(preset: String) -> void:
 	current_gfx_preset = preset
 	if preset == "low":
 		current_render_dist = 25.0
-		current_render_scale = 0.50
+		current_render_scale = 1.0
 		current_spell_effects_enabled = false
 		current_fog_enabled = false
 		current_small_vegetation_enabled = false
 		current_shadows_on = false
-		current_fps_limit = 30
+		current_fps_limit = 60
 	elif preset == "high":
 		current_render_dist = 45.0
 		current_render_scale = 1.0
@@ -3681,10 +3681,10 @@ func _apply_graphics_preset(preset: String) -> void:
 		current_fog_enabled = true
 		current_small_vegetation_enabled = true
 		current_shadows_on = true
-		current_fps_limit = 120
+		current_fps_limit = 60
 	else:
 		current_render_dist = 35.0
-		current_render_scale = 0.70
+		current_render_scale = 0.75
 		current_spell_effects_enabled = true
 		current_fog_enabled = true
 		current_small_vegetation_enabled = true
@@ -3707,7 +3707,7 @@ func _apply_graphics_preset(preset: String) -> void:
 	updating_settings_ui = false
 
 func set_performance_settings(render_scale: float, spell_effects_enabled: bool, fog_enabled: bool, small_vegetation_enabled: bool, render_distance: float) -> void:
-	current_render_scale = clampf(render_scale, 0.50, 1.0)
+	current_render_scale = clampf(render_scale, 0.75, 1.0)
 	current_spell_effects_enabled = spell_effects_enabled
 	current_fog_enabled = fog_enabled
 	current_small_vegetation_enabled = small_vegetation_enabled

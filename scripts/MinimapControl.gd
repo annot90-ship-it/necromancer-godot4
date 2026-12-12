@@ -176,13 +176,22 @@ func _draw() -> void:
 			draw_circle(pos, 3.6, Color(0.98, 0.45, 0.09))
 		else:
 			var tier: String = str(ent.get("tier", "medium"))
-			var col: Color = Color(0.94, 0.27, 0.27)
-			if tier == "elite":
+			var col: Color = ent.get("color", Color(0.94, 0.27, 0.27)) as Color
+			if tier == "elite" and not ent.has("color"):
 				col = Color(0.75, 0.52, 0.99)
-			elif tier == "heavy":
+			elif tier == "heavy" and not ent.has("color"):
 				col = Color(0.22, 0.74, 0.97)
-			draw_circle(pos, 2.4 if not is_world_map else 1.8, col)
+			var marker_radius: float = 3.0 if not is_world_map else 2.2
+			draw_circle(pos, marker_radius + 1.2, Color(0.035, 0.045, 0.065, 0.92))
+			draw_circle(pos, marker_radius, col)
+			draw_arc(pos, marker_radius + 0.5, 0.0, TAU, 16, col.lightened(0.28), 0.8)
 
+	# Fine zone rings make the map easier to read without additional scene geometry.
+	if not is_world_map:
+		for zone_radius: float in [WorldData.SAFE_ZONE_RADIUS, WorldData.BOSS_ZONE_MIN_RADIUS]:
+			var ring_radius: float = zone_radius * map_scale
+			if ring_radius < map_side * 0.5:
+				draw_arc(player_marker, ring_radius, 0.0, TAU, 64, Color(0.72, 0.82, 0.78, 0.30), 0.7, true)
 	var fwd: Vector2 = Vector2(sin(player_yaw), cos(player_yaw))
 	var right: Vector2 = Vector2(-fwd.y, fwd.x)
 	var tip: Vector2 = player_marker + fwd * 7.5
