@@ -85,12 +85,12 @@ int main() {
         const u32 now = device->getTimer()->getTime();
         if (now - lastCaptionUpdate >= 500) {
             const s32 fps = driver->getFPS();
-            const core::stringw caption =
-                L"Necromancer Irrlicht D3D9 | FPS: " +
-                core::stringw(fps) +
-                L" | Units: " + core::stringw(static_cast<s32>(units.size())) +
-                L" | Primitives: " +
-                core::stringw(static_cast<s32>(driver->getPrimitiveCountDrawn()));
+            core::stringw caption = L"Necromancer Irrlicht D3D9 | FPS: ";
+            caption += core::stringw(fps);
+            caption += L" | Units: ";
+            caption += core::stringw(static_cast<s32>(units.size()));
+            caption += L" | Primitives: ";
+            caption += core::stringw(static_cast<s32>(driver->getPrimitiveCountDrawn()));
             device->setWindowCaption(caption.c_str());
             lastCaptionUpdate = now;
         }
