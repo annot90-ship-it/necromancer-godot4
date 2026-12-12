@@ -749,6 +749,11 @@ func _build_ui() -> void:
 	var root: Control = Control.new()
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.pivot_offset = get_viewport().get_visible_rect().size * 0.5
+	root.scale = Vector2(0.94, 0.94)
+	root.resized.connect(func() -> void:
+		root.pivot_offset = root.size * 0.5
+	)
 	add_child(root)
 
 	# Top-left WoW 3.3.5a Player + Target + Army unit frames
@@ -1020,14 +1025,14 @@ func _build_ui() -> void:
 	map_box.add_child(radar_center)
 
 	var radar_wrap: Control = Control.new()
-	radar_wrap.custom_minimum_size = Vector2(180, 184)
+	radar_wrap.custom_minimum_size = Vector2(168, 172)
 	radar_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	radar_center.add_child(radar_wrap)
 
 	var radar_frame: Panel = Panel.new()
 	radar_frame.position = Vector2(4, 0)
-	radar_frame.custom_minimum_size = Vector2(172, 172)
-	radar_frame.size = Vector2(172, 172)
+	radar_frame.custom_minimum_size = Vector2(160, 160)
+	radar_frame.size = Vector2(160, 160)
 	radar_frame.clip_children = CanvasItem.CLIP_CHILDREN_AND_DRAW
 	var radar_sb: StyleBoxFlat = StyleBoxFlat.new()
 	radar_sb.bg_color = Color(0.05, 0.08, 0.12)
@@ -1038,12 +1043,12 @@ func _build_ui() -> void:
 	radar_wrap.add_child(radar_frame)
 
 	minimap_ctrl = MinimapControl.new()
-	minimap_ctrl.custom_minimum_size = Vector2(172, 172)
-	minimap_ctrl.size = Vector2(172, 172)
+	minimap_ctrl.custom_minimum_size = Vector2(160, 160)
+	minimap_ctrl.size = Vector2(160, 160)
 	radar_frame.add_child(minimap_ctrl)
 
 	var clock_pill: PanelContainer = PanelContainer.new()
-	clock_pill.position = Vector2(62, 160)
+	clock_pill.position = Vector2(54, 148)
 	clock_pill.custom_minimum_size = Vector2(56, 20)
 	clock_pill.add_theme_stylebox_override("panel", _make_slot_style(Color(0.07, 0.08, 0.12, 0.96), Color(0.78, 0.62, 0.28), 1, 8))
 	clock_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1094,8 +1099,8 @@ func _build_ui() -> void:
 	var chat_box: VBoxContainer = VBoxContainer.new()
 	chat_box.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
 	chat_box.offset_left = 14
-	chat_box.offset_right = 384
-	chat_box.offset_top = -162
+	chat_box.offset_right = 354
+	chat_box.offset_top = -150
 	chat_box.offset_bottom = -14
 	chat_box.add_theme_constant_override("separation", 2)
 	chat_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1112,7 +1117,7 @@ func _build_ui() -> void:
 	chat_tabs_row.add_child(chat_tab_combat_btn)
 
 	var chat_panel: PanelContainer = PanelContainer.new()
-	chat_panel.custom_minimum_size = Vector2(370, 120)
+	chat_panel.custom_minimum_size = Vector2(340, 108)
 	chat_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	chat_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.03, 0.04, 0.07, 0.66), Color(0.45, 0.38, 0.24, 0.65), 6))
 	chat_box.add_child(chat_panel)
@@ -3365,10 +3370,10 @@ func _hide_item_tooltip() -> void:
 func _build_settings_modal(root: Control) -> void:
 	settings_panel = PanelContainer.new()
 	settings_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	settings_panel.offset_left = -330
-	settings_panel.offset_right = 330
-	settings_panel.offset_top = -295
-	settings_panel.offset_bottom = 295
+	settings_panel.offset_left = -297
+	settings_panel.offset_right = 297
+	settings_panel.offset_top = -266
+	settings_panel.offset_bottom = 266
 	settings_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.05, 0.07, 0.12, 0.97), Color(0.55, 0.64, 0.78), 12))
 	root.add_child(settings_panel)
 
@@ -3684,7 +3689,7 @@ func _apply_graphics_preset(preset: String) -> void:
 		current_fps_limit = 60
 	else:
 		current_render_dist = 35.0
-		current_render_scale = 0.75
+		current_render_scale = 1.0
 		current_spell_effects_enabled = true
 		current_fog_enabled = true
 		current_small_vegetation_enabled = true

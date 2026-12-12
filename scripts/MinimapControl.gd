@@ -56,7 +56,7 @@ func _ensure_base_map_texture() -> void:
 				col = Color(0.96, 0.62, 0.04)
 			img.set_pixel(px, py, col)
 
-	# Rasterize the eight fixed lake basins once. Runtime drawing never evaluates terrain/lake data.
+	# Rasterize the six fixed swamp and northern lake basins once. Runtime drawing never evaluates terrain/lake data.
 	for lake_raw in WorldData.get_lakes():
 		var lake: Dictionary = lake_raw as Dictionary
 		var cx: float = float(lake["cx"])
@@ -168,7 +168,9 @@ func _draw() -> void:
 			pos = player_marker + Vector2(dx, dz)
 
 		if kind == "ally":
-			draw_circle(pos, 2.6, Color(0.18, 0.83, 0.75))
+			var ally_col: Color = ent.get("color", Color(0.18, 0.83, 0.75)) as Color
+			draw_circle(pos, 3.4, Color(0.035, 0.045, 0.065, 0.92))
+			draw_circle(pos, 2.6, ally_col)
 		elif kind == "boss":
 			draw_circle(pos, 4.6, Color(0.98, 0.75, 0.14))
 			draw_arc(pos, 4.6, 0.0, TAU, 16, Color(0.45, 0.20, 0.04), 1.2)

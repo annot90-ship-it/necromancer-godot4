@@ -109,6 +109,10 @@ func set_formation_offset(local_x: float, local_z: float) -> void:
 	form_local_x = local_x
 	form_local_z = local_z
 
+func get_map_marker_color() -> Color:
+	var col: Color = RING_COLORS.get(unit_type, Color(0.18, 0.83, 0.75, 0.65)) as Color
+	return Color(col.r, col.g, col.b, 1.0)
+
 func _ready() -> void:
 	add_to_group("minions")
 	WorldData.register_minion(self)
@@ -373,12 +377,16 @@ func _physics_process(delta: float) -> void:
 	global_position.z += velocity.z * delta
 	terrain_sample_timer -= delta
 	var current_xz: Vector2 = Vector2(global_position.x, global_position.z)
-	if not has_ground_sample or terrain_sample_timer <= 0.0 or current_xz.distance_squared_to(last_ground_sample_xz) >= 0.64:
-		cached_ground_height = WorldData.get_terrain_height(global_position.x, global_position.z)
+	var radial_distance: float = current_xz.length()
+	var in_swamp_band: bool = radial_distance >= 230.0 and radial_distance <= 748.0
+	var needs_ground_sample: bool = not has_ground_sample or terrain_sample_timer <= 0.0 or current_xz.distance_squared_to(last_ground_sample_xz) >= (0.36 if in_swamp_band else 0.64)
+	if needs_ground_sample:
+		# The 12m height cache can interpolate across lake banks; swamp actors sample the exact ground profile.
+		cached_ground_height = WorldData.ground_height_at(global_position.x, global_position.z) if in_swamp_band else WorldData.get_terrain_height(global_position.x, global_position.z)
 		last_ground_sample_xz = current_xz
-		terrain_sample_timer = 0.08
+		terrain_sample_timer = 0.12 if in_swamp_band else 0.08
 		has_ground_sample = true
-	global_position.y = cached_ground_height + 0.08
+	global_position.y = cached_ground_height + 0.02
 
 	var horiz_spd: float = Vector2(velocity.x, velocity.z).length()
 	_update_animation(horiz_spd, want_run)
@@ -495,7 +503,7 @@ func _update_animation(actual_speed: float, want_run: bool) -> void:
 		return
 
 	var walk_clip: String = "MovementBasic_Walking_B" if unit_type == "crossbow" else "MovementBasic_Walking_A"
-	var run_clip: String = "MovementBasic_Running_A"
+	var run_clip: String = "MovementBasic_Running_B" if anim_player.has_animation("MovementBasic_Running_B") else "MovementBasic_Running_A"
 	var clip: String = run_clip if (want_run or actual_speed > 7.8) else walk_clip
 	if anim_player.has_animation(clip):
 		if anim_player.current_animation != clip or not anim_player.is_playing():

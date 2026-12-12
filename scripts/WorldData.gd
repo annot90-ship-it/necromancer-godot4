@@ -34,8 +34,6 @@ static var _cached_minions: Array[Node3D] = []
 static var _cached_active_enemies: Array[Node3D] = []
 
 const LAKES: Array = [
-	{"name": "Озеро Светлых Вод", "zone": 1, "cx": 128.0, "cz": -92.0, "rx": 48.0, "rz": 38.0, "rot": 0.45, "water_y": 0.35, "depth": 2.3, "swamp": false},
-	{"name": "Тихая Заводь", "zone": 1, "cx": -132.0, "cz": 112.0, "rx": 44.0, "rz": 36.0, "rot": -0.52, "water_y": 0.35, "depth": 2.2, "swamp": false},
 	{"name": "Топь Мёртвых Вод", "zone": 2, "cx": 368.0, "cz": 348.0, "rx": 96.0, "rz": 78.0, "rot": 0.35, "water_y": 0.15, "depth": 2.2, "swamp": true},
 	{"name": "Изумрудный Омут", "zone": 2, "cx": -362.0, "cz": -352.0, "rx": 98.0, "rz": 80.0, "rot": -0.40, "water_y": 0.15, "depth": 2.3, "swamp": true},
 	{"name": "Гнилой Плёс", "zone": 2, "cx": -352.0, "cz": 368.0, "rx": 92.0, "rz": 76.0, "rot": 0.72, "water_y": 0.15, "depth": 2.1, "swamp": true},
@@ -168,15 +166,12 @@ static func get_lake_eval(x: float, z: float) -> Dictionary:
 	var r: float = sqrt(x * x + z * z)
 	var start_idx: int = 0
 	var end_idx: int = 0
-	if r <= 275.0:
+	if r >= 270.0 and r <= 740.0:
 		start_idx = 0
-		end_idx = 2
-	elif r >= 270.0 and r <= 740.0:
-		start_idx = 2
-		end_idx = 6
+		end_idx = 4
 	elif r >= 2160.0 and r <= 2680.0:
-		start_idx = 6
-		end_idx = 8
+		start_idx = 4
+		end_idx = 6
 	else:
 		return {"d_norm": 99.0, "water_y": -999.0, "depth": 0.0, "swamp": false}
 

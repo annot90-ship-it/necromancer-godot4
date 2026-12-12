@@ -2702,6 +2702,7 @@ func _push_hud_snapshot() -> void:
 		if is_instance_valid(u):
 			minimap_entities.append({
 				"kind": "ally",
+				"color": u.get_map_marker_color(),
 				"x": u.global_position.x,
 				"z": u.global_position.z
 			})

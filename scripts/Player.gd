@@ -91,6 +91,7 @@ static var _skull_cranium_mesh: SphereMesh
 static var _skull_jaw_mesh: BoxMesh
 static var _skull_eye_mesh: SphereMesh
 static var _skull_trail_mesh: CylinderMesh
+static var _skull_projectile_pool: Array[Node3D] = []
 
 static func _ensure_skull_resources() -> void:
 	if _skull_bone_mat != null:
@@ -916,14 +917,7 @@ func _nearest_enemy(max_distance: float) -> ZoneEnemy:
 				best = enemy
 	return best
 
-func _spawn_blue_skull_projectile(target: ZoneEnemy, target_pos: Vector3, dmg: float) -> void:
-	if not is_inside_tree() or not spell_effects_enabled:
-		return
-	var scene_root: Node = get_parent()
-	if scene_root == null:
-		return
-	_ensure_skull_resources()
-
+func _create_skull_projectile_node() -> Node3D:
 	var skull_root: Node3D = Node3D.new()
 	var cranium: MeshInstance3D = MeshInstance3D.new()
 	cranium.mesh = _skull_cranium_mesh
@@ -938,13 +932,18 @@ func _spawn_blue_skull_projectile(target: ZoneEnemy, target_pos: Vector3, dmg: f
 	jaw.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	skull_root.add_child(jaw)
 
-	for side: int in [-1, 1]:
-		var eye: MeshInstance3D = MeshInstance3D.new()
-		eye.mesh = _skull_eye_mesh
-		eye.position = Vector3(float(side) * 0.10, 0.04, 0.25)
-		eye.material_override = _skull_eye_mat
-		eye.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		skull_root.add_child(eye)
+	# Both eyes share one MultiMesh draw instead of two separate MeshInstances.
+	var eyes_mm: MultiMesh = MultiMesh.new()
+	eyes_mm.transform_format = MultiMesh.TRANSFORM_3D
+	eyes_mm.mesh = _skull_eye_mesh
+	eyes_mm.instance_count = 2
+	eyes_mm.set_instance_transform(0, Transform3D(Basis.IDENTITY, Vector3(-0.10, 0.04, 0.25)))
+	eyes_mm.set_instance_transform(1, Transform3D(Basis.IDENTITY, Vector3(0.10, 0.04, 0.25)))
+	var eyes: MultiMeshInstance3D = MultiMeshInstance3D.new()
+	eyes.multimesh = eyes_mm
+	eyes.material_override = _skull_eye_mat
+	eyes.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	skull_root.add_child(eyes)
 
 	var trail: MeshInstance3D = MeshInstance3D.new()
 	trail.mesh = _skull_trail_mesh
@@ -953,8 +952,47 @@ func _spawn_blue_skull_projectile(target: ZoneEnemy, target_pos: Vector3, dmg: f
 	trail.material_override = _skull_flame_mat
 	trail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	skull_root.add_child(trail)
+	return skull_root
 
-	scene_root.add_child(skull_root)
+func _acquire_skull_projectile(scene_root: Node) -> Node3D:
+	var skull_root: Node3D = null
+	while not _skull_projectile_pool.is_empty():
+		var candidate: Node3D = _skull_projectile_pool.pop_back()
+		if is_instance_valid(candidate):
+			skull_root = candidate
+			break
+	if skull_root == null:
+		skull_root = _create_skull_projectile_node()
+	if skull_root.get_parent() != scene_root:
+		if skull_root.get_parent() != null:
+			skull_root.reparent(scene_root)
+		else:
+			scene_root.add_child(skull_root)
+	skull_root.visible = true
+	skull_root.rotation = Vector3.ZERO
+	return skull_root
+
+static func _release_skull_projectile(skull_root: Node3D) -> void:
+	if not is_instance_valid(skull_root):
+		return
+	skull_root.visible = false
+	var parent: Node = skull_root.get_parent()
+	if parent != null:
+		parent.remove_child(skull_root)
+	if _skull_projectile_pool.size() < 4:
+		_skull_projectile_pool.append(skull_root)
+	else:
+		skull_root.queue_free()
+
+func _spawn_blue_skull_projectile(target: ZoneEnemy, target_pos: Vector3, dmg: float) -> void:
+	if not is_inside_tree() or not spell_effects_enabled:
+		return
+	var scene_root: Node = get_parent()
+	if scene_root == null:
+		return
+	_ensure_skull_resources()
+
+	var skull_root: Node3D = _acquire_skull_projectile(scene_root)
 	var start_pos: Vector3 = global_position + Vector3(0.0, 1.35, 0.0)
 	var end_pos: Vector3 = target_pos + Vector3(0.0, 1.0, 0.0)
 	skull_root.global_position = start_pos
@@ -971,7 +1009,7 @@ func _spawn_blue_skull_projectile(target: ZoneEnemy, target_pos: Vector3, dmg: f
 
 func _on_skull_impact(skull_root: Node3D, target: ZoneEnemy, impact_pos: Vector3, dmg: float) -> void:
 	if is_instance_valid(skull_root):
-		skull_root.queue_free()
+		_release_skull_projectile(skull_root)
 	if not is_inside_tree():
 		return
 	var hit_total: float = 0.0
