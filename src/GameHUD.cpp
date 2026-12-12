@@ -2068,7 +2068,7 @@ void GameHUD::render_modal_settings(int sw, int sh) {
                 [this,apply_gfx,v](){apply_gfx("custom",m_render_dist,m_shadows_on,v);},m_font_11);}
         make_button(make_rect(body.UpperLeftCorner.X+12,body.LowerRightCorner.Y-42,176,30),"Выйти из игры",
             color_f(0.88f,0.22f,0.22f),[this](){if(m_device)m_device->closeDevice();},m_font_11);
-    }    } else if (m_settings_tab == 1) {
+    } else if (m_settings_tab == 1) {
         const std::string m_txt = std::string(m_muted ? "[V] " : "[ ] ") + "Отключить весь звук (Mute)";
         make_button(make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 20, 320, 32), m_txt,
                     m_muted ? color_f(0.94f, 0.30f, 0.30f) : color_f(0.28f, 0.84f, 0.50f),
