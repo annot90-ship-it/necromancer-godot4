@@ -108,6 +108,7 @@ void setup_wotlk_material(irr::video::SMaterial& mat, irr::video::ITexture* tex,
     mat.NormalizeNormals = true;
     mat.BackfaceCulling = true;
     mat.GouraudShading = true;
+    mat.ColorMaterial = irr::video::ECM_DIFFUSE_AND_AMBIENT;
     mat.FogEnable = true;
     mat.Shininess = 0.0f;
     mat.SpecularColor = irr::video::SColor(255, 14, 14, 14);
@@ -822,7 +823,7 @@ SkinnedModelAsset ModelLoader::load_skinned_fbx(const std::string& path, irr::vi
                 if (to_lower_ascii(st->name.data).find(lkw) != std::string::npos) return st;
             }
         }
-        return (scene->anim_stacks.count > 0) ? scene->anim_stacks.data[0] : nullptr;
+        return nullptr;
     };
 
     for (const auto& req : clips) {

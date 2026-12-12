@@ -143,7 +143,7 @@ int main()
                     if (fps != last_fps_title) {
                         last_fps_title = fps;
                         char title_buf[160];
-                        std::snprintf(title_buf, sizeof(title_buf),
+                        snprintf(title_buf, sizeof(title_buf),
                                       "Некромант: Повелитель Плети (Irrlicht D3D9) | FPS: %d | Примитивы: %u | Армия: %d",
                                       fps, driver->getPrimitiveCountDrawn(), world.get_army_count());
                         device->setWindowCaption(necro::to_irr_wstr(title_buf).c_str());

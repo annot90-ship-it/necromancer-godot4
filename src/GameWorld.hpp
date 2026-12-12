@@ -109,6 +109,8 @@ struct EnemyUnit {
     bool is_culled = true;
     bool visual_built = false;
     float model_yaw = 0.0f;
+    float model_base_y = 0.0f;
+    float anim_phase = 0.0f;
 
     irr::scene::ISceneNode* root = nullptr;
     irr::scene::IAnimatedMeshSceneNode* anim_node = nullptr;

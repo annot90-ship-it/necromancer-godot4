@@ -746,7 +746,7 @@ void GameWorld::populate_nature() {
         np.rot_y_deg = std::fmod(a * 3.7f + r * 0.13f, TAU_F) * (180.0f / PI_F);
         np.scale = base_scale * sc;
         const bool is_small = (asset_id.rfind("Grass_", 0) == 0 || asset_id.rfind("Flower_", 0) == 0 || asset_id.rfind("Mushroom_", 0) == 0 || asset_id.rfind("Fern_", 0) == 0);
-        np.cull_dist_sq = is_small ? (34.0f * 34.0f) : (54.0f * 54.0f);
+        np.cull_dist_sq = is_small ? (28.0f * 28.0f) : (46.0f * 46.0f);
 
         const uint32_t idx = static_cast<uint32_t>(m_nature.size());
         m_nature.push_back(np);
@@ -759,92 +759,109 @@ void GameWorld::populate_nature() {
         }
     };
 
-    // Zone 1
-    for (int i = 0; i < 360; ++i) {
-        float a = static_cast<float>(i) * golden;
-        if (WorldData::get_cardinal_road_factor(a, 0.14f) > 0.1f) a += 0.24f;
-        const float r = 36.0f + static_cast<float>((i * 23) % 220);
-        const char* tid = (i % 3 == 0) ? "CommonTree_1" : ((i % 3 == 1) ? "CommonTree_2" : "CommonTree_3");
-        add_item(tid, 1, r, a, 0.84f + static_cast<float>(i % 5) * 0.12f, 0.85f);
+    // Zone 1 — forest edge
+    for (int i = 0; i < 42; ++i) {
+        const float a = static_cast<float>(i) * golden;
+        const float r = 42.0f + static_cast<float>((i * 23) % 210);
+        add_item((i % 2 == 0) ? "CommonTree_1" : "CommonTree_2", 1, r, a, 0.88f + static_cast<float>(i % 4) * 0.14f, 0.85f);
     }
-    for (int i = 0; i < 620; ++i) {
+    for (int i = 0; i < 70; ++i) {
         float a = static_cast<float>(i) * golden * 1.13f + 0.5f;
         if (WorldData::get_cardinal_road_factor(a, 0.1f) > 0.1f) a += 0.18f;
-        const float r = 30.0f + static_cast<float>((i * 17) % 230);
-        const int mod5 = i % 5;
-        const char* gid = (mod5 == 1) ? "Grass_Common_Tall" : ((mod5 == 2) ? "Flower_3_Group" : ((mod5 == 3) ? "Bush_Common" : ((mod5 == 4) ? "Bush_Common_Flowers" : "Grass_Common_Short")));
-        add_item(gid, 1, r, a, 0.85f + static_cast<float>(i % 4) * 0.16f, 0.0f);
+        const float r = 34.0f + static_cast<float>((i * 17) % 224);
+        const char* id = (i % 4 == 0) ? "Grass_Common_Short"
+            : ((i % 4 == 1) ? "Grass_Common_Tall"
+            : ((i % 4 == 2) ? "Flower_3_Group" : "Bush_Common"));
+        add_item(id, 1, r, a, 0.85f + static_cast<float>(i % 3) * 0.18f, 0.0f);
     }
-    for (int i = 0; i < 84; ++i) {
-        float a = static_cast<float>(i) * golden + 1.1f;
-        if (WorldData::get_cardinal_road_factor(a, 0.15f) > 0.1f) a += 0.25f;
-        const float r = 42.0f + static_cast<float>((i * 29) % 210);
-        const float sc = 0.78f + static_cast<float>(i % 4) * 0.22f;
-        add_item((i % 2 == 0) ? "Rock_Medium_1" : "Rock_Medium_2", 1, r, a, sc, 1.12f * sc);
-    }
-
-    // Zone 2
-    for (int i = 0; i < 420; ++i) {
-        add_item((i % 2 == 0) ? "TwistedTree_1" : "TwistedTree_2", 2, 282.0f + static_cast<float>((i * 37) % 444), static_cast<float>(i) * golden + 0.3f, 0.82f + static_cast<float>(i % 4) * 0.14f, 0.90f);
-    }
-    for (int i = 0; i < 460; ++i) {
-        const char* sw = (i % 3 == 0) ? "Fern_1" : ((i % 3 == 1) ? "Mushroom_Common" : "Bush_Common");
-        add_item(sw, 2, 280.0f + static_cast<float>((i * 29) % 450), static_cast<float>(i) * golden * 1.09f + 0.9f, 0.88f + static_cast<float>(i % 4) * 0.18f, 0.0f);
-    }
-    for (int i = 0; i < 120; ++i) {
-        const float sc = 0.84f + static_cast<float>(i % 4) * 0.24f;
-        add_item((i % 2 == 0) ? "Rock_Medium_2" : "Rock_Medium_1", 2, 290.0f + static_cast<float>((i * 41) % 436), static_cast<float>(i) * golden + 1.7f, sc, 1.16f * sc);
+    for (int i = 0; i < 24; ++i) {
+        const float a = static_cast<float>(i) * golden + 1.1f;
+        const float r = 46.0f + static_cast<float>((i * 29) % 205);
+        const float sc = 0.80f + static_cast<float>(i % 3) * 0.28f;
+        add_item("Rock_Medium_1", 1, r, a, sc, 1.15f * sc);
     }
 
-    // Zone 3
-    for (int i = 0; i < 460; ++i) {
-        const char* p = (i % 3 == 0) ? "Pine_1" : ((i % 3 == 1) ? "Pine_2" : "Pine_3");
-        add_item(p, 3, 766.0f + static_cast<float>((i * 43) % 442), static_cast<float>(i) * golden + 0.7f, 0.86f + static_cast<float>(i % 4) * 0.15f, 0.85f);
+    // Zone 2 — dead wood and dark stone
+    for (int i = 0; i < 48; ++i) {
+        const float a = static_cast<float>(i) * golden + 0.3f;
+        const float r = 290.0f + static_cast<float>((i * 37) % 430);
+        add_item((i % 2 == 0) ? "DeadTree_1" : "DeadTree_2", 2, r, a, 0.85f + static_cast<float>(i % 3) * 0.16f, 0.85f);
     }
-    for (int i = 0; i < 440; ++i) {
-        const char* f = (i % 3 == 0) ? "Grass_Wispy_Tall" : ((i % 3 == 1) ? "Bush_Common" : "Fern_1");
-        add_item(f, 3, 764.0f + static_cast<float>((i * 31) % 448), static_cast<float>(i) * golden + 2.1f, 0.90f + static_cast<float>(i % 3) * 0.20f, 0.0f);
-    }
-    for (int i = 0; i < 160; ++i) {
-        const float sc = 0.90f + static_cast<float>(i % 4) * 0.25f;
-        add_item((i % 2 == 0) ? "Rock_Medium_1" : "Rock_Medium_2", 3, 772.0f + static_cast<float>((i * 47) % 432), static_cast<float>(i) * golden + 0.2f, sc, 1.18f * sc);
-    }
-
-    // Zone 4
-    for (int i = 0; i < 360; ++i) {
-        const char* d = (i % 3 == 0) ? "DeadTree_1" : ((i % 3 == 1) ? "DeadTree_2" : "Pine_3");
-        add_item(d, 4, 1246.0f + static_cast<float>((i * 39) % 444), static_cast<float>(i) * golden + 0.9f, 0.84f + static_cast<float>(i % 4) * 0.15f, 0.85f);
-    }
-    for (int i = 0; i < 300; ++i) {
-        add_item((i % 2 == 0) ? "Grass_Wispy_Tall" : "Bush_Common", 4, 1244.0f + static_cast<float>((i * 29) % 448), static_cast<float>(i) * golden + 1.4f, 0.88f + static_cast<float>(i % 3) * 0.20f, 0.0f);
-    }
-    for (int i = 0; i < 190; ++i) {
-        const float sc = 0.94f + static_cast<float>(i % 4) * 0.28f;
-        add_item((i % 2 == 0) ? "Rock_Medium_1" : "Rock_Medium_2", 4, 1250.0f + static_cast<float>((i * 41) % 438), static_cast<float>(i) * golden + 2.5f, sc, 1.22f * sc);
+    for (int i = 0; i < 42; ++i) {
+        const float a = static_cast<float>(i) * golden + 1.7f;
+        const float r = 295.0f + static_cast<float>((i * 41) % 425);
+        const float sc = 0.90f + static_cast<float>(i % 4) * 0.28f;
+        add_item("Rock_Medium_2", 2, r, a, sc, 1.20f * sc);
     }
 
-    // Zone 5
-    for (int i = 0; i < 320; ++i) {
-        add_item((i % 2 == 0) ? "Pine_3" : "DeadTree_2", 5, 1726.0f + static_cast<float>((i * 37) % 442), static_cast<float>(i) * golden + 0.4f, 0.84f + static_cast<float>(i % 4) * 0.15f, 0.85f);
+    // Zone 3 — twisted swamp trees, ferns and mushrooms
+    for (int i = 0; i < 52; ++i) {
+        const float a = static_cast<float>(i) * golden + 0.7f;
+        const float r = 772.0f + static_cast<float>((i * 43) % 430);
+        add_item((i % 2 == 0) ? "TwistedTree_1" : "TwistedTree_2", 3, r, a, 0.84f + static_cast<float>(i % 3) * 0.14f, 0.92f);
     }
-    for (int i = 0; i < 220; ++i) {
-        add_item((i % 3 != 0) ? "Grass_Wispy_Tall" : "Bush_Common", 5, 1728.0f + static_cast<float>((i * 29) % 440), static_cast<float>(i) * golden + 1.3f, 0.92f + static_cast<float>(i % 3) * 0.18f, 0.0f);
+    for (int i = 0; i < 66; ++i) {
+        const float a = static_cast<float>(i) * golden + 2.1f;
+        const float r = 768.0f + static_cast<float>((i * 31) % 435);
+        const char* id = (i % 3 == 0) ? "Mushroom_Common" : "Fern_1";
+        add_item(id, 3, r, a, 0.90f + static_cast<float>(i % 3) * 0.22f, 0.0f);
     }
-    for (int i = 0; i < 240; ++i) {
-        const float sc = 0.98f + static_cast<float>(i % 4) * 0.30f;
-        add_item((i % 2 == 0) ? "Rock_Medium_1" : "Rock_Medium_2", 5, 1725.0f + static_cast<float>((i * 43) % 445), static_cast<float>(i) * golden + 1.9f, sc, 1.25f * sc);
+    for (int i = 0; i < 32; ++i) {
+        const float a = static_cast<float>(i) * golden + 0.2f;
+        const float r = 775.0f + static_cast<float>((i * 47) % 420);
+        const float sc = 0.85f + static_cast<float>(i % 3) * 0.26f;
+        add_item("Rock_Medium_2", 3, r, a, sc, 1.18f * sc);
     }
 
-    // Zone 6
-    for (int i = 0; i < 340; ++i) {
-        add_item((i % 3 != 0) ? "DeadTree_1" : "TwistedTree_1", 6, 2210.0f + static_cast<float>((i * 33) % 430), static_cast<float>(i) * golden + 1.2f, 0.85f + static_cast<float>(i % 4) * 0.14f, 0.85f);
+    // Zone 4 — conifers and alpine grass
+    for (int i = 0; i < 52; ++i) {
+        const float a = static_cast<float>(i) * golden + 0.9f;
+        const float r = 1250.0f + static_cast<float>((i * 39) % 432);
+        add_item((i % 2 == 0) ? "Pine_1" : "Pine_2", 4, r, a, 0.90f + static_cast<float>(i % 4) * 0.14f, 0.85f);
     }
-    for (int i = 0; i < 240; ++i) {
-        add_item((i % 2 == 0) ? "Grass_Wispy_Tall" : "Bush_Common", 6, 2208.0f + static_cast<float>((i * 29) % 438), static_cast<float>(i) * golden + 2.6f, 0.88f + static_cast<float>(i % 3) * 0.18f, 0.0f);
+    for (int i = 0; i < 56; ++i) {
+        const float a = static_cast<float>(i) * golden + 1.4f;
+        const float r = 1248.0f + static_cast<float>((i * 29) % 440);
+        add_item("Grass_Wispy_Tall", 4, r, a, 0.95f + static_cast<float>(i % 3) * 0.20f, 0.0f);
     }
-    for (int i = 0; i < 180; ++i) {
-        const float sc = 0.92f + static_cast<float>(i % 4) * 0.26f;
-        add_item((i % 2 == 0) ? "Rock_Medium_2" : "Rock_Medium_1", 6, 2216.0f + static_cast<float>((i * 41) % 426), static_cast<float>(i) * golden + 0.6f, sc, 1.20f * sc);
+    for (int i = 0; i < 44; ++i) {
+        const float a = static_cast<float>(i) * golden + 2.5f;
+        const float r = 1255.0f + static_cast<float>((i * 41) % 430);
+        const float sc = 0.95f + static_cast<float>(i % 4) * 0.26f;
+        add_item("Rock_Medium_1", 4, r, a, sc, 1.22f * sc);
+    }
+
+    // Zone 5 — high mountain pines and rock
+    for (int i = 0; i < 36; ++i) {
+        float a = static_cast<float>(i) * golden + 0.4f;
+        if (WorldData::get_cardinal_road_factor(a, 0.2f) > 0.1f) a += 0.28f;
+        const float r = 1732.0f + static_cast<float>((i * 37) % 425);
+        add_item("Pine_3", 5, r, a, 0.88f + static_cast<float>(i % 3) * 0.14f, 0.85f);
+    }
+    for (int i = 0; i < 52; ++i) {
+        float a = static_cast<float>(i) * golden + 1.9f;
+        if (WorldData::get_cardinal_road_factor(a, 0.2f) > 0.1f) a += 0.28f;
+        const float r = 1730.0f + static_cast<float>((i * 43) % 435);
+        const float sc = 1.00f + static_cast<float>(i % 4) * 0.30f;
+        add_item((i % 2 == 0) ? "Rock_Medium_1" : "Rock_Medium_2", 5, r, a, sc, 1.25f * sc);
+    }
+
+    // Zone 6 — coastal trees, flowering bushes and grass
+    for (int i = 0; i < 38; ++i) {
+        const float a = static_cast<float>(i) * golden + 1.2f;
+        const float r = 2215.0f + static_cast<float>((i * 33) % 415);
+        add_item("CommonTree_3", 6, r, a, 0.88f + static_cast<float>(i % 3) * 0.14f, 0.85f);
+    }
+    for (int i = 0; i < 54; ++i) {
+        const float a = static_cast<float>(i) * golden + 2.6f;
+        const float r = 2212.0f + static_cast<float>((i * 29) % 425);
+        add_item((i % 2 == 0) ? "Bush_Common_Flowers" : "Grass_Wispy_Tall", 6, r, a, 0.92f + static_cast<float>(i % 3) * 0.20f, 0.0f);
+    }
+    for (int i = 0; i < 36; ++i) {
+        const float a = static_cast<float>(i) * golden + 0.6f;
+        const float r = 2220.0f + static_cast<float>((i * 41) % 410);
+        const float sc = 0.92f + static_cast<float>(i % 3) * 0.25f;
+        add_item("Rock_Medium_1", 6, r, a, sc, 1.20f * sc);
     }
 }
 
@@ -1305,7 +1322,27 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
             e.pos.Y = WorldData::get_terrain_height(e.pos.X, e.pos.Z) + 0.02f;
             if (e.root) e.root->setPosition(e.pos);
             if (e.anim_node) {
-                e.anim_node->setRotation(irr::core::vector3df(0.0f, e.model_yaw * (180.0f / PI_F) + 180.0f, 0.0f));
+                play_enemy_clip(e, is_moving ? "move" : "idle");
+                const auto asset_it = m_monster_assets.find(e.variant_id);
+                const std::string locomotion_clip = is_moving ? "move" : "idle";
+                const bool has_locomotion_clip = asset_it != m_monster_assets.end() &&
+                    asset_it->second.clips.find(locomotion_clip) != asset_it->second.clips.end();
+                const float yaw_deg = e.model_yaw * (180.0f / PI_F) + 180.0f;
+                if (!has_locomotion_clip) {
+                    e.anim_phase = std::fmod(e.anim_phase + delta * (is_moving ? 8.0f : 1.8f), TAU_F);
+                    const float bob = is_moving
+                        ? std::fabs(std::sin(e.anim_phase)) * 0.065f
+                        : std::sin(e.anim_phase) * 0.012f;
+                    const float attack_phase = clampf(1.0f - e.attack_anim_timer / 0.45f, 0.0f, 1.0f);
+                    const float attack_lean = (e.attack_anim_timer > 0.0f)
+                        ? std::sin(attack_phase * PI_F) * 8.0f : 0.0f;
+                    const float roll = std::sin(e.anim_phase) * (is_moving ? 2.4f : 0.45f);
+                    e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y + bob, 0.0f));
+                    e.anim_node->setRotation(irr::core::vector3df(-attack_lean, yaw_deg, roll));
+                } else {
+                    e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y, 0.0f));
+                    e.anim_node->setRotation(irr::core::vector3df(0.0f, yaw_deg, 0.0f));
+                }
             }
             if (e.hit_flash_timer <= 0.0f && e.attack_anim_timer <= 0.0f) {
                 play_enemy_clip(e, is_moving ? "move" : "idle");
@@ -1875,7 +1912,8 @@ void GameWorld::update_enemies_and_culling(float delta) {
                                 const float desired_h = e.target_height * e.tier_scale;
                                 const float sc = desired_h / std::max(0.05f, it_ma->second.height);
                                 e.anim_node->setScale(irr::core::vector3df(sc));
-                                e.anim_node->setPosition(irr::core::vector3df(0.0f, (-it_ma->second.min_y * sc) + e.hover_offset, 0.0f));
+                                e.model_base_y = (-it_ma->second.min_y * sc) + e.hover_offset;
+                                e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y, 0.0f));
                                 e.anim_node->setRotation(irr::core::vector3df(0.0f, e.model_yaw * (180.0f / PI_F) + 180.0f, 0.0f));
                                 e.anim_node->setTransitionTime(0.14f);
                                 play_enemy_clip(e, "idle", 1.0f, true);
@@ -2131,7 +2169,7 @@ void GameWorld::cast_skull() {
     const float dmg = m_spell_power * 1.15f * (is_crit ? 1.75f : 1.0f);
     if (is_crit && target_idx >= 0) {
         char buf[96];
-        std::snprintf(buf, sizeof(buf), "Крит! Синий череп (%d)", static_cast<int>(std::lround(dmg)));
+        snprintf(buf, sizeof(buf), "Крит! Синий череп (%d)", static_cast<int>(std::lround(dmg)));
         push_toast(buf);
         push_log(std::string("[Бой] ") + buf, "combat");
     }
@@ -2160,7 +2198,7 @@ void GameWorld::cast_bone_blast() {
     }
     if (is_crit && hit_total > 0.0f) {
         char buf[96];
-        std::snprintf(buf, sizeof(buf), "Крит! Костяной взрыв (%d)", static_cast<int>(std::lround(dmg)));
+        snprintf(buf, sizeof(buf), "Крит! Костяной взрыв (%d)", static_cast<int>(std::lround(dmg)));
         push_toast(buf);
         push_log(std::string("[Бой] ") + buf, "combat");
     }
@@ -2289,7 +2327,7 @@ void GameWorld::award_xp(int amount) {
         apply_player_stats(true);
         if (m_audio) m_audio->play_level_up();
         char buf[96];
-        std::snprintf(buf, sizeof(buf), "Новый уровень %d! +1 очко талантов [N]", m_player_level);
+        snprintf(buf, sizeof(buf), "Новый уровень %d! +1 очко талантов [N]", m_player_level);
         push_toast(buf);
         push_log(std::string("[Система] Достигнут уровень ") + std::to_string(m_player_level) + "!", "system");
     }
@@ -2543,7 +2581,7 @@ void GameWorld::respec_talents() {
     const int cost = get_respec_cost();
     if (m_player_gold < cost) {
         char buf[96];
-        std::snprintf(buf, sizeof(buf), "Недостаточно золота для сброса (%d зол.)!", cost);
+        snprintf(buf, sizeof(buf), "Недостаточно золота для сброса (%d зол.)!", cost);
         push_toast(buf);
         return;
     }
@@ -2554,7 +2592,7 @@ void GameWorld::respec_talents() {
     if (cost == 0) push_toast("Таланты сброшены!");
     else {
         char buf[96];
-        std::snprintf(buf, sizeof(buf), "Таланты сброшены (-%d зол.)", cost);
+        snprintf(buf, sizeof(buf), "Таланты сброшены (-%d зол.)", cost);
         push_toast(buf);
     }
     apply_player_stats(false);
@@ -2842,7 +2880,7 @@ void GameWorld::equip_or_use_item(int inv_idx) {
         sync_inventory_size();
         if (m_audio) m_audio->play_loot();
         char buf[96];
-        std::snprintf(buf, sizeof(buf), "Надета сумка +%d яч. (всего %d)", m_bag_slots[static_cast<size_t>(empty_bag)].bag_capacity, get_inventory_capacity());
+        snprintf(buf, sizeof(buf), "Надета сумка +%d яч. (всего %d)", m_bag_slots[static_cast<size_t>(empty_bag)].bag_capacity, get_inventory_capacity());
         push_toast(buf);
         return;
     }
@@ -2995,7 +3033,7 @@ void GameWorld::sell_all_junk() {
     m_player_gold += gained;
     if (m_audio) m_audio->play_loot();
     char buf[96];
-    std::snprintf(buf, sizeof(buf), "Продано %d вещей (+%d зол.)", cnt, gained);
+    snprintf(buf, sizeof(buf), "Продано %d вещей (+%d зол.)", cnt, gained);
     push_toast(buf);
 }
 

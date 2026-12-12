@@ -381,7 +381,7 @@ irr::video::ITexture* GameHUD::get_talent_backdrop_texture() {
 
 irr::video::ITexture* GameHUD::get_item_icon(const std::string& icon_key, irr::video::SColor accent) {
     char buf[128];
-    std::snprintf(buf, sizeof(buf), "item_%s_%08X", icon_key.c_str(), accent.color);
+    snprintf(buf, sizeof(buf), "item_%s_%08X", icon_key.c_str(), accent.color);
     const std::string key(buf);
     auto it = m_tex_cache.find(key);
     if (it != m_tex_cache.end()) return it->second;
@@ -778,7 +778,7 @@ void GameHUD::render_world_nameplates(int sw, int sh) {
             const irr::core::position2di sp = coll->getScreenCoordinatesFrom3DPosition(np_pos, cam);
             if (sp.X > -80 && sp.X < sw + 80 && sp.Y > 10 && sp.Y < sh - 20) {
                 char buf[64];
-                std::snprintf(buf, sizeof(buf), "Некромант\n<Ур. %d>", m_world->get_level());
+                snprintf(buf, sizeof(buf), "Некромант\n<Ур. %d>", m_world->get_level());
                 const std::vector<std::string> lines = split_lines(buf);
                 draw_text(m_font_14, lines[0], make_rect(sp.X - 90, sp.Y - 30, 180, 16), color_f(0.32f, 0.96f, 0.56f), true, true, true);
                 draw_text(m_font_11, lines[1], make_rect(sp.X - 90, sp.Y - 15, 180, 14), color_f(0.68f, 0.96f, 0.78f), true, true, true);
@@ -820,7 +820,7 @@ void GameHUD::render_world_nameplates(int sw, int sh) {
 
         const bool is_sel = (sel && sel->id == e.id);
         char lbl[96];
-        std::snprintf(lbl, sizeof(lbl), "%s <Ур. %d>", e.enemy_name.c_str(), e.mob_level);
+        snprintf(lbl, sizeof(lbl), "%s <Ур. %d>", e.enemy_name.c_str(), e.mob_level);
         const irr::video::SColor name_col = (e.is_boss || e.is_miniboss) ? color_f(1.0f, 0.78f, 0.24f) : color_f(0.98f, 0.42f, 0.36f);
         draw_text(m_font_11, lbl, make_rect(sp.X - 110, sp.Y - 22, 220, 14), name_col, true, true, true);
 
@@ -859,15 +859,15 @@ void GameHUD::render_player_and_target_frames(int, int) {
 
     char name_buf[96];
     if (m_world->get_level() >= m_world->get_max_level()) {
-        std::snprintf(name_buf, sizeof(name_buf), "Некромант *");
+        snprintf(name_buf, sizeof(name_buf), "Некромант *");
     } else {
-        std::snprintf(name_buf, sizeof(name_buf), "Некромант · Убито: %d", m_world->get_kills());
+        snprintf(name_buf, sizeof(name_buf), "Некромант · Убито: %d", m_world->get_kills());
     }
     draw_text(m_font_14, name_buf, make_rect(88, 20, 194, 18), color_f(0.98f, 0.86f, 0.44f), false, true);
 
     char hp_buf[64], mp_buf[64];
-    std::snprintf(hp_buf, sizeof(hp_buf), "%d / %d", static_cast<int>(std::lround(m_world->get_hp())), static_cast<int>(std::lround(m_world->get_max_hp())));
-    std::snprintf(mp_buf, sizeof(mp_buf), "%d / %d", static_cast<int>(std::lround(m_world->get_mana())), static_cast<int>(std::lround(m_world->get_max_mana())));
+    snprintf(hp_buf, sizeof(hp_buf), "%d / %d", static_cast<int>(std::lround(m_world->get_hp())), static_cast<int>(std::lround(m_world->get_max_hp())));
+    snprintf(mp_buf, sizeof(mp_buf), "%d / %d", static_cast<int>(std::lround(m_world->get_mana())), static_cast<int>(std::lround(m_world->get_max_mana())));
 
     draw_bar(make_rect(88, 41, 192, 19), m_world->get_hp() / std::max(1.0f, m_world->get_max_hp()),
              color_f(0.14f, 0.72f, 0.24f), color_f(0.05f, 0.07f, 0.11f, 0.92f), color_f(0.32f, 0.46f, 0.34f), hp_buf, m_font_11);
@@ -894,7 +894,7 @@ void GameHUD::render_player_and_target_frames(int, int) {
         }
 
         char thp_buf[64];
-        std::snprintf(thp_buf, sizeof(thp_buf), "%d / %d", static_cast<int>(std::lround(std::max(0.0f, tgt->hp))),
+        snprintf(thp_buf, sizeof(thp_buf), "%d / %d", static_cast<int>(std::lround(std::max(0.0f, tgt->hp))),
                       static_cast<int>(std::lround(std::max(1.0f, tgt->max_hp))));
         draw_bar(make_rect(314, 46, 190, 22), std::max(0.0f, tgt->hp) / std::max(1.0f, tgt->max_hp),
                  color_f(0.80f, 0.16f, 0.18f), color_f(0.06f, 0.04f, 0.06f, 0.92f), color_f(0.50f, 0.24f, 0.24f), thp_buf, m_font_11);
@@ -915,12 +915,12 @@ void GameHUD::render_player_and_target_frames(int, int) {
     if (m_world->is_bone_shield_active()) buffs_str += "Щит кости ";
     if (m_world->get_scroll_power_timer() > 0.2f) {
         char b[48];
-        std::snprintf(b, sizeof(b), "Мощь: %dc ", static_cast<int>(std::ceil(m_world->get_scroll_power_timer())));
+        snprintf(b, sizeof(b), "Мощь: %dc ", static_cast<int>(std::ceil(m_world->get_scroll_power_timer())));
         buffs_str += b;
     }
     if (m_world->get_scroll_armor_timer() > 0.2f) {
         char b[48];
-        std::snprintf(b, sizeof(b), "Броня: %dc ", static_cast<int>(std::ceil(m_world->get_scroll_armor_timer())));
+        snprintf(b, sizeof(b), "Броня: %dc ", static_cast<int>(std::ceil(m_world->get_scroll_armor_timer())));
         buffs_str += b;
     }
     const int ap_h = buffs_str.empty() ? 58 : 74;
@@ -932,10 +932,10 @@ void GameHUD::render_player_and_target_frames(int, int) {
     draw_icon(get_portrait_texture("lich"), make_rect(38, 110, 32, 32));
 
     char a1[80], a2[96], a3[96];
-    std::snprintf(a1, sizeof(a1), "Армия тьмы: %d/%d (макс. 18)", m_world->get_army_count(), caps.total);
-    std::snprintf(a2, sizeof(a2), "Скелеты: %d · Танки: %d/2 · Маги: %d/5 · Арбалеты: %d/5",
+    snprintf(a1, sizeof(a1), "Армия тьмы: %d/%d (макс. 18)", m_world->get_army_count(), caps.total);
+    snprintf(a2, sizeof(a2), "Скелеты: %d · Танки: %d/2 · Маги: %d/5 · Арбалеты: %d/5",
                   caps.minion, caps.tank, caps.mage, caps.crossbow);
-    std::snprintf(a3, sizeof(a3), "Инт: %d · Вын: %d · Магия: %d · Броня: %d · Крит: %d%%",
+    snprintf(a3, sizeof(a3), "Инт: %d · Вын: %d · Магия: %d · Броня: %d · Крит: %d%%",
                   st.intellect, st.stamina, static_cast<int>(std::lround(st.spell_power)), st.armor, st.crit_pct);
 
     draw_text(m_font_14, a1, make_rect(80, 103, 274, 16), color_f(0.28f, 0.88f, 0.68f));
@@ -972,7 +972,7 @@ void GameHUD::render_minimap(int sw, int) {
     localtime_r(&now, &tm_now);
 #endif
     char clk[16];
-    std::snprintf(clk, sizeof(clk), "%02d:%02d", tm_now.tm_hour, tm_now.tm_min);
+    snprintf(clk, sizeof(clk), "%02d:%02d", tm_now.tm_hour, tm_now.tm_min);
     const irr::core::recti clk_box(x0 + 76, 199, x0 + 76 + 56, 199 + 20);
     draw_panel(clk_box, color_f(0.07f, 0.08f, 0.12f, 0.96f), color_f(0.78f, 0.62f, 0.28f), 1);
     draw_text(m_font_11, clk, clk_box, color_f(0.95f, 0.90f, 0.72f), true, true);
@@ -999,7 +999,7 @@ void GameHUD::render_minimap(int sw, int) {
     char pbuf[96];
     const irr::s32 fps_val = m_driver ? m_driver->getFPS() : 0;
     const irr::u32 prim_val = m_driver ? m_driver->getPrimitiveCountDrawn() : 0;
-    std::snprintf(pbuf, sizeof(pbuf), "%d FPS · %uK Прим. · %zu Актив.",
+    snprintf(pbuf, sizeof(pbuf), "%d FPS · %uK Прим. · %zu Актив.",
                   fps_val, prim_val / 1000u, m_world->get_active_enemy_indices().size());
     draw_text(m_font_11, pbuf, perf_box, color_f(0.76f, 0.86f, 0.92f), true, true);
 }
@@ -1225,8 +1225,8 @@ void GameHUD::render_action_bar(int sw, int sh) {
         if (cd > 0.05f) {
             m_driver->draw2DRectangle(color_f(0.02f, 0.03f, 0.06f, 0.72f), sr);
             char cdb[16];
-            if (cd < 1.0f) std::snprintf(cdb, sizeof(cdb), "%.1f", cd);
-            else std::snprintf(cdb, sizeof(cdb), "%d", static_cast<int>(std::ceil(cd)));
+            if (cd < 1.0f) snprintf(cdb, sizeof(cdb), "%.1f", cd);
+            else snprintf(cdb, sizeof(cdb), "%d", static_cast<int>(std::ceil(cd)));
             draw_text(m_font_18, cdb, sr, color_f(0.99f, 0.85f, 0.35f), true, true);
         } else if (locked) {
             m_driver->draw2DRectangle(color_f(0.02f, 0.03f, 0.06f, 0.72f), sr);
@@ -1246,12 +1246,12 @@ void GameHUD::render_action_bar(int sw, int sh) {
     m_blocking_rects.push_back(xp_rect);
     if (m_world->get_level() >= m_world->get_max_level()) {
         char xb[64];
-        std::snprintf(xb, sizeof(xb), "Уровень %d (Макс.)", m_world->get_max_level());
+        snprintf(xb, sizeof(xb), "Уровень %d (Макс.)", m_world->get_max_level());
         draw_bar(xp_rect, 1.0f, color_f(0.58f, 0.24f, 0.86f), color_f(0.04f, 0.04f, 0.07f, 0.94f),
                  color_f(0.56f, 0.46f, 0.28f), xb, m_font_11);
     } else {
         char xb[64];
-        std::snprintf(xb, sizeof(xb), "Опыт: %d / %d", m_world->get_xp(), m_world->get_xp_next());
+        snprintf(xb, sizeof(xb), "Опыт: %d / %d", m_world->get_xp(), m_world->get_xp_next());
         const float frac = static_cast<float>(m_world->get_xp()) / static_cast<float>(std::max(1, m_world->get_xp_next()));
         draw_bar(xp_rect, frac, color_f(0.58f, 0.24f, 0.86f), color_f(0.04f, 0.04f, 0.07f, 0.94f),
                  color_f(0.56f, 0.46f, 0.28f), xb, m_font_11);
@@ -1261,7 +1261,7 @@ void GameHUD::render_action_bar(int sw, int sh) {
 void GameHUD::render_micro_menu(int sw, int sh) {
     // Gold plaque above micro-menu
     char gbuf[48];
-    std::snprintf(gbuf, sizeof(gbuf), "%d золотых", m_world->get_gold());
+    snprintf(gbuf, sizeof(gbuf), "%d золотых", m_world->get_gold());
     const irr::core::recti gpill(sw - 168, sh - 86, sw - 14, sh - 60);
     draw_panel(gpill, color_f(0.05f, 0.06f, 0.09f, 0.92f), color_f(0.76f, 0.60f, 0.24f), 1);
     draw_text(m_font_11, gbuf, gpill, color_f(0.99f, 0.86f, 0.34f), true, true);
@@ -1319,7 +1319,7 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
     draw_panel(make_rect(lp_x, lp_y, lp_w, lp_h), color_f(0.04f, 0.05f, 0.09f, 0.96f), color_f(0.45f, 0.38f, 0.24f), 2);
 
     char banner[64];
-    std::snprintf(banner, sizeof(banner), "НЕКРОМАНТ - УРОВЕНЬ %d", m_world->get_level());
+    snprintf(banner, sizeof(banner), "НЕКРОМАНТ - УРОВЕНЬ %d", m_world->get_level());
     draw_text(m_font_14, banner, make_rect(lp_x, lp_y + 8, lp_w, 22), color_f(0.95f, 0.80f, 0.42f), true, true);
 
     const auto& eq = m_world->get_equipped_gear();
@@ -1387,11 +1387,11 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
     const PlayerStatsSummary& st = m_world->get_stats_summary();
     const SquadCaps caps = m_world->compute_squad_caps();
     char sb1[64], sb2[64], sb3[64], sb4[64];
-    std::snprintf(sb1, sizeof(sb1), "Интеллект: %d  ·  Выносл.: %d", st.intellect, st.stamina);
-    std::snprintf(sb2, sizeof(sb2), "Сила закл.: %d  ·  Броня: %d", static_cast<int>(std::lround(st.spell_power)), st.armor);
-    std::snprintf(sb3, sizeof(sb3), "Крит: %d%%  ·  ОЗ: %d / МП: %d", st.crit_pct,
+    snprintf(sb1, sizeof(sb1), "Интеллект: %d  ·  Выносл.: %d", st.intellect, st.stamina);
+    snprintf(sb2, sizeof(sb2), "Сила закл.: %d  ·  Броня: %d", static_cast<int>(std::lround(st.spell_power)), st.armor);
+    snprintf(sb3, sizeof(sb3), "Крит: %d%%  ·  ОЗ: %d / МП: %d", st.crit_pct,
                   static_cast<int>(std::lround(m_world->get_max_hp())), static_cast<int>(std::lround(m_world->get_max_mana())));
-    std::snprintf(sb4, sizeof(sb4), "Макс. армия: %d (вещи: +%d)", caps.total, st.max_minions_bonus);
+    snprintf(sb4, sizeof(sb4), "Макс. армия: %d (вещи: +%d)", caps.total, st.max_minions_bonus);
     draw_text(m_font_11, sb1, make_rect(st_box.UpperLeftCorner.X + 4, st_box.UpperLeftCorner.Y + 6, st_box.getWidth() - 8, 18), color_f(0.92f, 0.94f, 0.98f), true, true);
     draw_text(m_font_11, sb2, make_rect(st_box.UpperLeftCorner.X + 4, st_box.UpperLeftCorner.Y + 26, st_box.getWidth() - 8, 18), color_f(0.92f, 0.94f, 0.98f), true, true);
     draw_text(m_font_11, sb3, make_rect(st_box.UpperLeftCorner.X + 4, st_box.UpperLeftCorner.Y + 46, st_box.getWidth() - 8, 18), color_f(0.84f, 0.92f, 0.98f), true, true);
@@ -1414,7 +1414,7 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
 
     draw_text(m_font_14, "Рюкзак · Дополнительные сумки (8 яч.)", make_rect(rp_x + 12, rp_y + 8, 360, 20), color_f(0.95f, 0.80f, 0.42f));
     char cap_b[48];
-    std::snprintf(cap_b, sizeof(cap_b), "Занято: %d / %zu яч.", used_count, inv.size());
+    snprintf(cap_b, sizeof(cap_b), "Занято: %d / %zu яч.", used_count, inv.size());
     draw_text(m_font_14, cap_b, make_rect(rp_x + rp_w - 180, rp_y + 8, 168, 20), color_f(0.18f, 0.85f, 0.76f), true, true);
 
     const auto& bags = m_world->get_bag_slots();
@@ -1537,7 +1537,7 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
         const irr::video::SColor rc = LootSystem::get_rarity_color(sel_item->rarity);
         draw_text(m_font_14, sel_item->name, make_rect(insp.UpperLeftCorner.X + 10, insp.UpperLeftCorner.Y + 8, 420, 20), rc);
         char sub[128];
-        std::snprintf(sub, sizeof(sub), "%s · %s · Ур. %d · Цена: %d зол.",
+        snprintf(sub, sizeof(sub), "%s · %s · Ур. %d · Цена: %d зол.",
                       LootSystem::get_rarity_label(sel_item->rarity).c_str(),
                       LootSystem::get_slot_label(sel_item->slot).c_str(),
                       sel_item->item_level, sel_item->gold_value);
@@ -1557,7 +1557,7 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
             else if (m_selected_source == "bag" && m_selected_bag_idx >= 0) m_world->unequip_bag(m_selected_bag_idx);
         });
         char sell_cap[48];
-        std::snprintf(sell_cap, sizeof(sell_cap), "Продать (+%d)", sel_item->gold_value);
+        snprintf(sell_cap, sizeof(sell_cap), "Продать (+%d)", sel_item->gold_value);
         make_button(make_rect(insp.LowerRightCorner.X - 150, insp.UpperLeftCorner.Y + 41, 140, 28), sell_cap, color_f(0.96f, 0.72f, 0.24f),
                     [this]() { if (m_selected_source == "inv") m_world->sell_item(m_selected_inv_idx); },
                     nullptr, m_selected_source != "inv");
@@ -1573,7 +1573,7 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
 
     // Gold footer
     char gstr[48];
-    std::snprintf(gstr, sizeof(gstr), "%d зол.", m_world->get_gold());
+    snprintf(gstr, sizeof(gstr), "%d зол.", m_world->get_gold());
     const irr::core::recti gf(rp_x + rp_w - 130, rp_y + rp_h - 36, rp_x + rp_w - 10, rp_y + rp_h - 8);
     draw_panel(gf, color_f(0.06f, 0.07f, 0.11f, 0.96f), color_f(0.76f, 0.58f, 0.22f), 1);
     draw_text(m_font_14, gstr, gf, color_f(0.99f, 0.84f, 0.32f), true, true);
@@ -1617,7 +1617,7 @@ void GameHUD::render_modal_talents(int sw, int sh) {
     // 3 Branch tabs
     for (int b = 0; b < 3; ++b) {
         char tb[64];
-        std::snprintf(tb, sizeof(tb), "%s (%d)", branch_titles[b], spent[b]);
+        snprintf(tb, sizeof(tb), "%s (%d)", branch_titles[b], spent[b]);
         const bool sel = (m_talent_tab == b);
         make_button(make_rect(x0 + 14 + b * 214, y0 + 62, 208, 30), tb,
                     sel ? color_f(0.86f, 0.68f, 0.26f) : color_f(0.36f, 0.32f, 0.24f),
@@ -1713,7 +1713,7 @@ void GameHUD::render_modal_talents(int sw, int sh) {
 
         // Rank badge
         char rb[16];
-        std::snprintf(rb, sizeof(rb), "%d/%d", cur, td.max_rank);
+        snprintf(rb, sizeof(rb), "%d/%d", cur, td.max_rank);
         const irr::core::recti rbox(p.X + node_w - 30, p.Y + node_h - 16, p.X + node_w + 2, p.Y + node_h + 2);
         draw_panel(rbox, color_f(0.03f, 0.04f, 0.07f, 0.96f), bd, 1);
         draw_text(m_font_11, rb, rbox, (cur >= td.max_rank) ? color_f(0.99f, 0.85f, 0.35f) : (can_learn ? color_f(0.32f, 0.96f, 0.56f) : color_f(0.86f, 0.90f, 0.94f)), true, true);
@@ -1738,14 +1738,14 @@ void GameHUD::render_modal_talents(int sw, int sh) {
     std::string rtxt = "Сбросить";
     if (respec_c > 0) {
         char rb[48];
-        std::snprintf(rb, sizeof(rb), "Сбросить (%d зол.)", respec_c);
+        snprintf(rb, sizeof(rb), "Сбросить (%d зол.)", respec_c);
         rtxt = rb;
     }
     make_button(make_rect(x0 + 14, fy, 165, 30), rtxt, color_f(0.76f, 0.28f, 0.22f),
                 [this]() { m_world->respec_talents(); });
 
     char pstr[96];
-    std::snprintf(pstr, sizeof(pstr), "Очков талантов: %d · Армия: %d/%d (Ур. %d)",
+    snprintf(pstr, sizeof(pstr), "Очков талантов: %d · Армия: %d/%d (Ур. %d)",
                   pts, m_world->get_army_count(), m_world->compute_squad_caps().total, plvl);
     draw_text(m_font_14, pstr, make_rect(x0 + 185, fy, w - 325, 30), color_f(0.99f, 0.85f, 0.36f), true, true);
 
@@ -1778,7 +1778,7 @@ void GameHUD::render_modal_world_map(int sw, int sh) {
     for (size_t i = 0; i < specs.size(); ++i) {
         const auto& sp = specs[i];
         char lb[64];
-        std::snprintf(lb, sizeof(lb), "%d. %s", sp.level, sp.biome_name.c_str());
+        snprintf(lb, sizeof(lb), "%d. %s", sp.level, sp.biome_name.c_str());
         const int z_lvl = sp.level;
         make_button(make_rect(tx, y0 + 132 + static_cast<int>(i) * 42, 244, 36), lb, sp.accent, [this, z_lvl]() {
             m_world->teleport_to_zone(z_lvl);
@@ -1803,7 +1803,7 @@ void GameHUD::render_modal_shop(int sw, int sh) {
     draw_text(m_font_18, "Лавка Интенданта Моргрейна", make_rect(x0 + 16, y0 + 12, 460, 28), color_f(0.99f, 0.85f, 0.42f));
     const int gold = m_world->get_gold();
     char gb[48];
-    std::snprintf(gb, sizeof(gb), "Золото: %d", gold);
+    snprintf(gb, sizeof(gb), "Золото: %d", gold);
     draw_text(m_font_14, gb, make_rect(x0 + w - 280, y0 + 14, 140, 24), color_f(0.99f, 0.86f, 0.30f), true, true);
     make_button(make_rect(x0 + w - 124, y0 + 12, 108, 30), "Закрыть [" + key_short(m_keybinds.shop_win) + "]",
                 color_f(0.94f, 0.27f, 0.27f), [this]() { m_modal = HudModal::None; });
@@ -1842,7 +1842,7 @@ void GameHUD::render_modal_shop(int sw, int sh) {
                 draw_text(m_font_11, LootSystem::get_slot_label(item.slot) + " · " + replace_newlines(LootSystem::format_item_stats(item), ", "),
                           make_rect(cx + 52, cy + 32, 236, 22), color_f(0.84f, 0.90f, 0.94f));
                 char pbuf[32];
-                std::snprintf(pbuf, sizeof(pbuf), "Купить\n%d зол.", item.buy_price);
+                snprintf(pbuf, sizeof(pbuf), "Купить\n%d зол.", item.buy_price);
                 const int sidx = static_cast<int>(i);
                 make_button(make_rect(cx + 296, cy + 12, 92, 40), pbuf, color_f(0.96f, 0.74f, 0.24f),
                             [this, sidx]() { m_world->buy_merchant_item(sidx); }, m_font_11, gold < item.buy_price);
@@ -1869,7 +1869,7 @@ void GameHUD::render_modal_shop(int sw, int sh) {
             draw_text(m_font_14, sample.name, make_rect(cx + 52, cy + 8, 236, 20), rc);
             draw_text(m_font_11, sample.desc, make_rect(cx + 52, cy + 32, 236, 22), color_f(0.84f, 0.90f, 0.94f));
             char pbuf[32];
-            std::snprintf(pbuf, sizeof(pbuf), "Купить\n%d зол.", sample.buy_price);
+            snprintf(pbuf, sizeof(pbuf), "Купить\n%d зол.", sample.buy_price);
             make_button(make_rect(cx + 296, cy + 12, 92, 40), pbuf, rc,
                         [this, eff]() { m_world->buy_consumable(eff); }, m_font_11, gold < sample.buy_price);
         }
@@ -1898,8 +1898,8 @@ void GameHUD::render_modal_shop(int sw, int sh) {
                       make_rect(card.UpperLeftCorner.X + 50, cy + 28, 510, 18), color_f(0.75f, 0.88f, 0.78f));
             const int cost = LootSystem::get_upgrade_cost(item);
             char ub[48];
-            if (item.upgrade_level >= 3) std::snprintf(ub, sizeof(ub), "Макс. (+3)");
-            else std::snprintf(ub, sizeof(ub), "Заточить +%d (%d зол.)", item.upgrade_level + 1, cost);
+            if (item.upgrade_level >= 3) snprintf(ub, sizeof(ub), "Макс. (+3)");
+            else snprintf(ub, sizeof(ub), "Заточить +%d (%d зол.)", item.upgrade_level + 1, cost);
             make_button(make_rect(card.LowerRightCorner.X - 178, cy + 10, 168, 34), ub, color_f(0.98f, 0.76f, 0.24f),
                         [this, sid]() { m_world->upgrade_equipped(sid); }, m_font_11, item.upgrade_level >= 3 || gold < cost);
         }
@@ -1937,7 +1937,7 @@ void GameHUD::render_modal_shop(int sw, int sh) {
             draw_text(m_font_11, replace_newlines(LootSystem::format_item_stats(item), " · "),
                       make_rect(card.UpperLeftCorner.X + 50, cy + 28, 520, 18), color_f(0.75f, 0.80f, 0.86f));
             char sb[48];
-            std::snprintf(sb, sizeof(sb), "Продать (+%d зол.)", item.gold_value);
+            snprintf(sb, sizeof(sb), "Продать (+%d зол.)", item.gold_value);
             make_button(make_rect(card.LowerRightCorner.X - 160, cy + 10, 150, 34), sb, color_f(0.96f, 0.72f, 0.24f),
                         [this, idx]() { m_world->sell_item(idx); });
         }
@@ -1986,18 +1986,18 @@ void GameHUD::render_modal_settings(int sw, int sh) {
         draw_text(m_font_14, "Пресет качества (для 60 FPS рекомендуется Среднее или Низкое):",
                   make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 14, 590, 22), color_f(0.86f, 0.90f, 0.96f));
         make_button(make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 46, 188, 34), "Низкое (Макс. FPS)", color_f(0.28f, 0.84f, 0.50f),
-                    [apply_gfx]() { apply_gfx("low", 52.0f, false, 30); });
+                    [apply_gfx]() { apply_gfx("low", 52.0f, false, 120); });
         make_button(make_rect(body.UpperLeftCorner.X + 216, body.UpperLeftCorner.Y + 46, 188, 34), "Среднее (Баланс)", color_f(0.22f, 0.74f, 0.97f),
                     [apply_gfx]() { apply_gfx("medium", 68.0f, false, 60); });
         make_button(make_rect(body.UpperLeftCorner.X + 416, body.UpperLeftCorner.Y + 46, 188, 34), "Высокое (Красота)", color_f(0.96f, 0.62f, 0.04f),
-                    [apply_gfx]() { apply_gfx("high", 110.0f, true, 120); });
+                    [apply_gfx]() { apply_gfx("high", 88.0f, true, 60); });
 
         draw_text(m_font_14, "Дальность прорисовки:", make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 106, 200, 24), color_f(0.88f, 0.92f, 0.96f));
         m_dist_slider_rect = make_rect(body.UpperLeftCorner.X + 224, body.UpperLeftCorner.Y + 108, 310, 20);
         draw_bar(m_dist_slider_rect, (m_render_dist - 55.0f) / (160.0f - 55.0f),
                  color_f(0.22f, 0.74f, 0.97f), color_f(0.06f, 0.08f, 0.12f), color_f(0.42f, 0.48f, 0.58f), "", nullptr);
         char db[24];
-        std::snprintf(db, sizeof(db), "%d м", static_cast<int>(std::lround(m_render_dist)));
+        snprintf(db, sizeof(db), "%d м", static_cast<int>(std::lround(m_render_dist)));
         draw_text(m_font_14, db, make_rect(body.UpperLeftCorner.X + 544, body.UpperLeftCorner.Y + 106, 60, 24), color_f(0.95f, 0.90f, 0.72f));
 
         const std::string sh_txt = std::string(m_shadows_on ? "[V] " : "[ ] ") + "Включить динамические тени (снижает FPS)";
@@ -2028,14 +2028,14 @@ void GameHUD::render_modal_settings(int sw, int sh) {
         m_music_slider_rect = make_rect(body.UpperLeftCorner.X + 216, body.UpperLeftCorner.Y + 82, 320, 20);
         draw_bar(m_music_slider_rect, m_music_vol, color_f(0.18f, 0.83f, 0.75f), color_f(0.06f, 0.08f, 0.12f), color_f(0.42f, 0.48f, 0.58f), "", nullptr);
         char mb[24];
-        std::snprintf(mb, sizeof(mb), "%d%%", static_cast<int>(std::lround(m_music_vol * 100.0f)));
+        snprintf(mb, sizeof(mb), "%d%%", static_cast<int>(std::lround(m_music_vol * 100.0f)));
         draw_text(m_font_14, mb, make_rect(body.UpperLeftCorner.X + 546, body.UpperLeftCorner.Y + 80, 60, 24), color_f(0.95f, 0.90f, 0.72f));
 
         draw_text(m_font_14, "Громкость эффектов:", make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 132, 190, 24), color_f(0.88f, 0.92f, 0.96f));
         m_sfx_slider_rect = make_rect(body.UpperLeftCorner.X + 216, body.UpperLeftCorner.Y + 134, 320, 20);
         draw_bar(m_sfx_slider_rect, m_sfx_vol, color_f(0.96f, 0.72f, 0.24f), color_f(0.06f, 0.08f, 0.12f), color_f(0.42f, 0.48f, 0.58f), "", nullptr);
         char sb[24];
-        std::snprintf(sb, sizeof(sb), "%d%%", static_cast<int>(std::lround(m_sfx_vol * 100.0f)));
+        snprintf(sb, sizeof(sb), "%d%%", static_cast<int>(std::lround(m_sfx_vol * 100.0f)));
         draw_text(m_font_14, sb, make_rect(body.UpperLeftCorner.X + 546, body.UpperLeftCorner.Y + 132, 60, 24), color_f(0.95f, 0.90f, 0.72f));
     } else {
         struct KbRow { std::string act; std::string lbl; irr::EKEY_CODE* ptr; };
@@ -2045,7 +2045,7 @@ void GameHUD::render_modal_settings(int sw, int sh) {
             const std::string& aid = m_slot_abilities[static_cast<size_t>(i)];
             const std::string full = defs.count(aid) ? defs.at(aid).full_name : aid;
             char lb[96];
-            std::snprintf(lb, sizeof(lb), "Слот %d (%s)", i + 1, full.c_str());
+            snprintf(lb, sizeof(lb), "Слот %d (%s)", i + 1, full.c_str());
             rows.push_back({"slot_" + std::to_string(i), lb, &m_keybinds.bar_keys[static_cast<size_t>(i)]});
         }
         rows.push_back({"ui_inventory", "Окно персонажа", &m_keybinds.char_win});
@@ -2141,7 +2141,7 @@ void GameHUD::set_item_tooltip(const Item& item, const std::string& source_kind)
     m_tooltip.title_col = m_tooltip.border_col;
     m_tooltip.title = item.name;
     char sub[128];
-    std::snprintf(sub, sizeof(sub), "%s · %s · Ур. %d · Цена: %d зол.",
+    snprintf(sub, sizeof(sub), "%s · %s · Ур. %d · Цена: %d зол.",
                   LootSystem::get_rarity_label(item.rarity).c_str(),
                   LootSystem::get_slot_label(item.slot).c_str(),
                   item.item_level, item.gold_value);
@@ -2152,7 +2152,7 @@ void GameHUD::set_item_tooltip(const Item& item, const std::string& source_kind)
         m_tooltip.hint = (item.kind == "consumable") ? "ПКМ — использовать" : "ПКМ — надеть · ЛКМ — выбрать";
     } else if (source_kind == "shop") {
         char shb[64];
-        std::snprintf(shb, sizeof(shb), "Товар лавки · Цена покупки: %d зол.", item.buy_price);
+        snprintf(shb, sizeof(shb), "Товар лавки · Цена покупки: %d зол.", item.buy_price);
         m_tooltip.hint = shb;
     } else {
         m_tooltip.hint = "ПКМ — снять в сумку";
@@ -2195,8 +2195,8 @@ void GameHUD::set_talent_tooltip(const TalentDef& td, int cur_rank, bool can_lea
     m_tooltip.title_col = color_f(0.99f, 0.98f, 0.94f);
 
     char tbuf[128], sbuf[96];
-    std::snprintf(tbuf, sizeof(tbuf), "%s - Ранг %d/%d", td.name.c_str(), cur_rank, td.max_rank);
-    std::snprintf(sbuf, sizeof(sbuf), "Пассивный талант · Треб. уровень: %d", td.min_level);
+    snprintf(tbuf, sizeof(tbuf), "%s - Ранг %d/%d", td.name.c_str(), cur_rank, td.max_rank);
+    snprintf(sbuf, sizeof(sbuf), "Пассивный талант · Треб. уровень: %d", td.min_level);
     m_tooltip.title = tbuf;
     m_tooltip.sub = sbuf;
     m_tooltip.stats = td.desc;
@@ -2209,14 +2209,14 @@ void GameHUD::set_talent_tooltip(const TalentDef& td, int cur_rank, bool can_lea
         m_tooltip.compare_col = color_f(0.98f, 0.82f, 0.36f);
     } else if (!td.per_rank.empty()) {
         char cb[192];
-        std::snprintf(cb, sizeof(cb), "Следующий ранг (%d/%d):\n%s", cur_rank + 1, td.max_rank, td.per_rank.c_str());
+        snprintf(cb, sizeof(cb), "Следующий ранг (%d/%d):\n%s", cur_rank + 1, td.max_rank, td.per_rank.c_str());
         m_tooltip.compare = cb;
         m_tooltip.compare_col = color_f(0.32f, 0.94f, 0.56f);
     }
 
     if (!td.req_id.empty() && by_id.count(td.req_id)) {
         char rq[96];
-        std::snprintf(rq, sizeof(rq), "Требуется: %s (%d ранг)\n", by_id.at(td.req_id).name.c_str(), td.req_rank);
+        snprintf(rq, sizeof(rq), "Требуется: %s (%d ранг)\n", by_id.at(td.req_id).name.c_str(), td.req_rank);
         m_tooltip.hint += rq;
     }
     if (cur_rank >= td.max_rank) m_tooltip.hint += "Изучен максимальный ранг";
