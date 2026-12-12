@@ -24,12 +24,22 @@ jobs:
       - name: Download Irrlicht 1.8.5 SDK
         shell: pwsh
         run: |
-          $url = "https://sourceforge.net/projects/irrlicht/files/Irrlicht%20SDK/1.8/1.8.5/irrlicht-1.8.5.zip/download"
-          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP/irrlicht.zip"
-          Expand-Archive -Path "$env:RUNNER_TEMP/irrlicht.zip" -DestinationPath "$env:RUNNER_TEMP/irrlicht-sdk" -Force
-          $root = Get-ChildItem "$env:RUNNER_TEMP/irrlicht-sdk" -Directory | Select-Object -First 1
-          if (-not $root) { throw "Irrlicht SDK archive did not contain a root directory." }
+          $zip = "$env:RUNNER_TEMP/irrlicht.zip"
+          $url = "https://downloads.sourceforge.net/project/irrlicht/Irrlicht%20SDK/1.8/1.8.5/irrlicht-1.8.5.zip?use_mirror=gigenet"
+          & curl.exe --location --fail --silent --show-error --retry 3 --output $zip $url
+          if ($LASTEXITCODE -ne 0) { throw "Irrlicht SDK download failed (curl exit code $LASTEXITCODE)." }
+
+          $expectedHash = "effb7beed3985099ce2315a959c639b4973aac8210f61e354475a84105944f3d"
+          $actualHash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $expectedHash) { throw "Irrlicht SDK checksum mismatch. Expected $expectedHash, got $actualHash." }
+
+          $sdkDir = "$env:RUNNER_TEMP/irrlicht-sdk"
+          Expand-Archive -LiteralPath $zip -DestinationPath $sdkDir -Force
+          $header = Get-ChildItem $sdkDir -Recurse -File -Filter irrlicht.h | Select-Object -First 1
+          if (-not $header) { throw "Downloaded archive does not contain irrlicht.h." }
+          $root = $header.Directory.Parent
           "IRRLICHT_ROOT=$($root.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "Verified Irrlicht SDK at $($root.FullName)"
 
       - name: Locate prebuilt Win32 library
         shell: pwsh
