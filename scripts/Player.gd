@@ -83,6 +83,57 @@ var environment_cache_timer: float = 0.0
 var stats_emit_timer: float = 0.0
 var last_stats_snapshot: Vector4 = Vector4(-1.0, -1.0, -1.0, -1.0)
 var spell_effects_enabled: bool = true
+
+static var _skull_bone_mat: StandardMaterial3D
+static var _skull_eye_mat: StandardMaterial3D
+static var _skull_flame_mat: StandardMaterial3D
+static var _skull_cranium_mesh: SphereMesh
+static var _skull_jaw_mesh: BoxMesh
+static var _skull_eye_mesh: SphereMesh
+static var _skull_trail_mesh: CylinderMesh
+
+static func _ensure_skull_resources() -> void:
+	if _skull_bone_mat != null:
+		return
+	_skull_bone_mat = StandardMaterial3D.new()
+	_skull_bone_mat.albedo_color = Color(0.88, 0.95, 1.0)
+	_skull_bone_mat.emission_enabled = true
+	_skull_bone_mat.emission = Color(0.05, 0.52, 0.92)
+	_skull_bone_mat.emission_energy_multiplier = 1.4
+
+	_skull_eye_mat = StandardMaterial3D.new()
+	_skull_eye_mat.albedo_color = Color(0.22, 0.78, 1.0)
+	_skull_eye_mat.emission_enabled = true
+	_skull_eye_mat.emission = Color(0.22, 0.78, 1.0)
+	_skull_eye_mat.emission_energy_multiplier = 2.4
+
+	_skull_flame_mat = StandardMaterial3D.new()
+	_skull_flame_mat.albedo_color = Color(0.15, 0.65, 1.0, 0.78)
+	_skull_flame_mat.emission_enabled = true
+	_skull_flame_mat.emission = Color(0.15, 0.65, 1.0)
+	_skull_flame_mat.emission_energy_multiplier = 2.0
+	_skull_flame_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+
+	_skull_cranium_mesh = SphereMesh.new()
+	_skull_cranium_mesh.radius = 0.28
+	_skull_cranium_mesh.height = 0.56
+	_skull_cranium_mesh.radial_segments = 12
+	_skull_cranium_mesh.rings = 8
+
+	_skull_jaw_mesh = BoxMesh.new()
+	_skull_jaw_mesh.size = Vector3(0.28, 0.16, 0.28)
+
+	_skull_eye_mesh = SphereMesh.new()
+	_skull_eye_mesh.radius = 0.06
+	_skull_eye_mesh.height = 0.12
+	_skull_eye_mesh.radial_segments = 8
+	_skull_eye_mesh.rings = 6
+
+	_skull_trail_mesh = CylinderMesh.new()
+	_skull_trail_mesh.top_radius = 0.02
+	_skull_trail_mesh.bottom_radius = 0.28
+	_skull_trail_mesh.height = 0.95
+	_skull_trail_mesh.radial_segments = 8
 var environment_cache_valid: bool = false
 
 func _ready() -> void:
@@ -236,8 +287,8 @@ func _build_ground_ring() -> void:
 	var torus: TorusMesh = TorusMesh.new()
 	torus.inner_radius = 0.62
 	torus.outer_radius = 0.72
-	torus.rings = 24
-	torus.ring_segments = 6
+	torus.rings = 16
+	torus.ring_segments = 5
 	ring_inst.mesh = torus
 	ring_inst.position = Vector3(0.0, 0.05, 0.0)
 	ring_inst.scale = Vector3(1.0, 0.15, 1.0)
@@ -866,76 +917,43 @@ func _nearest_enemy(max_distance: float) -> ZoneEnemy:
 	return best
 
 func _spawn_blue_skull_projectile(target: ZoneEnemy, target_pos: Vector3, dmg: float) -> void:
-	if not is_inside_tree():
+	if not is_inside_tree() or not spell_effects_enabled:
 		return
-	if not spell_effects_enabled:
+	var scene_root: Node = get_parent()
+	if scene_root == null:
 		return
+	_ensure_skull_resources()
+
 	var skull_root: Node3D = Node3D.new()
-	var bone_mat: StandardMaterial3D = StandardMaterial3D.new()
-	bone_mat.albedo_color = Color(0.88, 0.95, 1.0)
-	bone_mat.emission_enabled = true
-	bone_mat.emission = Color(0.05, 0.52, 0.92)
-	bone_mat.emission_energy_multiplier = 1.4
-
-	var eye_mat: StandardMaterial3D = StandardMaterial3D.new()
-	eye_mat.albedo_color = Color(0.22, 0.78, 1.0)
-	eye_mat.emission_enabled = true
-	eye_mat.emission = Color(0.22, 0.78, 1.0)
-	eye_mat.emission_energy_multiplier = 2.4
-
-	var flame_mat: StandardMaterial3D = StandardMaterial3D.new()
-	flame_mat.albedo_color = Color(0.15, 0.65, 1.0, 0.78)
-	flame_mat.emission_enabled = true
-	flame_mat.emission = Color(0.15, 0.65, 1.0)
-	flame_mat.emission_energy_multiplier = 2.0
-	flame_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-
 	var cranium: MeshInstance3D = MeshInstance3D.new()
-	var sphere: SphereMesh = SphereMesh.new()
-	sphere.radius = 0.28
-	sphere.height = 0.56
-	cranium.mesh = sphere
-	cranium.material_override = bone_mat
+	cranium.mesh = _skull_cranium_mesh
+	cranium.material_override = _skull_bone_mat
 	cranium.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	skull_root.add_child(cranium)
 
 	var jaw: MeshInstance3D = MeshInstance3D.new()
-	var jaw_box: BoxMesh = BoxMesh.new()
-	jaw_box.size = Vector3(0.28, 0.16, 0.28)
-	jaw.mesh = jaw_box
+	jaw.mesh = _skull_jaw_mesh
 	jaw.position = Vector3(0.0, -0.20, 0.10)
-	jaw.material_override = bone_mat
+	jaw.material_override = _skull_bone_mat
 	jaw.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	skull_root.add_child(jaw)
 
-	var eye_mesh: SphereMesh = SphereMesh.new()
-	eye_mesh.radius = 0.06
-	eye_mesh.height = 0.12
-	var eye_sides: Array[int] = [-1, 1]
-	for side: int in eye_sides:
+	for side: int in [-1, 1]:
 		var eye: MeshInstance3D = MeshInstance3D.new()
-		eye.mesh = eye_mesh
+		eye.mesh = _skull_eye_mesh
 		eye.position = Vector3(float(side) * 0.10, 0.04, 0.25)
-		eye.material_override = eye_mat
+		eye.material_override = _skull_eye_mat
 		eye.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		skull_root.add_child(eye)
 
 	var trail: MeshInstance3D = MeshInstance3D.new()
-	var cone: CylinderMesh = CylinderMesh.new()
-	cone.top_radius = 0.02
-	cone.bottom_radius = 0.28
-	cone.height = 0.95
-	trail.mesh = cone
+	trail.mesh = _skull_trail_mesh
 	trail.rotation.x = PI * 0.5
 	trail.position = Vector3(0.0, 0.0, -0.48)
-	trail.material_override = flame_mat
+	trail.material_override = _skull_flame_mat
 	trail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	skull_root.add_child(trail)
 
-	var scene_root: Node = get_parent()
-	if scene_root == null:
-		skull_root.queue_free()
-		return
 	scene_root.add_child(skull_root)
 	var start_pos: Vector3 = global_position + Vector3(0.0, 1.35, 0.0)
 	var end_pos: Vector3 = target_pos + Vector3(0.0, 1.0, 0.0)
