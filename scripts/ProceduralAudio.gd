@@ -68,7 +68,7 @@ func _build_music_stream() -> AudioStreamWAV:
 		var s1: float = sin(sample_phase * root_hz * TAU) * 0.14
 		var s2: float = sin(sample_phase * (root_hz * 1.5) * TAU) * 0.08
 		var s3: float = sin(sample_phase * (root_hz * 1.189) * TAU) * 0.06
-		var sample: int = roundi(clampf((s1 + s2 + s3) * env * 0.45, -1.0, 1.0) * 32767.0)
+		var sample: int = roundi(clampf((s1 + s2 + s3) * env * 0.80, -1.0, 1.0) * 32767.0)
 		var byte_offset: int = frame * 4
 		pcm.encode_s16(byte_offset, sample)
 		pcm.encode_s16(byte_offset + 2, sample)

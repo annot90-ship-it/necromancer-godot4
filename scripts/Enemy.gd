@@ -48,7 +48,6 @@ var model_yaw: float = 0.0
 var velocity: Vector3 = Vector3.ZERO
 
 var visual_pivot: Node3D
-var model_offset: Node3D
 var model_root: Node3D
 var anim_player: AnimationPlayer
 var clip_idle: String = ""
@@ -140,11 +139,8 @@ func _build_visual() -> void:
 		if packed != null:
 			model_root = packed.instantiate() as Node3D
 			if model_root != null:
-				model_offset = Node3D.new()
-				model_offset.name = "ModelScaleOffset"
-				visual_pivot.add_child(model_offset)
-				model_offset.add_child(model_root)
-				_normalize_fbx_model(model_root, model_offset)
+				visual_pivot.add_child(model_root)
+				_normalize_fbx_model(model_root)
 				anim_player = _find_anim(model_root)
 				_map_animations()
 				loaded_ok = true
@@ -157,7 +153,7 @@ func _build_visual() -> void:
 		_build_boss_crown()
 	_build_nameplate_and_hp()
 
-func _normalize_fbx_model(root_node: Node3D, offset_node: Node3D) -> void:
+func _normalize_fbx_model(root_node: Node3D) -> void:
 	var meshes: Array[MeshInstance3D] = []
 	var found: Array[Node] = root_node.find_children("*", "MeshInstance3D", true, false)
 	for child_node in found:
@@ -169,24 +165,7 @@ func _normalize_fbx_model(root_node: Node3D, offset_node: Node3D) -> void:
 	var max_y: float = -999999.0
 	for mi: MeshInstance3D in meshes:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		for surface_idx: int in range(mi.mesh.get_surface_count()):
-			var active_material: Material = mi.get_active_material(surface_idx)
-			if active_material == null:
-				var fallback_mat: StandardMaterial3D = StandardMaterial3D.new()
-				fallback_mat.albedo_color = fallback_color
-				fallback_mat.roughness = 0.78
-				mi.set_surface_override_material(surface_idx, fallback_mat)
-			elif active_material is StandardMaterial3D:
-				var source_mat: StandardMaterial3D = active_material as StandardMaterial3D
-				if source_mat.albedo_texture == null and source_mat.albedo_color.is_equal_approx(Color.WHITE):
-					var material_copy: StandardMaterial3D = source_mat.duplicate() as StandardMaterial3D
-					var has_vertex_colors: bool = (mi.mesh.surface_get_format(surface_idx) & Mesh.ARRAY_FORMAT_COLOR) != 0
-					if has_vertex_colors:
-						material_copy.vertex_color_use_as_albedo = true
-					else:
-						material_copy.albedo_color = fallback_color
-					mi.set_surface_override_material(surface_idx, material_copy)
-		var xf: Transform3D = root_node.transform * _relative_transform(root_node, mi)
+		var xf: Transform3D = _relative_transform(root_node, mi)
 		var aabb: AABB = mi.get_aabb()
 		for corner_idx: int in range(8):
 			var c: Vector3 = xf * aabb.get_endpoint(corner_idx)
@@ -196,12 +175,12 @@ func _normalize_fbx_model(root_node: Node3D, offset_node: Node3D) -> void:
 	var raw_h: float = maxf(0.05, max_y - min_y) if max_y > min_y else 1.5
 	var desired_h: float = target_height * tier_scale
 	var scale_factor: float = desired_h / raw_h
-	offset_node.scale = Vector3.ONE * scale_factor
+	root_node.scale = Vector3.ONE * scale_factor
 
 	if max_y > min_y:
-		offset_node.position.y = (-min_y * scale_factor) + hover_offset
+		root_node.position.y = (-min_y * scale_factor) + hover_offset
 	else:
-		offset_node.position.y = hover_offset
+		root_node.position.y = hover_offset
 
 func _relative_transform(ancestor: Node3D, node: Node3D) -> Transform3D:
 	var xf: Transform3D = Transform3D.IDENTITY
