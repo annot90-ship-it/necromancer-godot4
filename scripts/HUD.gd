@@ -3607,7 +3607,17 @@ func _build_settings_modal(root: Control) -> void:
 		show_toast("Клавиши сброшены по умолчанию")
 	))
 	_rebuild_keybinds_ui()
+	vbox.add_child(_make_button("Применить и сохранить", Vector2(220, 34), Color(0.22, 0.74, 0.97), _apply_settings_now))
 	_set_modal_visible(settings_panel, false)
+
+func _apply_settings_now() -> void:
+	if updating_settings_ui:
+		return
+	display_settings_changed.emit(current_resolution_index, current_borderless_fullscreen)
+	graphics_settings_changed.emit(current_gfx_preset, current_render_dist, current_shadows_on, current_fps_limit)
+	_emit_performance_settings()
+	audio_settings_changed.emit(current_music_vol, current_sfx_vol, current_muted)
+	show_toast("Настройки применены и сохранены")
 
 func set_display_settings(resolution_index: int, borderless_fullscreen: bool) -> void:
 	current_resolution_index = clampi(resolution_index, 0, 3)
@@ -3625,27 +3635,32 @@ func set_display_settings(resolution_index: int, borderless_fullscreen: bool) ->
 				break
 	updating_settings_ui = false
 
+func set_audio_settings(music_vol: float, sfx_vol: float, is_muted: bool) -> void:
+	current_music_vol = clampf(music_vol, 0.0, 1.0)
+	current_sfx_vol = clampf(sfx_vol, 0.0, 1.0)
+	current_muted = is_muted
+	updating_settings_ui = true
+	if music_slider != null:
+		music_slider.value = current_music_vol
+	if music_val_label != null:
+		music_val_label.text = "%d%%" % roundi(current_music_vol * 100.0)
+	if sfx_slider != null:
+		sfx_slider.value = current_sfx_vol
+	if sfx_val_label != null:
+		sfx_val_label.text = "%d%%" % roundi(current_sfx_vol * 100.0)
+	if mute_chk != null:
+		mute_chk.button_pressed = current_muted
+	updating_settings_ui = false
+
 func _on_display_resolution_selected(idx: int) -> void:
 	if resolution_opt == null:
 		return
 	current_resolution_index = clampi(resolution_opt.get_item_id(idx), 0, 3)
-	# A borderless-fullscreen window always uses the monitor's native resolution.
-	# Switch to windowed mode when the user explicitly picks a different resolution.
-	current_borderless_fullscreen = false
-	if display_mode_opt != null:
-		for mode_idx: int in range(display_mode_opt.item_count):
-			if display_mode_opt.get_item_id(mode_idx) == 0:
-				display_mode_opt.select(mode_idx)
-				break
-	if not updating_settings_ui:
-		display_settings_changed.emit(current_resolution_index, false)
 
 func _on_display_mode_selected(idx: int) -> void:
 	if display_mode_opt == null:
 		return
 	current_borderless_fullscreen = display_mode_opt.get_item_id(idx) == 1
-	if not updating_settings_ui:
-		display_settings_changed.emit(current_resolution_index, current_borderless_fullscreen)
 
 func _apply_graphics_preset(preset: String) -> void:
 	current_gfx_preset = preset
@@ -3688,8 +3703,6 @@ func _apply_graphics_preset(preset: String) -> void:
 			fps_opt.selected = idx
 			break
 	updating_settings_ui = false
-	graphics_settings_changed.emit(current_gfx_preset, current_render_dist, current_shadows_on, current_fps_limit)
-	_emit_performance_settings()
 
 func set_performance_settings(render_scale: float, spell_effects_enabled: bool, fog_enabled: bool, small_vegetation_enabled: bool, render_distance: float) -> void:
 	current_render_scale = clampf(render_scale, 0.50, 1.0)
@@ -3725,28 +3738,24 @@ func _on_render_scale_changed(val: float) -> void:
 		render_scale_val_label.text = "%d%%" % roundi(current_render_scale * 100.0)
 	if not updating_settings_ui:
 		current_gfx_preset = "custom"
-		_emit_performance_settings()
 
 
 func _on_spell_effects_toggled(pressed: bool) -> void:
 	current_spell_effects_enabled = pressed
 	if not updating_settings_ui:
 		current_gfx_preset = "custom"
-		_emit_performance_settings()
 
 
 func _on_fog_toggled(pressed: bool) -> void:
 	current_fog_enabled = pressed
 	if not updating_settings_ui:
 		current_gfx_preset = "custom"
-		_emit_performance_settings()
 
 
 func _on_vegetation_toggled(pressed: bool) -> void:
 	current_small_vegetation_enabled = pressed
 	if not updating_settings_ui:
 		current_gfx_preset = "custom"
-		_emit_performance_settings()
 
 
 func _on_render_dist_changed(val: float) -> void:
@@ -3755,7 +3764,6 @@ func _on_render_dist_changed(val: float) -> void:
 		render_dist_val_label.text = "%d м" % roundi(current_render_dist)
 	if not updating_settings_ui:
 		current_gfx_preset = "custom"
-		graphics_settings_changed.emit(current_gfx_preset, current_render_dist, current_shadows_on, current_fps_limit)
 		_emit_performance_settings()
 
 func _on_shadows_toggled(pressed: bool) -> void:

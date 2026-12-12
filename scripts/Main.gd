@@ -54,6 +54,9 @@ var current_render_distance: float = 45.0
 var current_spell_effects_enabled: bool = true
 var current_fog_enabled: bool = true
 var current_small_vegetation_enabled: bool = true
+var current_music_volume: float = 0.45
+var current_sfx_volume: float = 0.70
+var current_audio_muted: bool = false
 
 var player_level: int = 1
 var player_xp: int = 0
@@ -108,6 +111,9 @@ func _ready() -> void:
 	audio_sys = ProceduralAudio.new()
 	audio_sys.name = "ProceduralAudio"
 	_add_world_child(audio_sys)
+	audio_sys.set_music_volume(current_music_volume)
+	audio_sys.set_sfx_volume(current_sfx_volume)
+	audio_sys.set_muted(current_audio_muted)
 
 	WorldData.start_height_cache_precompute()
 	_create_environment_and_lights()
@@ -116,7 +122,6 @@ func _ready() -> void:
 	_create_sanctuary()
 	_create_zone_boundary_rings()
 	_create_ancient_ruins_and_monoliths()
-	_populate_nature_fbx()
 
 	player = PLAYER_SCENE.instantiate() as NecromancerPlayer
 	_add_world_child(player)
@@ -149,6 +154,7 @@ func _ready() -> void:
 	hud.performance_settings_changed.connect(_on_performance_settings_changed)
 	hud.set_performance_settings(current_render_scale, current_spell_effects_enabled, current_fog_enabled, current_small_vegetation_enabled, current_render_distance)
 	hud.audio_settings_changed.connect(_on_audio_settings_changed)
+	hud.set_audio_settings(current_music_volume, current_sfx_volume, current_audio_muted)
 	hud.buy_merchant_item_requested.connect(_on_buy_merchant_item)
 	hud.buy_consumable_requested.connect(_on_buy_consumable)
 	hud.refresh_merchant_requested.connect(_on_refresh_merchant)
@@ -194,6 +200,9 @@ func _initialize_display_settings() -> void:
 	current_spell_effects_enabled = bool(config.get_value("graphics", "spell_effects_enabled", true))
 	current_fog_enabled = bool(config.get_value("graphics", "fog_enabled", true))
 	current_small_vegetation_enabled = bool(config.get_value("graphics", "small_vegetation_enabled", true))
+	current_music_volume = clampf(float(config.get_value("audio", "music_volume", 0.45)), 0.0, 1.0)
+	current_sfx_volume = clampf(float(config.get_value("audio", "sfx_volume", 0.70)), 0.0, 1.0)
+	current_audio_muted = bool(config.get_value("audio", "muted", false))
 
 	# Older configs did not record a safe first boot and may contain a saved fullscreen flag.
 	# First start after this fix always opens in a decorated, closeable window.
@@ -221,7 +230,8 @@ func _apply_display_settings(resolution_index: int, borderless_fullscreen: bool,
 		screen_size = Vector2i(1600, 900)
 
 	if current_borderless_fullscreen:
-		# Godot's WINDOW_MODE_FULLSCREEN is borderless and does not change the monitor video mode.
+		# Borderless fullscreen uses the monitor's native resolution; selected window size remains saved for windowed mode.
+		DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, true)
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 	else:
 		DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, false)
@@ -2489,11 +2499,19 @@ func _on_graphics_settings_changed(_preset: String, render_dist: float, shadows_
 	_save_graphics_settings()
 
 func _on_audio_settings_changed(music_vol: float, sfx_vol: float, is_muted: bool) -> void:
-	if audio_sys == null:
-		return
-	audio_sys.set_music_volume(music_vol)
-	audio_sys.set_sfx_volume(sfx_vol)
-	audio_sys.set_muted(is_muted)
+	current_music_volume = clampf(music_vol, 0.0, 1.0)
+	current_sfx_volume = clampf(sfx_vol, 0.0, 1.0)
+	current_audio_muted = is_muted
+	if audio_sys != null:
+		audio_sys.set_music_volume(current_music_volume)
+		audio_sys.set_sfx_volume(current_sfx_volume)
+		audio_sys.set_muted(current_audio_muted)
+	var config: ConfigFile = ConfigFile.new()
+	config.load(DISPLAY_CONFIG_PATH)
+	config.set_value("audio", "music_volume", current_music_volume)
+	config.set_value("audio", "sfx_volume", current_sfx_volume)
+	config.set_value("audio", "muted", current_audio_muted)
+	config.save(DISPLAY_CONFIG_PATH)
 
 func _on_player_stats_changed(_hp: float, _max_hp: float, _mana: float, _max_mana: float) -> void:
 	pass
