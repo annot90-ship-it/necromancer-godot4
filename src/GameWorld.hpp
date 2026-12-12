@@ -1,0 +1,487 @@
+#pragma once
+
+#include "AudioSystem.hpp"
+#include "Common.hpp"
+#include "LootSystem.hpp"
+#include "ModelLoader.hpp"
+#include "WorldData.hpp"
+
+#include <array>
+#include <cstdint>
+#include <deque>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace necro {
+
+struct ChatLogEntry {
+    std::string text;
+    std::string category; // "system", "combat", "loot"
+};
+
+struct KeyBindings {
+    irr::EKEY_CODE move_forward = irr::KEY_KEY_W;
+    irr::EKEY_CODE move_back = irr::KEY_KEY_S;
+    irr::EKEY_CODE move_left = irr::KEY_KEY_A;
+    irr::EKEY_CODE move_right = irr::KEY_KEY_D;
+    irr::EKEY_CODE jump = irr::KEY_SPACE;
+    irr::EKEY_CODE sprint = irr::KEY_SHIFT;
+    irr::EKEY_CODE char_win = irr::KEY_KEY_C;
+    irr::EKEY_CODE bags_win = irr::KEY_KEY_B;
+    irr::EKEY_CODE talents_win = irr::KEY_KEY_N;
+    irr::EKEY_CODE map_win = irr::KEY_KEY_M;
+    irr::EKEY_CODE shop_win = irr::KEY_KEY_P;
+    irr::EKEY_CODE loot_key = irr::KEY_KEY_G;
+    std::array<irr::EKEY_CODE, 10> bar_keys = {
+        irr::KEY_KEY_1, irr::KEY_KEY_2, irr::KEY_KEY_3, irr::KEY_KEY_4, irr::KEY_KEY_5,
+        irr::KEY_KEY_6, irr::KEY_KEY_7, irr::KEY_KEY_8, irr::KEY_KEY_9, irr::KEY_KEY_0
+    };
+};
+
+struct MinionUnit {
+    std::string unit_type = "minion";
+    irr::core::vector3df pos{0, 0, 0};
+    irr::core::vector3df vel{0, 0, 0};
+    float model_yaw = 0.0f;
+    float max_hp = 155.0f;
+    float hp = 155.0f;
+    float damage = 22.0f;
+    float attack_range = 2.1f;
+    float attack_interval = 1.25f;
+    float move_speed = 7.6f;
+    float run_speed = 11.8f;
+    float attack_cooldown = 0.0f;
+    float action_lock_timer = 0.0f;
+    float windup_timer = 0.0f;
+    float ai_timer = 0.0f;
+    int pending_target_idx = -1;
+    int cached_target_idx = -1;
+    float form_local_x = 0.0f;
+    float form_local_z = -2.5f;
+
+    irr::scene::ISceneNode* root = nullptr;
+    irr::scene::IAnimatedMeshSceneNode* anim_node = nullptr;
+    irr::scene::IMeshSceneNode* ring_node = nullptr;
+    std::string cur_clip;
+    float base_scale = 1.0f;
+    float base_y = 0.0f;
+};
+
+struct EnemyUnit {
+    int id = 0;
+    std::string enemy_name = "Монстр";
+    std::string variant_id = "bunny";
+    int zone_level = 1;
+    int mob_level = 1;
+    std::string tier = "medium";
+    int xp_reward = 30;
+    float max_hp = 80.0f;
+    float hp = 80.0f;
+    float damage = 10.0f;
+    float move_speed = 4.4f;
+    float attack_range = 2.0f;
+    float attack_interval = 1.3f;
+    bool is_ranged = false;
+    bool is_boss = false;
+    bool is_miniboss = false;
+    bool is_patrol = false;
+    float target_height = 1.5f;
+    float hover_offset = 0.0f;
+    irr::video::SColor fallback_color;
+    irr::video::SColor tier_color;
+    float tier_scale = 1.0f;
+
+    irr::core::vector3df pos{0, 0, 0};
+    irr::core::vector3df home_pos{0, 0, 0};
+    irr::core::vector3df patrol_anchor{0, 0, 0};
+    irr::core::vector3df vel{0, 0, 0};
+    float patrol_phase = 0.0f;
+    bool dead = false;
+    double respawn_at_sec = 0.0;
+    float attack_cooldown = 0.0f;
+    float slow_timer = 0.0f;
+    float hit_flash_timer = 0.0f;
+    float attack_anim_timer = 0.0f;
+    float ai_timer = 0.0f;
+    int cached_target_kind = 0; // 0=none, 1=player, 2=minion
+    int cached_target_minion = -1;
+    bool is_culled = true;
+    bool visual_built = false;
+    float model_yaw = 0.0f;
+
+    irr::scene::ISceneNode* root = nullptr;
+    irr::scene::IAnimatedMeshSceneNode* anim_node = nullptr;
+    irr::scene::IMeshSceneNode* ring_node = nullptr;
+    irr::scene::IMeshSceneNode* crown_node = nullptr;
+    std::string cur_clip;
+};
+
+struct LootPickupEntity {
+    int id = 0;
+    irr::core::vector3df pos{0, 0, 0};
+    int gold_amount = 0;
+    std::vector<Item> items;
+    float age = 0.0f;
+    float lifetime = 90.0f;
+    bool collected = false;
+    irr::video::SColor color;
+    std::string label;
+    irr::scene::ISceneNode* root = nullptr;
+    irr::scene::IMeshSceneNode* bob_node = nullptr;
+    irr::scene::IMeshSceneNode* beam_node = nullptr;
+};
+
+struct ProjectileVfx {
+    irr::scene::ISceneNode* node = nullptr;
+    irr::core::vector3df start_pos{0, 0, 0};
+    irr::core::vector3df end_pos{0, 0, 0};
+    float elapsed = 0.0f;
+    float duration = 0.3f;
+    int kind = 0; // 0=blue_skull, 1=minion_proj, 2=enemy_orb
+    int target_enemy_idx = -1;
+    int target_minion_idx = -1;
+    bool target_is_player = false;
+    float damage = 0.0f;
+};
+
+struct PulseRingVfx {
+    irr::scene::IMeshSceneNode* node = nullptr;
+    float elapsed = 0.0f;
+    float duration = 0.48f;
+    float max_radius = 2.0f;
+    irr::video::SColor base_col;
+};
+
+struct NaturePlacement {
+    std::string asset_id;
+    int zone = 1;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float rot_y_deg = 0.0f;
+    float scale = 1.0f;
+    float cull_dist_sq = 2700.0f;
+    irr::scene::IMeshSceneNode* node = nullptr;
+};
+
+struct CylinderCollider {
+    float x = 0.0f;
+    float z = 0.0f;
+    float radius = 0.75f;
+};
+
+struct MinimapBlip {
+    int kind = 0; // 0=ally, 1=enemy, 2=miniboss, 3=boss
+    std::string tier;
+    float x = 0.0f;
+    float z = 0.0f;
+};
+
+struct PlayerStatsSummary {
+    int intellect = 10;
+    int stamina = 12;
+    float spell_power = 46.0f;
+    int armor = 0;
+    int crit_pct = 5;
+    int max_minions_bonus = 0;
+};
+
+struct SquadCaps {
+    int tank = 0;
+    int crossbow = 0;
+    int mage = 0;
+    int minion = 1;
+    int total = 1;
+};
+
+class GameWorld {
+public:
+    GameWorld(irr::IrrlichtDevice* device, AudioSystem* audio);
+    ~GameWorld();
+
+    GameWorld(const GameWorld&) = delete;
+    GameWorld& operator=(const GameWorld&) = delete;
+
+    void init();
+    void update(float delta, const KeyBindings& keys, const bool* key_down, bool ui_blocks_world);
+
+    // Mouse / camera controls
+    void set_mouse_look(bool active);
+    bool is_mouse_look() const { return m_mouse_look; }
+    void on_mouse_delta(float dx, float dy);
+    void on_mouse_wheel(float wheel_delta);
+    void handle_world_left_click(int screen_x, int screen_y);
+    void clear_target() { m_selected_enemy_idx = -1; }
+
+    // Gameplay triggers from HUD
+    void trigger_ability(const std::string& ability_id);
+    void allocate_talent(const std::string& talent_id);
+    void respec_talents();
+    void teleport_to_zone(int zone_level);
+
+    void equip_or_use_item(int inv_idx);
+    void unequip_gear(const std::string& slot_id);
+    void unequip_bag(int bag_idx);
+    void sell_item(int inv_idx);
+    void discard_item(int inv_idx);
+    void buy_merchant_item(int stock_idx);
+    void buy_consumable(const std::string& effect_id);
+    void refresh_merchant();
+    void upgrade_equipped(const std::string& slot_id);
+    void sell_all_junk();
+    void set_auto_loot(bool enabled);
+    void collect_nearby_loot();
+
+    void apply_graphics_settings(float render_dist, bool shadows_on, int fps_limit);
+
+    // Separate RTT render for Character Paperdoll (only drawn when Character window is open)
+    irr::video::ITexture* render_character_preview(float spin_yaw_deg, float delta);
+
+    // Accessors for HUD
+    float get_hp() const { return m_hp; }
+    float get_max_hp() const { return m_max_hp; }
+    float get_mana() const { return m_mana; }
+    float get_max_mana() const { return m_max_mana; }
+    int get_level() const { return m_player_level; }
+    int get_max_level() const { return 30; }
+    int get_xp() const { return m_player_xp; }
+    int get_xp_next() const { return m_player_xp_next; }
+    int get_kills() const { return m_kills_count; }
+    int get_gold() const { return m_player_gold; }
+    int get_talent_points() const { return m_talent_points; }
+    const std::unordered_map<std::string, int>& get_talent_ranks() const { return m_talent_ranks; }
+    int get_army_count() const { return static_cast<int>(m_minions.size()); }
+    SquadCaps compute_squad_caps() const;
+    const PlayerStatsSummary& get_stats_summary() const { return m_stats; }
+    const std::unordered_map<std::string, Item>& get_equipped_gear() const { return m_equipped_gear; }
+    const std::array<Item, 8>& get_bag_slots() const { return m_bag_slots; }
+    const std::vector<Item>& get_inventory() const { return m_inventory; }
+    const std::vector<Item>& get_merchant_stock() const { return m_merchant_stock; }
+    bool is_auto_loot() const { return m_auto_loot_enabled; }
+    int get_respec_cost() const { return (m_player_level <= 2) ? 0 : 25; }
+
+    irr::core::vector3df get_player_pos() const { return m_player_pos; }
+    float get_player_yaw() const { return m_model_yaw; }
+    float get_cam_yaw() const { return m_cam_yaw; }
+    bool is_player_dead() const { return m_dead; }
+    bool is_bone_shield_active() const { return m_bone_shield_timer > 0.0f; }
+    bool is_bone_shield_unlocked() const { return get_talent_rank("bone_shield") > 0; }
+    float get_scroll_power_timer() const { return m_scroll_power_timer; }
+    float get_scroll_armor_timer() const { return m_scroll_armor_timer; }
+
+    float get_ability_cooldown(const std::string& id) const;
+    float get_ability_max_cooldown(const std::string& id) const;
+
+    const EnemyUnit* get_selected_target() const;
+    const std::vector<EnemyUnit>& get_enemies() const { return m_enemies; }
+    const std::vector<int>& get_active_enemy_indices() const { return m_active_enemy_indices; }
+    const std::vector<LootPickupEntity>& get_pickups() const { return m_pickups; }
+    const std::vector<MinimapBlip>& get_minimap_blips() const { return m_minimap_blips; }
+    irr::core::vector3df get_merchant_pos() const { return m_merchant_pos; }
+
+    std::vector<std::string> consume_pending_toasts();
+    const std::deque<ChatLogEntry>& get_chat_log() const { return m_chat_log; }
+    bool pop_shop_open_request();
+    bool pop_char_equip_anim_trigger();
+
+    ModelLoader* get_model_loader() { return &m_loader; }
+
+private:
+    void create_environment_and_lights();
+    void create_terrain_mesh();
+    void create_ocean_and_lakes();
+    void create_sanctuary();
+    void create_zone_boundary_rings();
+    void create_ancient_ruins();
+    void populate_nature();
+    void create_player();
+    void setup_paperdoll_preview();
+    void spawn_all_zone_encounters();
+
+    void update_player(float delta, const KeyBindings& keys, const bool* key_down, bool ui_blocks_world);
+    void update_camera(float delta);
+    void update_minions(float delta);
+    void update_enemies_and_culling(float delta);
+    void update_projectiles_and_vfx(float delta);
+    void update_pickups(float delta);
+    void refresh_minimap_blips();
+
+    void play_player_clip(const std::string& clip, float speed_scale = 1.0f, bool force = false);
+    void play_minion_clip(MinionUnit& u, const std::string& clip, float speed_scale = 1.0f, bool force = false);
+    void play_enemy_clip(EnemyUnit& e, const std::string& clip, float speed_scale = 1.0f, bool force = false);
+
+    void cast_skull();
+    void cast_bone_blast();
+    void cast_bone_shield();
+    void cast_dark_heal();
+    bool spend_mana(float amount);
+    void damage_player(float amount);
+    void damage_enemy(int enemy_idx, float amount);
+    void on_enemy_killed(EnemyUnit& e);
+    void award_xp(int amount);
+
+    void apply_player_stats(bool restore_full);
+    void summon_squad();
+    void summon_unit_type(const std::string& kind, bool consume_mana);
+    float minion_hp_mult() const;
+    float minion_dmg_mult() const;
+    int get_talent_rank(const std::string& id) const;
+
+    int get_inventory_capacity() const;
+    void sync_inventory_size();
+    bool add_item_to_inventory(Item item);
+    std::vector<Item> grant_loot_bundle(int gold, const std::vector<Item>& items);
+    void spawn_loot_pickup(const irr::core::vector3df& pos, int gold, const std::vector<Item>& items);
+    void collect_pickup(size_t pickup_idx);
+
+    void spawn_pulse_ring(const irr::core::vector3df& center, irr::video::SColor col, float max_radius);
+    void spawn_blue_skull_proj(int target_enemy_idx, const irr::core::vector3df& target_pos, float dmg);
+    void spawn_minion_proj(const irr::core::vector3df& start, const irr::core::vector3df& end, irr::video::SColor col, bool is_bolt, int target_enemy_idx, float dmg);
+    void spawn_enemy_orb(const irr::core::vector3df& start, const irr::core::vector3df& end, int target_kind, int target_minion_idx, float dmg);
+
+    void resolve_cylinder_collisions(float& x, float& z, float actor_radius) const;
+    int nearest_enemy_within(const irr::core::vector3df& origin, float max_dist) const;
+    void push_toast(const std::string& text);
+    void push_log(const std::string& text, const std::string& cat);
+
+    irr::scene::IMesh* create_torus_mesh(float inner_r, float outer_r, int rings, int segs, irr::video::SColor col, bool unlit);
+    irr::scene::IMesh* create_cylinder_mesh(float top_r, float bot_r, float height, int segs, irr::video::SColor col, bool unlit);
+    irr::scene::IMesh* create_sphere_mesh(float radius, int poly, irr::video::SColor col, bool unlit);
+    irr::scene::IMesh* create_box_mesh(const irr::core::vector3df& sz, irr::video::SColor col, bool unlit);
+
+    static int64_t cell_key(float x, float z, float cell_size);
+
+    irr::IrrlichtDevice* m_device = nullptr;
+    irr::video::IVideoDriver* m_driver = nullptr;
+    irr::scene::ISceneManager* m_smgr = nullptr;
+    ModelLoader m_loader;
+    AudioSystem* m_audio = nullptr;
+
+    // Environment & world nodes
+    irr::scene::ILightSceneNode* m_sun_light = nullptr;
+    irr::video::ITexture* m_detail_tex = nullptr;
+    irr::video::ITexture* m_water_tex = nullptr;
+    std::vector<irr::scene::IMeshSceneNode*> m_water_nodes;
+    irr::scene::IMeshSceneNode* m_dais_ring = nullptr;
+    irr::core::vector3df m_merchant_pos{6.8f, 0.0f, 4.2f};
+    irr::scene::IAnimatedMeshSceneNode* m_merchant_node = nullptr;
+
+    // Cached meshes
+    SkinnedModelAsset m_necro_asset;
+    std::unordered_map<std::string, SkinnedModelAsset> m_minion_assets;
+    std::unordered_map<std::string, SkinnedModelAsset> m_monster_assets;
+    std::unordered_map<std::string, StaticModelAsset> m_nature_assets;
+
+    // Colliders & Nature spatial hash
+    std::vector<CylinderCollider> m_colliders;
+    std::unordered_map<int64_t, std::vector<uint32_t>> m_collider_grid;
+    std::vector<NaturePlacement> m_nature;
+    std::unordered_map<int64_t, std::vector<uint32_t>> m_nature_grid;
+    std::vector<uint32_t> m_visible_nature_indices;
+
+    // Player state
+    irr::scene::ISceneNode* m_player_root = nullptr;
+    irr::scene::ISceneNode* m_player_visual = nullptr;
+    irr::scene::IAnimatedMeshSceneNode* m_player_anim = nullptr;
+    irr::scene::ISceneNode* m_bone_shield_root = nullptr;
+    irr::scene::ICameraSceneNode* m_camera = nullptr;
+    float m_player_base_scale = 1.0f;
+    float m_player_base_y = 0.0f;
+    std::string m_player_cur_clip;
+
+    irr::core::vector3df m_player_pos{0, 0, 0};
+    irr::core::vector3df m_player_vel{0, 0, 0};
+    bool m_on_floor = true;
+    bool m_is_swimming = false;
+    bool m_was_airborne = false;
+    float m_landing_squash = 0.0f;
+    float m_water_ripple_timer = 0.0f;
+    bool m_mouse_look = false;
+    float m_cam_yaw = PI_F; // Look outward along +Z toward Zone 1 at start
+    float m_cam_pitch = -0.32f;
+    float m_target_zoom = 11.5f;
+    float m_current_zoom = 11.5f;
+    float m_cam_smooth_y = 1.65f;
+    bool m_cam_y_init = false;
+    float m_model_yaw = 0.0f;
+    float m_render_distance = 68.0f;
+
+    float m_hp = 280.0f;
+    float m_max_hp = 280.0f;
+    float m_mana = 140.0f;
+    float m_max_mana = 140.0f;
+    float m_mana_regen = 5.5f;
+    float m_spell_power = 46.0f;
+    int m_armor_rating = 0;
+    bool m_dead = false;
+    float m_respawn_timer = 0.0f;
+
+    int m_skull_mastery_rank = 0;
+    int m_frost_nova_skull_rank = 0;
+    int m_bone_shield_rank = 0;
+    int m_dark_pact_rank = 0;
+    float m_spell_crit_chance = 0.05f;
+    float m_mana_cost_mult = 1.0f;
+    float m_nova_power_mult = 1.0f;
+    float m_nova_cd_reduction = 0.0f;
+    float m_heal_mult = 1.0f;
+    float m_minion_vampirism_ratio = 0.0f;
+
+    float m_skull_cd = 0.0f;
+    float m_nova_cd = 0.0f;
+    float m_shield_cd = 0.0f;
+    float m_heal_cd = 0.0f;
+    float m_recall_cd = 0.0f;
+    float m_bone_shield_timer = 0.0f;
+    float m_scroll_power_timer = 0.0f;
+    float m_scroll_armor_timer = 0.0f;
+    float m_action_lock_timer = 0.0f;
+
+    int m_selected_enemy_idx = -1;
+
+    // Minions, enemies, VFX, pickups
+    std::vector<MinionUnit> m_minions;
+    std::vector<EnemyUnit> m_enemies;
+    std::unordered_map<int64_t, std::vector<int>> m_enemy_grid;
+    std::vector<int> m_active_enemy_indices;
+    std::vector<int> m_boss_miniboss_indices;
+    std::vector<LootPickupEntity> m_pickups;
+    std::vector<ProjectileVfx> m_projectiles;
+    std::vector<PulseRingVfx> m_pulse_rings;
+
+    // RPG state
+    int m_player_level = 1;
+    int m_player_xp = 0;
+    int m_player_xp_next = 55;
+    int m_talent_points = 1;
+    int m_kills_count = 0;
+    int m_player_gold = 25;
+    bool m_auto_loot_enabled = false;
+    std::unordered_map<std::string, int> m_talent_ranks;
+    std::unordered_map<std::string, Item> m_equipped_gear;
+    std::array<Item, 8> m_bag_slots;
+    std::vector<Item> m_inventory;
+    std::vector<Item> m_merchant_stock;
+    PlayerStatsSummary m_stats;
+
+    // Timers & queues
+    double m_elapsed_sec = 0.0;
+    float m_cull_timer = 0.0f;
+    float m_minimap_timer = 0.0f;
+    int m_next_pickup_id = 1;
+    std::vector<MinimapBlip> m_minimap_blips;
+    std::vector<std::string> m_pending_toasts;
+    std::deque<ChatLogEntry> m_chat_log;
+    bool m_shop_open_req = false;
+    bool m_char_equip_anim_req = false;
+
+    // RTT Paperdoll scene
+    irr::video::ITexture* m_rtt_tex = nullptr;
+    irr::scene::ISceneManager* m_rtt_smgr = nullptr;
+    irr::scene::IAnimatedMeshSceneNode* m_rtt_necro = nullptr;
+    irr::scene::ICameraSceneNode* m_rtt_cam = nullptr;
+    float m_rtt_approve_timer = 0.0f;
+};
+
+} // namespace necro

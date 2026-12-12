@@ -1,0 +1,3307 @@
+#include "GameWorld.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+namespace necro {
+
+namespace {
+
+constexpr int BASE_BAG_SLOTS = 30;
+constexpr int EXTRA_BAG_SLOTS = 8;
+constexpr int MAX_PLAYER_LEVEL = 30;
+constexpr float WALK_SPEED = 7.4f;
+constexpr float RUN_SPEED = 11.4f;
+constexpr float TURN_SPEED = 2.6f;
+constexpr float JUMP_VELOCITY = 9.4f;
+constexpr float GRAVITY = 24.0f;
+constexpr float CULL_DISTANCE_SQ = 2025.0f; // 45m
+
+float hash2_f(int ix, int iy) {
+    uint32_t n = static_cast<uint32_t>(ix) * 374761393u + static_cast<uint32_t>(iy) * 668265263u;
+    n = (n & 0x7fffffffu);
+    n = ((n ^ (n >> 13)) * 1274126177u);
+    n = ((n ^ (n >> 16)) & 0x7fffffffu);
+    return static_cast<float>(n) / 2147483647.0f;
+}
+
+float tile_value_noise(float fx, float fy, int period) {
+    auto posmod = [](int a, int m) -> int {
+        int r = a % m;
+        return (r < 0) ? (r + m) : r;
+    };
+    const int x0 = posmod(static_cast<int>(std::floor(fx)), period);
+    const int y0 = posmod(static_cast<int>(std::floor(fy)), period);
+    const int x1 = (x0 + 1) % period;
+    const int y1 = (y0 + 1) % period;
+    const float tx = fx - std::floor(fx);
+    const float ty = fy - std::floor(fy);
+    const float sx = tx * tx * (3.0f - 2.0f * tx);
+    const float sy = ty * ty * (3.0f - 2.0f * ty);
+    const float n00 = hash2_f(x0, y0);
+    const float n10 = hash2_f(x1, y0);
+    const float n01 = hash2_f(x0, y1);
+    const float n11 = hash2_f(x1, y1);
+    return lerpf(lerpf(n00, n10, sx), lerpf(n01, n11, sx), sy);
+}
+
+float move_toward_f(float cur, float target, float max_delta) {
+    if (std::fabs(target - cur) <= max_delta) return target;
+    return cur + ((target > cur) ? max_delta : -max_delta);
+}
+
+irr::video::ITexture* make_procedural_texture(irr::video::IVideoDriver* driver,
+                                              const char* name,
+                                              int tex_size,
+                                              bool water_mode) {
+    if (!driver) return nullptr;
+    irr::video::IImage* img = driver->createImage(
+        irr::video::ECF_A8R8G8B8,
+        irr::core::dimension2du(static_cast<irr::u32>(tex_size), static_cast<irr::u32>(tex_size))
+    );
+    if (!img) return nullptr;
+
+    irr::u32* dst = static_cast<irr::u32*>(img->lock());
+    if (dst) {
+        for (int py = 0; py < tex_size; ++py) {
+            const float fy = static_cast<float>(py) / static_cast<float>(tex_size);
+            for (int px = 0; px < tex_size; ++px) {
+                const float fx = static_cast<float>(px) / static_cast<float>(tex_size);
+                irr::u32 r = 255, g = 255, b = 255;
+                if (water_mode) {
+                    const float w1 = std::sin((fx * 6.0f + fy * 4.0f) * TAU_F) * 0.5f + 0.5f;
+                    const float w2 = std::cos((fx * 5.0f - fy * 7.0f) * TAU_F) * 0.5f + 0.5f;
+                    const float n_rip = tile_value_noise(fx * 12.0f, fy * 12.0f, 12);
+                    const float crest = clampf(0.76f + (w1 * w2) * 0.18f + n_rip * 0.12f, 0.72f, 1.0f);
+                    r = static_cast<irr::u32>(clampi(static_cast<int>(crest * 0.94f * 255.0f), 0, 255));
+                    g = static_cast<irr::u32>(clampi(static_cast<int>(crest * 255.0f), 0, 255));
+                    b = static_cast<irr::u32>(clampi(static_cast<int>(crest * 1.02f * 255.0f), 0, 255));
+                } else {
+                    const float n_macro = tile_value_noise(fx * 12.0f, fy * 12.0f, 12);
+                    const float n_mid = tile_value_noise(fx * 32.0f, fy * 32.0f, 32);
+                    const float n_fine = tile_value_noise(fx * 80.0f, fy * 80.0f, 80);
+                    const float blade = hash2_f(px, py);
+                    const float shade = clampf(0.80f + n_macro * 0.07f + n_mid * 0.08f + n_fine * 0.06f + (blade - 0.5f) * 0.07f, 0.72f, 1.08f);
+                    r = static_cast<irr::u32>(clampi(static_cast<int>(shade * 255.0f), 0, 255));
+                    g = static_cast<irr::u32>(clampi(static_cast<int>(shade * 1.02f * 255.0f), 0, 255));
+                    b = static_cast<irr::u32>(clampi(static_cast<int>(shade * 0.98f * 255.0f), 0, 255));
+                }
+                dst[py * tex_size + px] = (255u << 24) | (r << 16) | (g << 8) | b;
+            }
+        }
+        img->unlock();
+    }
+
+    const bool old_mip = driver->getTextureCreationFlag(irr::video::ETCF_CREATE_MIP_MAPS);
+    driver->setTextureCreationFlag(irr::video::ETCF_CREATE_MIP_MAPS, true);
+    irr::video::ITexture* tex = driver->addTexture(name, img);
+    driver->setTextureCreationFlag(irr::video::ETCF_CREATE_MIP_MAPS, old_mip);
+    img->drop();
+    return tex;
+}
+
+float ray_sphere_t(const irr::core::line3df& ray, const irr::core::vector3df& center, float radius) {
+    const irr::core::vector3df dir = ray.getVector().normalize();
+    const irr::core::vector3df oc = ray.start - center;
+    const float b = oc.dotProduct(dir);
+    const float c = oc.getLengthSQ() - radius * radius;
+    const float disc = b * b - c;
+    if (disc < 0.0f) return -1.0f;
+    const float t = -b - std::sqrt(disc);
+    if (t >= 0.0f && t <= ray.getLength()) return t;
+    return -1.0f;
+}
+
+struct SquadSlotSpec {
+    std::string kind;
+    float lx = 0.0f;
+    float lz = 0.0f;
+};
+
+std::vector<SquadSlotSpec> build_formation_slots(const SquadCaps& caps) {
+    std::vector<SquadSlotSpec> slots;
+    for (int i = 0; i < caps.tank; ++i) {
+        slots.push_back({"tank", (i == 0) ? -2.25f : 2.25f, 1.85f});
+    }
+    for (int i = 0; i < caps.minion; ++i) {
+        const float side = (i % 2 == 0) ? -1.0f : 1.0f;
+        const int pair_idx = i / 2;
+        if (pair_idx == 0) {
+            slots.push_back({"minion", side * 2.15f, -0.35f});
+        } else if (pair_idx == 1) {
+            slots.push_back({"minion", side * 3.15f, -1.45f});
+        } else {
+            const float rear = static_cast<float>(pair_idx - 2);
+            slots.push_back({"minion", side * (1.25f + rear * 1.1f), -2.35f - rear * 0.45f});
+        }
+    }
+    for (int i = 0; i < caps.crossbow; ++i) {
+        const float spread = (caps.crossbow == 1) ? 0.0f : (static_cast<float>(i) - static_cast<float>(caps.crossbow - 1) * 0.5f);
+        slots.push_back({"crossbow", spread * 1.5f, -3.2f - std::fabs(spread) * 0.25f});
+    }
+    for (int i = 0; i < caps.mage; ++i) {
+        const float spread = (caps.mage == 1) ? 0.0f : (static_cast<float>(i) - static_cast<float>(caps.mage - 1) * 0.5f);
+        slots.push_back({"mage", spread * 1.55f, -4.75f - std::fabs(spread) * 0.25f});
+    }
+    return slots;
+}
+
+irr::core::vector2df find_dry_spawn_xz(float x, float z, float min_r, float max_r) {
+    if (WorldData::get_water_level_at(x, z) < -500.0f) {
+        return irr::core::vector2df(x, z);
+    }
+    const float base_r = clampf(std::sqrt(x * x + z * z), min_r + 3.0f, max_r - 3.0f);
+    const float base_a = std::atan2(z, x);
+    for (int step = 1; step <= 12; ++step) {
+        const float try_a = base_a + static_cast<float>(step) * 0.26f;
+        const float try_r = clampf(base_r + ((step % 2 == 0) ? 28.0f : -28.0f), min_r + 3.0f, max_r - 3.0f);
+        const float tx = std::cos(try_a) * try_r;
+        const float tz = std::sin(try_a) * try_r;
+        if (WorldData::get_water_level_at(tx, tz) < -500.0f) {
+            return irr::core::vector2df(tx, tz);
+        }
+    }
+    return irr::core::vector2df(x, z);
+}
+
+int compute_mob_level_for_zone(const ZoneSpec& spec, const std::string& tier_id, float radial_t) {
+    const int min_lvl = spec.min_mob_level;
+    const int max_lvl = spec.max_mob_level;
+    if (tier_id == "miniboss") return max_lvl;
+    const int span_lvl = std::max(1, max_lvl - min_lvl);
+    int base_lvl = min_lvl + static_cast<int>(std::lround(clampf(radial_t, 0.0f, 1.0f) * static_cast<float>(span_lvl - 1)));
+    if (tier_id == "heavy" || tier_id == "elite") base_lvl += 1;
+    return clampi(base_lvl, min_lvl, max_lvl);
+}
+
+} // namespace
+
+GameWorld::GameWorld(irr::IrrlichtDevice* device, AudioSystem* audio)
+    : m_device(device),
+      m_driver(device ? device->getVideoDriver() : nullptr),
+      m_smgr(device ? device->getSceneManager() : nullptr),
+      m_loader(device),
+      m_audio(audio) {
+    for (const auto& td : WorldData::get_talent_defs()) {
+        m_talent_ranks[td.id] = 0;
+    }
+    for (auto& b : m_bag_slots) b.valid = false;
+}
+
+GameWorld::~GameWorld() {
+    if (m_rtt_smgr) {
+        m_rtt_smgr->drop();
+        m_rtt_smgr = nullptr;
+    }
+}
+
+int64_t GameWorld::cell_key(float x, float z, float cell_size) {
+    const int32_t cx = static_cast<int32_t>(std::floor(x / cell_size));
+    const int32_t cz = static_cast<int32_t>(std::floor(z / cell_size));
+    return (static_cast<int64_t>(cx) << 32) | static_cast<uint32_t>(cz);
+}
+
+void GameWorld::init() {
+    m_equipped_gear = LootSystem::create_default_equipped();
+    sync_inventory_size();
+    m_merchant_stock = LootSystem::generate_merchant_stock(m_player_level);
+
+    create_environment_and_lights();
+    create_terrain_mesh();
+    create_ocean_and_lakes();
+    create_sanctuary();
+    create_zone_boundary_rings();
+    create_ancient_ruins();
+    populate_nature();
+    create_player();
+    setup_paperdoll_preview();
+
+    apply_player_stats(true);
+    summon_unit_type("minion", false);
+    spawn_all_zone_encounters();
+    update_enemies_and_culling(0.0f);
+    refresh_minimap_blips();
+}
+
+void GameWorld::create_environment_and_lights() {
+    if (!m_smgr || !m_driver) return;
+
+    m_smgr->setAmbientLight(irr::video::SColorf(0.56f, 0.64f, 0.72f, 1.0f));
+    m_driver->setFog(
+        irr::video::SColor(255, 86, 112, 132),
+        irr::video::EFT_FOG_LINEAR,
+        30.0f,
+        m_render_distance,
+        0.015f,
+        false,
+        false
+    );
+
+    m_sun_light = m_smgr->addLightSceneNode(
+        nullptr,
+        irr::core::vector3df(0.0f, 100.0f, 0.0f),
+        irr::video::SColorf(0.92f, 0.91f, 0.86f, 1.0f),
+        1000.0f
+    );
+    if (m_sun_light) {
+        irr::video::SLight& ld = m_sun_light->getLightData();
+        ld.Type = irr::video::ELT_DIRECTIONAL;
+        ld.AmbientColor = irr::video::SColorf(0.18f, 0.20f, 0.24f, 1.0f);
+        ld.DiffuseColor = irr::video::SColorf(0.92f, 0.91f, 0.86f, 1.0f);
+        ld.SpecularColor = irr::video::SColorf(0.08f, 0.08f, 0.08f, 1.0f);
+        m_sun_light->setRotation(irr::core::vector3df(44.0f, 32.0f, 0.0f));
+    }
+}
+
+void GameWorld::create_terrain_mesh() {
+    if (!m_smgr || !m_driver) return;
+    m_detail_tex = make_procedural_texture(m_driver, "terrain_detail", 256, false);
+
+    const auto& radii = WorldData::get_terrain_ring_radii();
+    const int segs = TERRAIN_SEGMENTS;
+    const int ring_count = static_cast<int>(radii.size());
+    const int stride = segs + 1;
+
+    auto* buf = new irr::scene::SMeshBuffer();
+    buf->Vertices.reallocate(static_cast<irr::u32>(ring_count * stride));
+
+    const float ao_step = 4.5f;
+    for (int ri = 0; ri < ring_count; ++ri) {
+        const float r = radii[static_cast<size_t>(ri)];
+        for (int si = 0; si < stride; ++si) {
+            const float angle = (static_cast<float>(si % segs) / static_cast<float>(segs)) * TAU_F;
+            const float x = std::cos(angle) * r;
+            const float z = std::sin(angle) * r;
+            const float y = WorldData::get_height_at(x, z);
+            const irr::core::vector3df nrm = WorldData::get_terrain_normal_at(x, z);
+            const float slope_steep = clampf(1.0f - nrm.Y, 0.0f, 1.0f);
+
+            const float avg_nb = (
+                WorldData::get_height_at(x + ao_step, z) +
+                WorldData::get_height_at(x - ao_step, z) +
+                WorldData::get_height_at(x, z + ao_step) +
+                WorldData::get_height_at(x, z - ao_step)
+            ) * 0.25f;
+            const float concavity = clampf((avg_nb - y) * 0.16f, -0.05f, 0.34f);
+            const float ao_mult = clampf(1.0f - concavity - slope_steep * 0.18f, 0.60f, 1.04f);
+
+            const irr::video::SColor bc = WorldData::get_biome_color(r, x, z, y, slope_steep);
+            const irr::video::SColor lit(
+                255,
+                static_cast<irr::u32>(clampi(static_cast<int>(bc.getRed() * ao_mult), 0, 255)),
+                static_cast<irr::u32>(clampi(static_cast<int>(bc.getGreen() * ao_mult), 0, 255)),
+                static_cast<irr::u32>(clampi(static_cast<int>(bc.getBlue() * ao_mult), 0, 255))
+            );
+            buf->Vertices.push_back(irr::video::S3DVertex(
+                irr::core::vector3df(x, y, z),
+                nrm,
+                lit,
+                irr::core::vector2df(x * 0.006f * 88.0f, z * 0.006f * 88.0f)
+            ));
+        }
+    }
+
+    for (int ri = 0; ri < ring_count - 1; ++ri) {
+        for (int si = 0; si < segs; ++si) {
+            const irr::u16 a = static_cast<irr::u16>(ri * stride + si);
+            const irr::u16 b = static_cast<irr::u16>((ri + 1) * stride + si);
+            const irr::u16 c = static_cast<irr::u16>((ri + 1) * stride + (si + 1));
+            const irr::u16 d = static_cast<irr::u16>(ri * stride + (si + 1));
+
+            // Left-handed clockwise winding from above (+Y normal)
+            if (ri > 0) {
+                buf->Indices.push_back(a);
+                buf->Indices.push_back(d);
+                buf->Indices.push_back(b);
+            }
+            buf->Indices.push_back(b);
+            buf->Indices.push_back(d);
+            buf->Indices.push_back(c);
+        }
+    }
+
+    buf->recalculateBoundingBox();
+    buf->Material.Lighting = true;
+    buf->Material.GouraudShading = true;
+    buf->Material.NormalizeNormals = true;
+    buf->Material.BackfaceCulling = false;
+    buf->Material.FogEnable = true;
+    buf->Material.Shininess = 0.0f;
+    buf->Material.SpecularColor = irr::video::SColor(255, 8, 8, 8);
+    buf->Material.ColorMaterial = irr::video::ECM_DIFFUSE_AND_AMBIENT;
+    buf->Material.setTexture(0, m_detail_tex);
+    buf->Material.TextureLayer[0].BilinearFilter = true;
+    buf->Material.TextureLayer[0].TrilinearFilter = true;
+    buf->Material.TextureLayer[0].AnisotropicFilter = 4;
+
+    auto* mesh = new irr::scene::SMesh();
+    mesh->addMeshBuffer(buf);
+    mesh->recalculateBoundingBox();
+    mesh->setHardwareMappingHint(irr::scene::EHM_STATIC);
+    buf->drop();
+
+    irr::scene::IMeshSceneNode* terrain_node = m_smgr->addMeshSceneNode(mesh);
+    mesh->drop();
+    if (terrain_node) {
+        terrain_node->setAutomaticCulling(irr::scene::EAC_OFF);
+    }
+}
+
+void GameWorld::create_ocean_and_lakes() {
+    if (!m_smgr || !m_driver) return;
+    m_water_tex = make_procedural_texture(m_driver, "water_ripple", 256, true);
+
+    // Ocean ring disc
+    {
+        auto* obuf = new irr::scene::SMeshBuffer();
+        const int segs = 96;
+        const float r = 4000.0f;
+        const irr::video::SColor oc(215, 23, 112, 158);
+        obuf->Vertices.push_back(irr::video::S3DVertex(0, 0, 0, 0, 1, 0, oc, 0, 0));
+        for (int i = 0; i <= segs; ++i) {
+            const float a = (static_cast<float>(i % segs) / static_cast<float>(segs)) * TAU_F;
+            const float px = std::cos(a) * r;
+            const float pz = std::sin(a) * r;
+            obuf->Vertices.push_back(irr::video::S3DVertex(px, 0, pz, 0, 1, 0, oc, px * 0.015f, pz * 0.015f));
+        }
+        for (int i = 0; i < segs; ++i) {
+            obuf->Indices.push_back(0);
+            obuf->Indices.push_back(static_cast<irr::u16>(i + 2));
+            obuf->Indices.push_back(static_cast<irr::u16>(i + 1));
+        }
+        obuf->recalculateBoundingBox();
+        obuf->Material.Lighting = true;
+        obuf->Material.FogEnable = true;
+        obuf->Material.BackfaceCulling = false;
+        obuf->Material.ColorMaterial = irr::video::ECM_DIFFUSE_AND_AMBIENT;
+        obuf->Material.MaterialType = irr::video::EMT_TRANSPARENT_VERTEX_ALPHA;
+        obuf->Material.setTexture(0, m_water_tex);
+
+        auto* omesh = new irr::scene::SMesh();
+        omesh->addMeshBuffer(obuf);
+        omesh->recalculateBoundingBox();
+        omesh->setHardwareMappingHint(irr::scene::EHM_STATIC);
+        obuf->drop();
+
+        irr::scene::IMeshSceneNode* onode = m_smgr->addMeshSceneNode(omesh);
+        omesh->drop();
+        if (onode) {
+            onode->setPosition(irr::core::vector3df(0.0f, -0.35f, 0.0f));
+            onode->setAutomaticCulling(irr::scene::EAC_OFF);
+            m_water_nodes.push_back(onode);
+        }
+    }
+
+    // 8 organic lakes
+    const auto& lakes = WorldData::get_lakes();
+    for (const auto& lk : lakes) {
+        auto* lbuf = new irr::scene::SMeshBuffer();
+        const int segs = 64;
+        const int rings = 8;
+        const float max_d = 1.03f;
+        const float cs = std::cos(lk.rot);
+        const float sn = std::sin(lk.rot);
+        const irr::video::SColor wcol = lk.swamp
+            ? irr::video::SColor(194, 36, 117, 92)
+            : irr::video::SColor(188, 28, 153, 184);
+
+        const int stride = segs + 1;
+        for (int r_idx = 0; r_idx <= rings; ++r_idx) {
+            const float d_norm = (static_cast<float>(r_idx) / static_cast<float>(rings)) * max_d;
+            for (int s_idx = 0; s_idx < stride; ++s_idx) {
+                const float ang = (static_cast<float>(s_idx % segs) / static_cast<float>(segs)) * TAU_F;
+                const float wobble = 1.0f + std::sin(ang * 3.0f + lk.rot * 2.0f) * 0.08f + std::cos(ang * 5.0f - lk.rot) * 0.04f;
+                const float r_eff = d_norm * wobble;
+                const float lx = std::cos(ang) * r_eff * lk.rx;
+                const float lz = std::sin(ang) * r_eff * lk.rz;
+                const float dx = lx * cs - lz * sn;
+                const float dz = lx * sn + lz * cs;
+                lbuf->Vertices.push_back(irr::video::S3DVertex(
+                    dx, 0.0f, dz, 0, 1, 0, wcol, dx * 0.045f, dz * 0.045f
+                ));
+            }
+        }
+        for (int r_idx = 0; r_idx < rings; ++r_idx) {
+            for (int s_idx = 0; s_idx < segs; ++s_idx) {
+                const irr::u16 a = static_cast<irr::u16>(r_idx * stride + s_idx);
+                const irr::u16 b = static_cast<irr::u16>((r_idx + 1) * stride + s_idx);
+                const irr::u16 c = static_cast<irr::u16>((r_idx + 1) * stride + s_idx + 1);
+                const irr::u16 d = static_cast<irr::u16>(r_idx * stride + s_idx + 1);
+                if (r_idx > 0) {
+                    lbuf->Indices.push_back(a);
+                    lbuf->Indices.push_back(d);
+                    lbuf->Indices.push_back(b);
+                }
+                lbuf->Indices.push_back(b);
+                lbuf->Indices.push_back(d);
+                lbuf->Indices.push_back(c);
+            }
+        }
+
+        lbuf->recalculateBoundingBox();
+        lbuf->Material.Lighting = true;
+        lbuf->Material.FogEnable = true;
+        lbuf->Material.BackfaceCulling = false;
+        lbuf->Material.ColorMaterial = irr::video::ECM_DIFFUSE_AND_AMBIENT;
+        lbuf->Material.MaterialType = irr::video::EMT_TRANSPARENT_VERTEX_ALPHA;
+        lbuf->Material.setTexture(0, m_water_tex);
+
+        auto* lmesh = new irr::scene::SMesh();
+        lmesh->addMeshBuffer(lbuf);
+        lmesh->recalculateBoundingBox();
+        lmesh->setHardwareMappingHint(irr::scene::EHM_STATIC);
+        lbuf->drop();
+
+        irr::scene::IMeshSceneNode* lnode = m_smgr->addMeshSceneNode(lmesh);
+        lmesh->drop();
+        if (lnode) {
+            lnode->setPosition(irr::core::vector3df(lk.cx, lk.water_y, lk.cz));
+            m_water_nodes.push_back(lnode);
+        }
+    }
+}
+
+void GameWorld::create_sanctuary() {
+    if (!m_smgr) return;
+
+    // Stone floor platform
+    {
+        irr::scene::IMesh* fm = create_cylinder_mesh(SAFE_ZONE_RADIUS, SAFE_ZONE_RADIUS, 0.06f, 48, color_f(0.32f, 0.38f, 0.46f), false);
+        if (m_detail_tex) fm->getMeshBuffer(0)->getMaterial().setTexture(0, m_detail_tex);
+        auto* fn = m_smgr->addMeshSceneNode(fm);
+        fm->drop();
+        if (fn) fn->setPosition(irr::core::vector3df(0.0f, 0.02f, 0.0f));
+    }
+
+    // Safe perimeter glowing cyan ring
+    {
+        irr::scene::IMesh* rm = create_torus_mesh(SAFE_ZONE_RADIUS - 0.25f, SAFE_ZONE_RADIUS, 64, 6, color_f(0.18f, 0.83f, 0.75f, 0.82f), true);
+        auto* rn = m_smgr->addMeshSceneNode(rm);
+        rm->drop();
+        if (rn) {
+            rn->setPosition(irr::core::vector3df(0.0f, 0.06f, 0.0f));
+            rn->setScale(irr::core::vector3df(1.0f, 0.12f, 1.0f));
+        }
+    }
+
+    // Central Dais + rotating ring
+    {
+        irr::scene::IMesh* dm = create_cylinder_mesh(4.4f, 4.9f, 0.14f, 28, color_f(0.58f, 0.64f, 0.72f), false);
+        auto* dn = m_smgr->addMeshSceneNode(dm);
+        dm->drop();
+        if (dn) dn->setPosition(irr::core::vector3df(0.0f, 0.07f, 0.0f));
+
+        irr::scene::IMesh* drm = create_torus_mesh(4.25f, 4.45f, 36, 6, color_f(0.18f, 0.83f, 0.75f, 0.86f), true);
+        m_dais_ring = m_smgr->addMeshSceneNode(drm);
+        drm->drop();
+        if (m_dais_ring) {
+            m_dais_ring->setPosition(irr::core::vector3df(0.0f, 0.16f, 0.0f));
+            m_dais_ring->setScale(irr::core::vector3df(1.0f, 0.2f, 1.0f));
+        }
+    }
+
+    // 8 Sanctuary Pillars
+    irr::scene::IMesh* cap_m = create_box_mesh(irr::core::vector3df(1.2f, 0.36f, 1.2f), color_f(0.58f, 0.64f, 0.72f), false);
+    irr::scene::IMesh* shaft_m = create_cylinder_mesh(0.40f, 0.48f, 3.4f, 16, color_f(0.58f, 0.64f, 0.72f), false);
+    irr::scene::IMesh* bowl_m = create_cylinder_mesh(0.44f, 0.24f, 0.36f, 14, color_f(0.85f, 0.61f, 0.26f), false);
+    irr::scene::IMesh* ember_m = create_sphere_mesh(0.26f, 10, color_f(0.22f, 0.78f, 0.96f), true);
+
+    const float pillar_r = SAFE_ZONE_RADIUS - 0.8f;
+    for (int i = 0; i < 8; ++i) {
+        const float angle = (static_cast<float>(i) / 8.0f) * TAU_F + PI_F / 8.0f;
+        const float px = std::cos(angle) * pillar_r;
+        const float pz = std::sin(angle) * pillar_r;
+        irr::scene::ISceneNode* pil = m_smgr->addEmptySceneNode();
+        pil->setPosition(irr::core::vector3df(px, 0.0f, pz));
+        pil->setRotation(irr::core::vector3df(0.0f, -angle * (180.0f / PI_F), 0.0f));
+
+        if (auto* b = m_smgr->addMeshSceneNode(cap_m, pil)) b->setPosition(irr::core::vector3df(0, 0.18f, 0));
+        if (auto* s = m_smgr->addMeshSceneNode(shaft_m, pil)) s->setPosition(irr::core::vector3df(0, 2.06f, 0));
+        if (auto* c = m_smgr->addMeshSceneNode(cap_m, pil)) c->setPosition(irr::core::vector3df(0, 3.94f, 0));
+        if (auto* bw = m_smgr->addMeshSceneNode(bowl_m, pil)) bw->setPosition(irr::core::vector3df(0, 4.30f, 0));
+        if (auto* em = m_smgr->addMeshSceneNode(ember_m, pil)) em->setPosition(irr::core::vector3df(0, 4.56f, 0));
+
+        const uint32_t cid = static_cast<uint32_t>(m_colliders.size());
+        m_colliders.push_back({px, pz, 0.75f});
+        m_collider_grid[cell_key(px, pz, 16.0f)].push_back(cid);
+    }
+    cap_m->drop();
+    shaft_m->drop();
+    bowl_m->drop();
+    ember_m->drop();
+
+    // Quartermaster Morgain NPC
+    m_minion_assets["mage"] = m_loader.load_skinned_gltf("assets/models/Skeleton_Mage_GameReady.glb", ModelLoader::skeleton_clips());
+    if (m_minion_assets["mage"].valid) {
+        m_merchant_node = m_smgr->addAnimatedMeshSceneNode(m_minion_assets["mage"].mesh);
+        if (m_merchant_node) {
+            const float yaw_deg = std::atan2(-m_merchant_pos.X, -m_merchant_pos.Z) * (180.0f / PI_F) + 180.0f;
+            m_merchant_node->setPosition(m_merchant_pos);
+            m_merchant_node->setRotation(irr::core::vector3df(0, yaw_deg, 0));
+            const float sc = 1.38f / std::max(0.1f, m_minion_assets["mage"].height);
+            m_merchant_node->setScale(irr::core::vector3df(sc, sc, sc));
+            auto it_clip = m_minion_assets["mage"].clips.find("idle");
+            if (it_clip != m_minion_assets["mage"].clips.end()) {
+                m_merchant_node->setFrameLoop(static_cast<irr::s32>(it_clip->second.start_frame), static_cast<irr::s32>(it_clip->second.end_frame));
+                m_merchant_node->setAnimationSpeed(it_clip->second.fps);
+                m_merchant_node->setLoopMode(true);
+            }
+        }
+    }
+    irr::scene::IMesh* mring = create_torus_mesh(0.72f, 0.84f, 24, 6, color_f(0.98f, 0.78f, 0.22f, 0.88f), true);
+    if (auto* mrn = m_smgr->addMeshSceneNode(mring)) {
+        mrn->setPosition(irr::core::vector3df(m_merchant_pos.X, 0.05f, m_merchant_pos.Z));
+        mrn->setScale(irr::core::vector3df(1.0f, 0.15f, 1.0f));
+    }
+    mring->drop();
+}
+
+void GameWorld::create_zone_boundary_rings() {
+    if (!m_smgr) return;
+    auto add_ring = [&](float radius, irr::video::SColor col) {
+        const int segs = 128;
+        auto* buf = new irr::scene::SMeshBuffer();
+        const float half_w = 0.24f;
+        irr::video::SColor c = col;
+        c.setAlpha(150);
+        for (int i = 0; i <= segs; ++i) {
+            const float a = (static_cast<float>(i % segs) / static_cast<float>(segs)) * TAU_F;
+            const float cs = std::cos(a);
+            const float sn = std::sin(a);
+            const float x0 = cs * (radius - half_w);
+            const float z0 = sn * (radius - half_w);
+            const float x1 = cs * (radius + half_w);
+            const float z1 = sn * (radius + half_w);
+            const float y0 = WorldData::get_terrain_height(x0, z0) + 0.25f;
+            const float y1 = WorldData::get_terrain_height(x1, z1) + 0.25f;
+            buf->Vertices.push_back(irr::video::S3DVertex(x0, y0, z0, 0, 1, 0, c, 0, 0));
+            buf->Vertices.push_back(irr::video::S3DVertex(x1, y1, z1, 0, 1, 0, c, 1, 0));
+        }
+        for (int i = 0; i < segs; ++i) {
+            const irr::u16 i0 = static_cast<irr::u16>(i * 2);
+            const irr::u16 i1 = static_cast<irr::u16>(i * 2 + 1);
+            const irr::u16 i2 = static_cast<irr::u16>(i * 2 + 2);
+            const irr::u16 i3 = static_cast<irr::u16>(i * 2 + 3);
+            buf->Indices.push_back(i0); buf->Indices.push_back(i1); buf->Indices.push_back(i2);
+            buf->Indices.push_back(i1); buf->Indices.push_back(i3); buf->Indices.push_back(i2);
+        }
+        buf->recalculateBoundingBox();
+        buf->Material.Lighting = false;
+        buf->Material.FogEnable = true;
+        buf->Material.BackfaceCulling = false;
+        buf->Material.MaterialType = irr::video::EMT_TRANSPARENT_VERTEX_ALPHA;
+
+        auto* mesh = new irr::scene::SMesh();
+        mesh->addMeshBuffer(buf);
+        mesh->recalculateBoundingBox();
+        mesh->setHardwareMappingHint(irr::scene::EHM_STATIC);
+        buf->drop();
+        auto* n = m_smgr->addMeshSceneNode(mesh);
+        mesh->drop();
+        if (n) n->setAutomaticCulling(irr::scene::EAC_OFF);
+    };
+
+    for (const auto& sp : WorldData::get_zone_specs()) {
+        add_ring(sp.max_radius, sp.accent);
+    }
+    add_ring(BOSS_ZONE_MIN_RADIUS, color_f(0.96f, 0.62f, 0.04f));
+}
+
+void GameWorld::create_ancient_ruins() {
+    if (!m_smgr) return;
+
+    auto append_box = [](irr::scene::SMeshBuffer* buf, const irr::core::matrix4& xf, const irr::core::vector3df& half_sz, irr::video::SColor col) {
+        static const irr::core::vector3df kNorms[6] = {
+            {0,0,-1}, {0,0,1}, {-1,0,0}, {1,0,0}, {0,1,0}, {0,-1,0}
+        };
+        static const irr::core::vector3df kFaces[6][4] = {
+            {{-1,-1,-1}, {-1, 1,-1}, { 1, 1,-1}, { 1,-1,-1}},
+            {{ 1,-1, 1}, { 1, 1, 1}, {-1, 1, 1}, {-1,-1, 1}},
+            {{-1,-1, 1}, {-1, 1, 1}, {-1, 1,-1}, {-1,-1,-1}},
+            {{ 1,-1,-1}, { 1, 1,-1}, { 1, 1, 1}, { 1,-1, 1}},
+            {{-1, 1,-1}, {-1, 1, 1}, { 1, 1, 1}, { 1, 1,-1}},
+            {{-1,-1, 1}, {-1,-1,-1}, { 1,-1,-1}, { 1,-1, 1}}
+        };
+        irr::core::matrix4 rot_only = xf;
+        rot_only.setTranslation(irr::core::vector3df(0, 0, 0));
+
+        for (int f = 0; f < 6; ++f) {
+            const irr::u16 base_v = static_cast<irr::u16>(buf->Vertices.size());
+            irr::core::vector3df wn = kNorms[f];
+            rot_only.transformVect(wn);
+            wn.normalize();
+            for (int v = 0; v < 4; ++v) {
+                irr::core::vector3df lp(kFaces[f][v].X * half_sz.X, kFaces[f][v].Y * half_sz.Y, kFaces[f][v].Z * half_sz.Z);
+                xf.transformVect(lp);
+                buf->Vertices.push_back(irr::video::S3DVertex(lp, wn, col, irr::core::vector2df(0, 0)));
+            }
+            buf->Indices.push_back(base_v + 0); buf->Indices.push_back(base_v + 1); buf->Indices.push_back(base_v + 2);
+            buf->Indices.push_back(base_v + 0); buf->Indices.push_back(base_v + 2); buf->Indices.push_back(base_v + 3);
+        }
+    };
+
+    auto* dark_buf = new irr::scene::SMeshBuffer();
+    auto* stone_buf = new irr::scene::SMeshBuffer();
+    auto* rune_buf = new irr::scene::SMeshBuffer();
+
+    const irr::video::SColor dark_col = color_f(0.24f, 0.27f, 0.34f);
+    const irr::video::SColor stone_col = color_f(0.36f, 0.38f, 0.44f);
+    const irr::video::SColor rune_col = color_f(0.22f, 0.78f, 0.96f);
+
+    const int count = 84;
+    for (int i = 0; i < count; ++i) {
+        const int zone_band = i % 3;
+        const float r = (zone_band == 0)
+            ? (295.0f + static_cast<float>((i * 37) % 425))
+            : ((zone_band == 1) ? (1260.0f + static_cast<float>((i * 41) % 415)) : (1750.0f + static_cast<float>((i * 31) % 400)));
+        const float a = (static_cast<float>(i) / static_cast<float>(count)) * TAU_F + static_cast<float>(i % 5) * 0.21f;
+        const float sx = std::cos(a) * r;
+        const float sz = std::sin(a) * r;
+        const float sy = WorldData::get_terrain_height(sx, sz);
+        const float sc = 0.85f + static_cast<float>(i % 4) * 0.22f;
+        const float rot_deg = (a * 1.7f + static_cast<float>(i) * 0.45f) * (180.0f / PI_F);
+
+        irr::core::matrix4 base_xf;
+        base_xf.setRotationDegrees(irr::core::vector3df(0.0f, rot_deg, 0.0f));
+        base_xf.setScale(irr::core::vector3df(sc, sc, sc));
+
+        auto xf_at = [&](float y_off) {
+            irr::core::matrix4 m = base_xf;
+            m.setTranslation(irr::core::vector3df(sx, sy + y_off * sc, sz));
+            return m;
+        };
+
+        append_box(dark_buf, xf_at(0.30f), irr::core::vector3df(1.3f, 0.375f, 1.3f), dark_col);
+        append_box(dark_buf, xf_at(4.45f), irr::core::vector3df(0.75f, 0.225f, 0.75f), dark_col);
+
+        irr::core::matrix4 pil_xf;
+        pil_xf.setRotationDegrees(irr::core::vector3df((i % 3 == 0) ? 4.6f : 0.0f, rot_deg, 0.0f));
+        pil_xf.setScale(irr::core::vector3df(sc, sc * ((i % 4 == 0) ? 0.78f : 1.0f), sc));
+        pil_xf.setTranslation(irr::core::vector3df(sx, sy + 2.4f * sc, sz));
+        append_box(stone_buf, pil_xf, irr::core::vector3df(0.55f, 2.2f, 0.55f), stone_col);
+
+        append_box(rune_buf, xf_at(2.6f), irr::core::vector3df(0.61f, 0.14f, 0.61f), rune_col);
+
+        const uint32_t cid = static_cast<uint32_t>(m_colliders.size());
+        m_colliders.push_back({sx, sz, 1.1f * sc});
+        m_collider_grid[cell_key(sx, sz, 16.0f)].push_back(cid);
+    }
+
+    auto finalize_ruin_buf = [&](irr::scene::SMeshBuffer* b, bool unlit) {
+        b->recalculateBoundingBox();
+        b->Material.Lighting = !unlit;
+        b->Material.FogEnable = true;
+        b->Material.ColorMaterial = irr::video::ECM_DIFFUSE_AND_AMBIENT;
+        b->Material.Shininess = 0.0f;
+        b->Material.SpecularColor = irr::video::SColor(255, 8, 8, 8);
+    };
+    finalize_ruin_buf(dark_buf, false);
+    finalize_ruin_buf(stone_buf, false);
+    finalize_ruin_buf(rune_buf, true);
+
+    auto* ruin_mesh = new irr::scene::SMesh();
+    ruin_mesh->addMeshBuffer(dark_buf);
+    ruin_mesh->addMeshBuffer(stone_buf);
+    ruin_mesh->addMeshBuffer(rune_buf);
+    ruin_mesh->recalculateBoundingBox();
+    ruin_mesh->setHardwareMappingHint(irr::scene::EHM_STATIC);
+    dark_buf->drop();
+    stone_buf->drop();
+    rune_buf->drop();
+
+    auto* ruin_node = m_smgr->addMeshSceneNode(ruin_mesh);
+    ruin_mesh->drop();
+    if (ruin_node) ruin_node->setAutomaticCulling(irr::scene::EAC_OFF);
+}
+
+void GameWorld::populate_nature() {
+    const auto& specs = WorldData::get_nature_specs();
+    for (const auto& kv : specs) {
+        m_nature_assets[kv.first] = m_loader.load_static_fbx_nature(kv.second.path, kv.second.trunk_col, kv.second.foliage_col);
+    }
+
+    const float golden = 2.39996323f;
+    auto add_item = [&](const std::string& asset_id, int zone, float r, float a, float sc, float col_r) {
+        const float x = std::cos(a) * r;
+        const float z = std::sin(a) * r;
+        if (WorldData::get_water_level_at(x, z) > -500.0f) return;
+        if (zone >= 3 && WorldData::get_mountain_trail_factor(r, a) > 0.24f) return;
+
+        auto it_sp = specs.find(asset_id);
+        auto it_as = m_nature_assets.find(asset_id);
+        if (it_sp == specs.end() || it_as == m_nature_assets.end() || !it_as->second.valid) return;
+
+        const float y = WorldData::get_terrain_height(x, z);
+        const float base_scale = it_sp->second.height / std::max(0.05f, it_as->second.height);
+        const float min_y_world = it_as->second.min_y * base_scale;
+        const float sink_y = it_sp->second.height * it_sp->second.sink;
+
+        NaturePlacement np;
+        np.asset_id = asset_id;
+        np.zone = zone;
+        np.x = x;
+        np.y = y - min_y_world * sc - sink_y * sc;
+        np.z = z;
+        np.rot_y_deg = std::fmod(a * 3.7f + r * 0.13f, TAU_F) * (180.0f / PI_F);
+        np.scale = base_scale * sc;
+        const bool is_small = (asset_id.rfind("Grass_", 0) == 0 || asset_id.rfind("Flower_", 0) == 0 || asset_id.rfind("Mushroom_", 0) == 0 || asset_id.rfind("Fern_", 0) == 0);
+        np.cull_dist_sq = is_small ? (34.0f * 34.0f) : (54.0f * 54.0f);
+
+        const uint32_t idx = static_cast<uint32_t>(m_nature.size());
+        m_nature.push_back(np);
+        m_nature_grid[cell_key(x, z, 32.0f)].push_back(idx);
+
+        if (col_r > 0.0f) {
+            const uint32_t cid = static_cast<uint32_t>(m_colliders.size());
+            m_colliders.push_back({x, z, col_r});
+            m_collider_grid[cell_key(x, z, 16.0f)].push_back(cid);
+        }
+    };
+
+    // Zone 1
+    for (int i = 0; i < 360; ++i) {
+        float a = static_cast<float>(i) * golden;
+        if (WorldData::get_cardinal_road_factor(a, 0.14f) > 0.1f) a += 0.24f;
+        const float r = 36.0f + static_cast<float>((i * 23) % 220);
+        const char* tid = (i % 3 == 0) ? "CommonTree_1" : ((i % 3 == 1) ? "CommonTree_2" : "CommonTree_3");
+        add_item(tid, 1, r, a, 0.84f + static_cast<float>(i % 5) * 0.12f, 0.85f);
+    }
+    for (int i = 0; i < 620; ++i) {
+        float a = static_cast<float>(i) * golden * 1.13f + 0.5f;
+        if (WorldData::get_cardinal_road_factor(a, 0.1f) > 0.1f) a += 0.18f;
+        const float r = 30.0f + static_cast<float>((i * 17) % 230);
+        const int mod5 = i % 5;
+        const char* gid = (mod5 == 1) ? "Grass_Common_Tall" : ((mod5 == 2) ? "Flower_3_Group" : ((mod5 == 3) ? "Bush_Common" : ((mod5 == 4) ? "Bush_Common_Flowers" : "Grass_Common_Short")));
+        add_item(gid, 1, r, a, 0.85f + static_cast<float>(i % 4) * 0.16f, 0.0f);
+    }
+    for (int i = 0; i < 84; ++i) {
+        float a = static_cast<float>(i) * golden + 1.1f;
+        if (WorldData::get_cardinal_road_factor(a, 0.15f) > 0.1f) a += 0.25f;
+        const float r = 42.0f + static_cast<float>((i * 29) % 210);
+        const float sc = 0.78f + static_cast<float>(i % 4) * 0.22f;
+        add_item((i % 2 == 0) ? "Rock_Medium_1" : "Rock_Medium_2", 1, r, a, sc, 1.12f * sc);
+    }
+
+    // Zone 2
+    for (int i = 0; i < 420; ++i) {
+        add_item((i % 2 == 0) ? "TwistedTree_1" : "TwistedTree_2", 2, 282.0f + static_cast<float>((i * 37) % 444), static_cast<float>(i) * golden + 0.3f, 0.82f + static_cast<float>(i % 4) * 0.14f, 0.90f);
+    }
+    for (int i = 0; i < 460; ++i) {
+        const char* sw = (i % 3 == 0) ? "Fern_1" : ((i % 3 == 1) ? "Mushroom_Common" : "Bush_Common");
+        add_item(sw, 2, 280.0f + static_cast<float>((i * 29) % 450), static_cast<float>(i) * golden * 1.09f + 0.9f, 0.88f + static_cast<float>(i % 4) * 0.18f, 0.0f);
+    }
+    for (int i = 0; i < 120; ++i) {
+        const float sc = 0.84f + static_cast<float>(i % 4) * 0.24f;
+        add_item((i % 2 == 0) ? "Rock_Medium_2" : "Rock_Medium_1", 2, 290.0f + static_cast<float>((i * 41) % 436), static_cast<float>(i) * golden + 1.7f, sc, 1.16f * sc);
+    }
+
+    // Zone 3
+    for (int i = 0; i < 460; ++i) {
+        const char* p = (i % 3 == 0) ? "Pine_1" : ((i % 3 == 1) ? "Pine_2" : "Pine_3");
+        add_item(p, 3, 766.0f + static_cast<float>((i * 43) % 442), static_cast<float>(i) * golden + 0.7f, 0.86f + static_cast<float>(i % 4) * 0.15f, 0.85f);
+    }
+    for (int i = 0; i < 440; ++i) {
+        const char* f = (i % 3 == 0) ? "Grass_Wispy_Tall" : ((i % 3 == 1) ? "Bush_Common" : "Fern_1");
+        add_item(f, 3, 764.0f + static_cast<float>((i * 31) % 448), static_cast<float>(i) * golden + 2.1f, 0.90f + static_cast<float>(i % 3) * 0.20f, 0.0f);
+    }
+    for (int i = 0; i < 160; ++i) {
+        const float sc = 0.90f + static_cast<float>(i % 4) * 0.25f;
+        add_item((i % 2 == 0) ? "Rock_Medium_1" : "Rock_Medium_2", 3, 772.0f + static_cast<float>((i * 47) % 432), static_cast<float>(i) * golden + 0.2f, sc, 1.18f * sc);
+    }
+
+    // Zone 4
+    for (int i = 0; i < 360; ++i) {
+        const char* d = (i % 3 == 0) ? "DeadTree_1" : ((i % 3 == 1) ? "DeadTree_2" : "Pine_3");
+        add_item(d, 4, 1246.0f + static_cast<float>((i * 39) % 444), static_cast<float>(i) * golden + 0.9f, 0.84f + static_cast<float>(i % 4) * 0.15f, 0.85f);
+    }
+    for (int i = 0; i < 300; ++i) {
+        add_item((i % 2 == 0) ? "Grass_Wispy_Tall" : "Bush_Common", 4, 1244.0f + static_cast<float>((i * 29) % 448), static_cast<float>(i) * golden + 1.4f, 0.88f + static_cast<float>(i % 3) * 0.20f, 0.0f);
+    }
+    for (int i = 0; i < 190; ++i) {
+        const float sc = 0.94f + static_cast<float>(i % 4) * 0.28f;
+        add_item((i % 2 == 0) ? "Rock_Medium_1" : "Rock_Medium_2", 4, 1250.0f + static_cast<float>((i * 41) % 438), static_cast<float>(i) * golden + 2.5f, sc, 1.22f * sc);
+    }
+
+    // Zone 5
+    for (int i = 0; i < 320; ++i) {
+        add_item((i % 2 == 0) ? "Pine_3" : "DeadTree_2", 5, 1726.0f + static_cast<float>((i * 37) % 442), static_cast<float>(i) * golden + 0.4f, 0.84f + static_cast<float>(i % 4) * 0.15f, 0.85f);
+    }
+    for (int i = 0; i < 220; ++i) {
+        add_item((i % 3 != 0) ? "Grass_Wispy_Tall" : "Bush_Common", 5, 1728.0f + static_cast<float>((i * 29) % 440), static_cast<float>(i) * golden + 1.3f, 0.92f + static_cast<float>(i % 3) * 0.18f, 0.0f);
+    }
+    for (int i = 0; i < 240; ++i) {
+        const float sc = 0.98f + static_cast<float>(i % 4) * 0.30f;
+        add_item((i % 2 == 0) ? "Rock_Medium_1" : "Rock_Medium_2", 5, 1725.0f + static_cast<float>((i * 43) % 445), static_cast<float>(i) * golden + 1.9f, sc, 1.25f * sc);
+    }
+
+    // Zone 6
+    for (int i = 0; i < 340; ++i) {
+        add_item((i % 3 != 0) ? "DeadTree_1" : "TwistedTree_1", 6, 2210.0f + static_cast<float>((i * 33) % 430), static_cast<float>(i) * golden + 1.2f, 0.85f + static_cast<float>(i % 4) * 0.14f, 0.85f);
+    }
+    for (int i = 0; i < 240; ++i) {
+        add_item((i % 2 == 0) ? "Grass_Wispy_Tall" : "Bush_Common", 6, 2208.0f + static_cast<float>((i * 29) % 438), static_cast<float>(i) * golden + 2.6f, 0.88f + static_cast<float>(i % 3) * 0.18f, 0.0f);
+    }
+    for (int i = 0; i < 180; ++i) {
+        const float sc = 0.92f + static_cast<float>(i % 4) * 0.26f;
+        add_item((i % 2 == 0) ? "Rock_Medium_2" : "Rock_Medium_1", 6, 2216.0f + static_cast<float>((i * 41) % 426), static_cast<float>(i) * golden + 0.6f, sc, 1.20f * sc);
+    }
+}
+
+void GameWorld::create_player() {
+    if (!m_smgr) return;
+
+    m_necro_asset = m_loader.load_skinned_gltf("assets/models/Necromancer.gltf", ModelLoader::necromancer_clips());
+    m_minion_assets["minion"] = m_loader.load_skinned_gltf("assets/models/Skeleton_Minion_GameReady.glb", ModelLoader::skeleton_clips());
+    m_minion_assets["tank"] = m_loader.load_skinned_gltf("assets/models/Skeleton_Warrior_GameReady.glb", ModelLoader::skeleton_clips());
+    if (!m_minion_assets.count("mage") || !m_minion_assets["mage"].valid) {
+        m_minion_assets["mage"] = m_loader.load_skinned_gltf("assets/models/Skeleton_Mage_GameReady.glb", ModelLoader::skeleton_clips());
+    }
+    m_minion_assets["crossbow"] = m_loader.load_skinned_gltf("assets/models/Skeleton_Rogue_GameReady.glb", ModelLoader::skeleton_clips());
+
+    m_player_pos.set(0.0f, WorldData::get_terrain_height(0.0f, 0.0f) + 0.1f, 0.0f);
+    m_cam_yaw = 0.0f;
+    m_model_yaw = 0.0f;
+
+    m_player_root = m_smgr->addEmptySceneNode();
+    m_player_root->setPosition(m_player_pos);
+
+    m_player_visual = m_smgr->addEmptySceneNode(m_player_root);
+    m_player_visual->setRotation(irr::core::vector3df(0.0f, 180.0f, 0.0f));
+
+    if (m_necro_asset.valid) {
+        m_player_anim = m_smgr->addAnimatedMeshSceneNode(m_necro_asset.mesh, m_player_visual);
+        if (m_player_anim) {
+            m_player_base_scale = 2.05f / std::max(0.1f, m_necro_asset.height);
+            m_player_base_y = -m_necro_asset.min_y * m_player_base_scale;
+            m_player_anim->setScale(irr::core::vector3df(m_player_base_scale));
+            m_player_anim->setPosition(irr::core::vector3df(0.0f, m_player_base_y, 0.0f));
+            m_player_anim->setTransitionTime(0.14f);
+            play_player_clip("idle", 1.0f, true);
+        }
+    }
+
+    // Golden ground ring under player
+    irr::scene::IMesh* pring = create_torus_mesh(0.62f, 0.72f, 24, 6, color_f(0.96f, 0.62f, 0.04f, 0.85f), true);
+    if (auto* rn = m_smgr->addMeshSceneNode(pring, m_player_root)) {
+        rn->setPosition(irr::core::vector3df(0.0f, 0.05f, 0.0f));
+        rn->setScale(irr::core::vector3df(1.0f, 0.15f, 1.0f));
+    }
+    pring->drop();
+
+    // Bone Shield orbiting cage
+    m_bone_shield_root = m_smgr->addEmptySceneNode(m_player_visual);
+    m_bone_shield_root->setPosition(irr::core::vector3df(0.0f, 1.05f, 0.34f));
+    m_bone_shield_root->setVisible(false);
+
+    irr::scene::IMesh* seg_m = create_cylinder_mesh(0.055f, 0.065f, 0.14f, 8, color_f(0.92f, 0.95f, 0.98f), false);
+    for (int i = 0; i < 6; ++i) {
+        if (auto* s = m_smgr->addMeshSceneNode(seg_m, m_bone_shield_root)) {
+            s->setPosition(irr::core::vector3df(0.0f, -0.35f + static_cast<float>(i) * 0.15f, 0.02f - std::sin(static_cast<float>(i) * 0.45f) * 0.03f));
+        }
+    }
+    seg_m->drop();
+
+    irr::scene::IMesh* rib_m = create_torus_mesh(0.22f, 0.29f, 14, 6, color_f(0.92f, 0.95f, 0.98f), false);
+    for (int i = 0; i < 4; ++i) {
+        if (auto* rb = m_smgr->addMeshSceneNode(rib_m, m_bone_shield_root)) {
+            rb->setPosition(irr::core::vector3df(0.0f, -0.22f + static_cast<float>(i) * 0.17f, -0.14f));
+            rb->setScale(irr::core::vector3df(1.15f, 0.35f, 0.85f));
+        }
+    }
+    rib_m->drop();
+
+    irr::scene::IMesh* core_m = create_sphere_mesh(0.09f, 8, color_f(0.22f, 0.74f, 0.97f), true);
+    if (auto* cm = m_smgr->addMeshSceneNode(core_m, m_bone_shield_root)) {
+        cm->setPosition(irr::core::vector3df(0.0f, 0.1f, 0.09f));
+    }
+    core_m->drop();
+
+    // Camera
+    m_camera = m_smgr->addCameraSceneNode(nullptr, irr::core::vector3df(0, 5, -10), irr::core::vector3df(0, 1.65f, 0));
+    if (m_camera) {
+        m_camera->setFOV(60.0f * (PI_F / 180.0f));
+        m_camera->setNearValue(0.15f);
+        m_camera->setFarValue(m_render_distance);
+    }
+    update_camera(0.016f);
+}
+
+void GameWorld::setup_paperdoll_preview() {
+    if (!m_driver || !m_smgr || !m_necro_asset.valid) return;
+    m_rtt_tex = m_driver->addRenderTargetTexture(irr::core::dimension2du(256, 360), "char_paperdoll_rtt");
+    m_rtt_smgr = m_smgr->createNewSceneManager(false);
+    if (!m_rtt_smgr) return;
+
+    m_rtt_smgr->setAmbientLight(irr::video::SColorf(0.68f, 0.72f, 0.80f, 1.0f));
+    auto* l = m_rtt_smgr->addLightSceneNode(nullptr, irr::core::vector3df(2.0f, 3.0f, 3.0f), irr::video::SColorf(1.0f, 0.96f, 0.90f), 20.0f);
+    if (l) {
+        l->getLightData().DiffuseColor = irr::video::SColorf(1.0f, 0.96f, 0.90f);
+    }
+    irr::scene::IMesh* ped = create_cylinder_mesh(0.75f, 0.85f, 0.14f, 24, color_f(0.24f, 0.28f, 0.36f), false);
+    if (auto* pn = m_rtt_smgr->addMeshSceneNode(ped)) {
+        pn->setPosition(irr::core::vector3df(0, -0.07f, 0));
+    }
+    ped->drop();
+
+    m_rtt_necro = m_rtt_smgr->addAnimatedMeshSceneNode(m_necro_asset.mesh);
+    if (m_rtt_necro) {
+        const float sc = 2.0f / std::max(0.1f, m_necro_asset.height);
+        m_rtt_necro->setScale(irr::core::vector3df(sc));
+        m_rtt_necro->setPosition(irr::core::vector3df(0.0f, -m_necro_asset.min_y * sc, 0.0f));
+        m_rtt_necro->setRotation(irr::core::vector3df(0.0f, 180.0f, 0.0f));
+        auto it = m_necro_asset.clips.find("idle");
+        if (it != m_necro_asset.clips.end()) {
+            m_rtt_necro->setFrameLoop(static_cast<irr::s32>(it->second.start_frame), static_cast<irr::s32>(it->second.end_frame));
+            m_rtt_necro->setAnimationSpeed(it->second.fps);
+            m_rtt_necro->setLoopMode(true);
+        }
+    }
+    m_rtt_cam = m_rtt_smgr->addCameraSceneNode(nullptr, irr::core::vector3df(0.0f, 1.15f, 3.15f), irr::core::vector3df(0.0f, 1.02f, 0.0f));
+    if (m_rtt_cam) {
+        m_rtt_cam->setAspectRatio(256.0f / 360.0f);
+        m_rtt_cam->setFOV(45.0f * (PI_F / 180.0f));
+    }
+}
+
+irr::video::ITexture* GameWorld::render_character_preview(float spin_yaw_deg, float delta) {
+    if (!m_driver || !m_rtt_tex || !m_rtt_smgr || !m_rtt_necro) return nullptr;
+    if (pop_char_equip_anim_trigger()) {
+        m_rtt_approve_timer = 0.72f;
+        auto it = m_necro_asset.clips.find("spell");
+        if (it != m_necro_asset.clips.end()) {
+            m_rtt_necro->setFrameLoop(static_cast<irr::s32>(it->second.start_frame), static_cast<irr::s32>(it->second.end_frame));
+            m_rtt_necro->setAnimationSpeed(it->second.fps * 1.2f);
+            m_rtt_necro->setLoopMode(false);
+        }
+    }
+    if (m_rtt_approve_timer > 0.0f) {
+        m_rtt_approve_timer = std::max(0.0f, m_rtt_approve_timer - delta);
+        if (m_rtt_approve_timer <= 0.0f) {
+            auto it = m_necro_asset.clips.find("idle");
+            if (it != m_necro_asset.clips.end()) {
+                m_rtt_necro->setFrameLoop(static_cast<irr::s32>(it->second.start_frame), static_cast<irr::s32>(it->second.end_frame));
+                m_rtt_necro->setAnimationSpeed(it->second.fps);
+                m_rtt_necro->setLoopMode(true);
+            }
+        }
+    }
+    m_rtt_necro->setRotation(irr::core::vector3df(0.0f, 180.0f + spin_yaw_deg, 0.0f));
+    m_driver->setRenderTarget(m_rtt_tex, true, true, irr::video::SColor(255, 16, 20, 29));
+    m_rtt_smgr->drawAll();
+    m_driver->setRenderTarget(nullptr, true, true);
+    return m_rtt_tex;
+}
+
+void GameWorld::spawn_all_zone_encounters() {
+    const auto& mdefs = WorldData::get_monster_defs();
+    for (const auto& kv : mdefs) {
+        m_monster_assets[kv.first] = m_loader.load_skinned_fbx(kv.second.path, kv.second.color, ModelLoader::monster_clips());
+    }
+
+    const auto& zone_specs = WorldData::get_zone_specs();
+    const auto& tier_specs = WorldData::get_tier_specs();
+    const float golden = 2.39996323f;
+    static const char* kTiers[4] = {"light", "medium", "heavy", "elite"};
+
+    auto spawn_enemy = [&](const ZoneSpec& spec, const std::string& variant_id, const std::string& tier_id,
+                           int z_level, int mob_lvl, float mx, float mz, bool is_patrol, float patrol_phase) {
+        auto it_m = mdefs.find(variant_id);
+        if (it_m == mdefs.end()) it_m = mdefs.find("bunny");
+        auto it_t = tier_specs.find(tier_id);
+        if (it_t == tier_specs.end()) it_t = tier_specs.find("medium");
+        const MonsterDef& md = it_m->second;
+        const TierSpec& td = it_t->second;
+
+        EnemyUnit e;
+        e.id = static_cast<int>(m_enemies.size());
+        e.variant_id = md.id;
+        e.zone_level = z_level;
+        e.mob_level = mob_lvl;
+        e.tier = tier_id;
+        e.is_boss = (tier_id == "boss");
+        e.is_miniboss = (tier_id == "miniboss");
+        e.is_patrol = is_patrol;
+        e.patrol_phase = patrol_phase;
+
+        if (e.is_boss) e.enemy_name = "Босс: " + md.label;
+        else if (e.is_miniboss) e.enemy_name = "Мини-босс: " + md.label;
+        else e.enemy_name = td.label + " " + md.label;
+
+        const int lvl_offset = std::max(0, mob_lvl - spec.min_mob_level);
+        const float lvl_stat_mult = 1.0f + static_cast<float>(lvl_offset) * 0.08f;
+        e.xp_reward = static_cast<int>(std::lround(static_cast<float>(td.xp) * (1.0f + static_cast<float>(mob_lvl - 1) * 0.10f)));
+        e.max_hp = std::round(spec.base_hp * td.hp_mult * lvl_stat_mult);
+        e.hp = e.max_hp;
+        e.damage = std::round(spec.damage * td.dmg_mult * (1.0f + static_cast<float>(lvl_offset) * 0.06f));
+        e.move_speed = spec.speed * ((e.is_boss || e.is_miniboss) ? 0.94f : 1.0f);
+        e.attack_range = spec.attack_range * ((e.is_boss || e.is_miniboss) ? 1.25f : 1.0f);
+        e.attack_interval = spec.attack_cooldown;
+        e.is_ranged = spec.is_ranged;
+        e.target_height = md.height;
+        e.hover_offset = md.hover;
+        e.fallback_color = md.color;
+        e.tier_color = td.color;
+        e.tier_scale = td.scale_mult;
+        e.ai_timer = randf_range(0.0f, 0.22f);
+
+        const float my = WorldData::get_terrain_height(mx, mz) + 0.05f;
+        e.pos.set(mx, my, mz);
+        e.home_pos = e.pos;
+        e.patrol_anchor = e.pos;
+
+        const int idx = static_cast<int>(m_enemies.size());
+        m_enemies.push_back(e);
+        m_enemy_grid[cell_key(mx, mz, 32.0f)].push_back(idx);
+        if (e.is_boss || e.is_miniboss) {
+            m_boss_miniboss_indices.push_back(idx);
+        }
+    };
+
+    for (const auto& spec : zone_specs) {
+        const float span = spec.max_radius - spec.min_radius;
+        const int pack_count = std::max(10, spec.mob_count / 18);
+        int pack_total = 0;
+
+        for (int p_idx = 0; p_idx < pack_count; ++p_idx) {
+            const int band_idx = p_idx % 4;
+            const int pack_size = 14 + ((p_idx * 3 + spec.level * 2) % 9);
+            float r_center = 0.0f;
+            float a_center = 0.0f;
+            if (p_idx == 0) {
+                r_center = spec.min_radius + std::min(14.0f, span * 0.12f);
+                a_center = PI_F * 0.5f;
+            } else {
+                const float r0 = spec.min_radius + span * (static_cast<float>(band_idx) * 0.21f + 0.08f);
+                const float r1 = spec.min_radius + span * (static_cast<float>(band_idx + 1) * 0.21f + 0.04f);
+                r_center = lerpf(r0, r1, std::fmod(static_cast<float>(p_idx) * 0.37f, 1.0f));
+                a_center = (static_cast<float>(p_idx) / static_cast<float>(pack_count)) * TAU_F + static_cast<float>(spec.level) * 0.42f;
+            }
+            const float pack_cx = std::cos(a_center) * r_center;
+            const float pack_cz = std::sin(a_center) * r_center;
+            const std::string& pack_variant = spec.normal_variants[static_cast<size_t>(p_idx) % spec.normal_variants.size()];
+
+            for (int m_idx = 0; m_idx < pack_size; ++m_idx) {
+                const float local_a = static_cast<float>(m_idx) * golden + static_cast<float>(p_idx) * 0.7f;
+                const float local_r = 2.0f + std::sqrt(static_cast<float>(m_idx + 1)) * 2.4f;
+                float mx = pack_cx + std::cos(local_a) * local_r;
+                float mz = pack_cz + std::sin(local_a) * local_r;
+                const float cur_r = std::sqrt(mx * mx + mz * mz);
+                if (cur_r > 0.01f) {
+                    const float target_r = clampf(cur_r, spec.min_radius + 2.0f, spec.max_radius - 2.0f);
+                    mx = (mx / cur_r) * target_r;
+                    mz = (mz / cur_r) * target_r;
+                }
+                const auto dry = find_dry_spawn_xz(mx, mz, spec.min_radius, spec.max_radius);
+                mx = dry.X;
+                mz = dry.Y;
+                const float radial_t = (std::sqrt(mx * mx + mz * mz) - spec.min_radius) / std::max(1.0f, span);
+                const std::string tier_id = (m_idx == 0 && band_idx >= 2) ? std::string("elite") : std::string(kTiers[std::min(3, band_idx + ((m_idx % 5 == 0) ? 1 : 0))]);
+                const int mob_lvl = compute_mob_level_for_zone(spec, tier_id, radial_t);
+                const std::string& v_id = (m_idx % 3 != 0) ? pack_variant : spec.normal_variants[static_cast<size_t>(p_idx + m_idx) % spec.normal_variants.size()];
+                spawn_enemy(spec, v_id, tier_id, spec.level, mob_lvl, mx, mz, false, 0.0f);
+            }
+            pack_total += pack_size;
+        }
+
+        const int patrol_count = std::max(24, spec.mob_count - pack_total);
+        for (int pt_idx = 0; pt_idx < patrol_count; ++pt_idx) {
+            const int band_idx = pt_idx % 4;
+            const float r0 = spec.min_radius + span * (static_cast<float>(band_idx) * 0.22f + 0.05f);
+            const float r1 = spec.min_radius + span * (static_cast<float>(band_idx + 1) * 0.22f);
+            const float pr = (pt_idx == 0) ? (spec.min_radius + 10.0f) : lerpf(r0, r1, std::fmod(static_cast<float>(pt_idx) * 0.41f, 1.0f));
+            const float pa = (pt_idx == 0) ? (PI_F * 0.5f) : ((static_cast<float>(pt_idx) / static_cast<float>(patrol_count)) * TAU_F + std::fmod(static_cast<float>(pt_idx) * golden, 0.45f));
+            const auto dry = find_dry_spawn_xz(std::cos(pa) * pr, std::sin(pa) * pr, spec.min_radius, spec.max_radius);
+            const float radial_t = (dry.getLength() - spec.min_radius) / std::max(1.0f, span);
+            const std::string& v_id = spec.normal_variants[static_cast<size_t>(pt_idx) % spec.normal_variants.size()];
+            const std::string tier_id = kTiers[band_idx];
+            const int mob_lvl = compute_mob_level_for_zone(spec, tier_id, radial_t);
+            spawn_enemy(spec, v_id, tier_id, spec.level, mob_lvl, dry.X, dry.Y, true, static_cast<float>(pt_idx) * 0.85f);
+        }
+
+        const float mb_r = spec.min_radius + span * 0.90f;
+        for (int j = 0; j < spec.miniboss_count; ++j) {
+            const float ma = (static_cast<float>(j) / static_cast<float>(spec.miniboss_count)) * TAU_F + 0.25f;
+            const auto dry = find_dry_spawn_xz(std::cos(ma) * mb_r, std::sin(ma) * mb_r, spec.min_radius, spec.max_radius);
+            const int mob_lvl = compute_mob_level_for_zone(spec, "miniboss", 1.0f);
+            spawn_enemy(spec, spec.boss_variant, "miniboss", spec.level, mob_lvl, dry.X, dry.Y, false, 0.0f);
+        }
+    }
+
+    // Zone 7 Boss Beach
+    const float boss_mid_r = (BOSS_ZONE_MIN_RADIUS + BOSS_ZONE_MAX_RADIUS) * 0.5f;
+    static const char* kBossVariants[6] = {"mushroom_king", "orc_skull", "demon", "yeti", "blue_demon", "orc"};
+    const ZoneSpec& z6_spec = zone_specs.back();
+
+    for (int i = 0; i < 96; ++i) {
+        const std::string v_id = kBossVariants[i % 6];
+        const float a = (static_cast<float>(i) / 96.0f) * TAU_F;
+        const float r = (i == 0) ? (BOSS_ZONE_MIN_RADIUS + 20.0f) : (boss_mid_r + ((i % 2 == 0) ? 34.0f : -34.0f));
+        const int b_lvl = (i % 2 == 0) ? 31 : 32;
+        spawn_enemy(z6_spec, v_id, "boss", 7, b_lvl, std::cos(a) * r, std::sin(a) * r, false, 0.0f);
+    }
+    for (int p = 0; p < 128; ++p) {
+        const std::string v_id = kBossVariants[(p + 2) % 6];
+        const float a = (static_cast<float>(p) / 128.0f) * TAU_F + 0.09f;
+        const float r = boss_mid_r + ((p % 3 == 0) ? -48.0f : ((p % 3 == 1) ? 0.0f : 48.0f));
+        const int e_lvl = (p % 2 == 0) ? 30 : 31;
+        spawn_enemy(z6_spec, v_id, "elite", 7, e_lvl, std::cos(a) * r, std::sin(a) * r, true, static_cast<float>(p) * 0.7f);
+    }
+}
+
+void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_down, bool ui_blocks_world) {
+    m_elapsed_sec += static_cast<double>(delta);
+
+    if (m_dais_ring) {
+        irr::core::vector3df r = m_dais_ring->getRotation();
+        r.Y += delta * 20.0f;
+        m_dais_ring->setRotation(r);
+    }
+
+    for (auto* wn : m_water_nodes) {
+        if (!wn || wn->getMaterialCount() == 0) continue;
+        irr::core::matrix4& tm = wn->getMaterial(0).getTextureMatrix(0);
+        irr::core::vector3df tr = tm.getTranslation();
+        tr.X = std::fmod(tr.X + delta * 0.042f, 1.0f);
+        tr.Y = std::fmod(tr.Y + delta * 0.026f, 1.0f);
+        tm.setTextureTranslate(tr.X, tr.Y);
+    }
+
+    update_player(delta, keys, key_down, ui_blocks_world);
+    update_camera(delta);
+    update_minions(delta);
+
+    m_cull_timer += delta;
+    if (m_cull_timer >= 0.16f) {
+        m_cull_timer = 0.0f;
+        update_enemies_and_culling(0.16f);
+    } else {
+        // Tick active enemies every frame
+        for (int idx : m_active_enemy_indices) {
+            if (idx < 0 || idx >= static_cast<int>(m_enemies.size())) continue;
+            EnemyUnit& e = m_enemies[static_cast<size_t>(idx)];
+            if (e.dead || e.is_culled) continue;
+
+            e.attack_cooldown = std::max(0.0f, e.attack_cooldown - delta);
+            e.slow_timer = std::max(0.0f, e.slow_timer - delta);
+            e.hit_flash_timer = std::max(0.0f, e.hit_flash_timer - delta);
+            e.attack_anim_timer = std::max(0.0f, e.attack_anim_timer - delta);
+            e.ai_timer -= delta;
+
+            const float aggro_r = e.is_boss ? 18.0f : (e.is_miniboss ? 15.0f : 12.5f);
+            if (e.ai_timer <= 0.0f) {
+                e.ai_timer = 0.22f;
+                int best_kind = 0;
+                int best_minion = -1;
+                float best_d_sq = aggro_r * aggro_r;
+
+                const float pr_sq = m_player_pos.X * m_player_pos.X + m_player_pos.Z * m_player_pos.Z;
+                if (!m_dead && pr_sq > SAFE_ZONE_RADIUS * SAFE_ZONE_RADIUS) {
+                    const float d_sq = m_player_pos.getDistanceFromSQ(e.pos);
+                    if (d_sq < best_d_sq) {
+                        best_d_sq = d_sq;
+                        best_kind = 1;
+                    }
+                }
+                for (int m_i = 0; m_i < static_cast<int>(m_minions.size()); ++m_i) {
+                    const MinionUnit& u = m_minions[static_cast<size_t>(m_i)];
+                    if (u.pos.X * u.pos.X + u.pos.Z * u.pos.Z <= SAFE_ZONE_RADIUS * SAFE_ZONE_RADIUS) continue;
+                    const float d_sq = u.pos.getDistanceFromSQ(e.pos);
+                    if (d_sq < best_d_sq) {
+                        best_d_sq = d_sq;
+                        best_kind = 2;
+                        best_minion = m_i;
+                    }
+                }
+                e.cached_target_kind = best_kind;
+                e.cached_target_minion = best_minion;
+
+                if (e.is_patrol && e.cached_target_kind == 0) {
+                    e.patrol_phase += 0.38f;
+                    const float px = e.home_pos.X + std::cos(e.patrol_phase) * 6.5f;
+                    const float pz = e.home_pos.Z + std::sin(e.patrol_phase) * 6.5f;
+                    if (px * px + pz * pz > (SAFE_ZONE_RADIUS + 2.0f) * (SAFE_ZONE_RADIUS + 2.0f) &&
+                        WorldData::get_water_level_at(px, pz) < -500.0f) {
+                        e.patrol_anchor.set(px, e.home_pos.Y, pz);
+                    }
+                }
+            }
+
+            irr::core::vector3df target_pos;
+            bool has_target = false;
+            if (e.cached_target_kind == 1 && !m_dead &&
+                (m_player_pos.X * m_player_pos.X + m_player_pos.Z * m_player_pos.Z > SAFE_ZONE_RADIUS * SAFE_ZONE_RADIUS)) {
+                target_pos = m_player_pos;
+                has_target = true;
+            } else if (e.cached_target_kind == 2 && e.cached_target_minion >= 0 &&
+                       e.cached_target_minion < static_cast<int>(m_minions.size())) {
+                target_pos = m_minions[static_cast<size_t>(e.cached_target_minion)].pos;
+                has_target = true;
+            } else {
+                e.cached_target_kind = 0;
+            }
+
+            const float eff_speed = e.move_speed * ((e.slow_timer > 0.0f) ? 0.55f : 1.0f);
+            bool is_moving = false;
+
+            if (has_target) {
+                const float dx = target_pos.X - e.pos.X;
+                const float dz = target_pos.Z - e.pos.Z;
+                const float dist = std::sqrt(dx * dx + dz * dz);
+                e.model_yaw = lerp_angle(e.model_yaw, std::atan2(dx, dz), std::min(1.0f, delta * 9.0f));
+                if (dist > e.attack_range) {
+                    const float inv = 1.0f / std::max(0.001f, dist);
+                    const float nx = e.pos.X + dx * inv * eff_speed * delta;
+                    const float nz = e.pos.Z + dz * inv * eff_speed * delta;
+                    if (nx * nx + nz * nz > (SAFE_ZONE_RADIUS + 0.6f) * (SAFE_ZONE_RADIUS + 0.6f)) {
+                        e.vel.X = dx * inv * eff_speed;
+                        e.vel.Z = dz * inv * eff_speed;
+                        is_moving = true;
+                    } else {
+                        e.vel.X = move_toward_f(e.vel.X, 0.0f, 22.0f * delta);
+                        e.vel.Z = move_toward_f(e.vel.Z, 0.0f, 22.0f * delta);
+                    }
+                } else {
+                    e.vel.X = move_toward_f(e.vel.X, 0.0f, 22.0f * delta);
+                    e.vel.Z = move_toward_f(e.vel.Z, 0.0f, 22.0f * delta);
+                    if (e.attack_cooldown <= 0.0f) {
+                        e.attack_cooldown = e.attack_interval;
+                        e.attack_anim_timer = 0.45f;
+                        play_enemy_clip(e, "attack", 1.15f, true);
+                        if (e.is_ranged) {
+                            spawn_enemy_orb(e.pos + irr::core::vector3df(0, 1.3f, 0),
+                                            target_pos + irr::core::vector3df(0, 1.0f, 0),
+                                            e.cached_target_kind, e.cached_target_minion, e.damage);
+                        } else if (e.cached_target_kind == 1) {
+                            damage_player(e.damage);
+                        } else if (e.cached_target_kind == 2 && e.cached_target_minion >= 0 &&
+                                   e.cached_target_minion < static_cast<int>(m_minions.size())) {
+                            MinionUnit& u = m_minions[static_cast<size_t>(e.cached_target_minion)];
+                            if (u.pos.X * u.pos.X + u.pos.Z * u.pos.Z > SAFE_ZONE_RADIUS * SAFE_ZONE_RADIUS) {
+                                u.hp = std::max(0.0f, u.hp - e.damage);
+                            }
+                        }
+                    }
+                }
+            } else {
+                const irr::core::vector3df anchor = e.is_patrol ? e.patrol_anchor : e.home_pos;
+                const float dx = anchor.X - e.pos.X;
+                const float dz = anchor.Z - e.pos.Z;
+                const float d_home = std::sqrt(dx * dx + dz * dz);
+                if (d_home > 1.2f) {
+                    const float pspd = eff_speed * (e.is_patrol ? 0.62f : 0.85f);
+                    e.vel.X = (dx / d_home) * pspd;
+                    e.vel.Z = (dz / d_home) * pspd;
+                    e.model_yaw = lerp_angle(e.model_yaw, std::atan2(dx, dz), std::min(1.0f, delta * 6.0f));
+                    is_moving = true;
+                } else {
+                    e.vel.X = move_toward_f(e.vel.X, 0.0f, 22.0f * delta);
+                    e.vel.Z = move_toward_f(e.vel.Z, 0.0f, 22.0f * delta);
+                }
+            }
+
+            e.pos.X += e.vel.X * delta;
+            e.pos.Z += e.vel.Z * delta;
+            e.pos.Y = WorldData::get_terrain_height(e.pos.X, e.pos.Z) + 0.02f;
+            if (e.root) e.root->setPosition(e.pos);
+            if (e.anim_node) {
+                e.anim_node->setRotation(irr::core::vector3df(0.0f, e.model_yaw * (180.0f / PI_F) + 180.0f, 0.0f));
+            }
+            if (e.hit_flash_timer <= 0.0f && e.attack_anim_timer <= 0.0f) {
+                play_enemy_clip(e, is_moving ? "move" : "idle");
+            }
+        }
+    }
+
+    update_projectiles_and_vfx(delta);
+    update_pickups(delta);
+
+    m_minimap_timer += delta;
+    if (m_minimap_timer >= 0.18f) {
+        m_minimap_timer = 0.0f;
+        refresh_minimap_blips();
+    }
+}
+
+void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* key_down, bool ui_blocks_world) {
+    m_skull_cd = std::max(0.0f, m_skull_cd - delta);
+    m_nova_cd = std::max(0.0f, m_nova_cd - delta);
+    m_shield_cd = std::max(0.0f, m_shield_cd - delta);
+    m_heal_cd = std::max(0.0f, m_heal_cd - delta);
+    m_recall_cd = std::max(0.0f, m_recall_cd - delta);
+    m_bone_shield_timer = std::max(0.0f, m_bone_shield_timer - delta);
+    m_action_lock_timer = std::max(0.0f, m_action_lock_timer - delta);
+
+    bool buff_expired = false;
+    if (m_scroll_power_timer > 0.0f) {
+        m_scroll_power_timer = std::max(0.0f, m_scroll_power_timer - delta);
+        if (m_scroll_power_timer <= 0.0f) buff_expired = true;
+    }
+    if (m_scroll_armor_timer > 0.0f) {
+        m_scroll_armor_timer = std::max(0.0f, m_scroll_armor_timer - delta);
+        if (m_scroll_armor_timer <= 0.0f) buff_expired = true;
+    }
+    if (buff_expired) {
+        apply_player_stats(false);
+        summon_squad();
+    }
+
+    if (m_bone_shield_root) {
+        m_bone_shield_root->setVisible(m_bone_shield_timer > 0.0f && !m_dead);
+        if (m_bone_shield_root->isVisible()) {
+            m_bone_shield_root->setPosition(irr::core::vector3df(0.0f, 1.05f + std::sin(static_cast<float>(m_elapsed_sec) * 5.0f) * 0.04f, 0.34f));
+        }
+    }
+
+    if (m_dead) {
+        m_respawn_timer -= delta;
+        if (m_respawn_timer <= 0.0f) {
+            m_dead = false;
+            m_hp = m_max_hp;
+            m_mana = m_max_mana;
+            m_player_pos.set(0.0f, WorldData::get_terrain_height(0.0f, 0.0f) + 0.05f, 0.0f);
+            m_player_vel.set(0, 0, 0);
+            if (m_player_root) m_player_root->setPosition(m_player_pos);
+            play_player_clip("idle", 1.0f, true);
+            push_toast("Некромант возрождён в Святилище");
+        }
+        return;
+    }
+
+    const float radial_dist = std::sqrt(m_player_pos.X * m_player_pos.X + m_player_pos.Z * m_player_pos.Z);
+    const bool in_safe = (radial_dist <= SAFE_ZONE_RADIUS);
+    m_mana = std::min(m_max_mana, m_mana + m_mana_regen * (in_safe ? 2.2f : 1.0f) * delta);
+    if (in_safe && m_hp < m_max_hp) {
+        m_hp = std::min(m_max_hp, m_hp + 22.0f * delta);
+    }
+
+    const float terrain_y = WorldData::get_terrain_height(m_player_pos.X, m_player_pos.Z);
+    const float water_y = WorldData::get_water_level_at(m_player_pos.X, m_player_pos.Z);
+    const float water_depth = (water_y > -500.0f) ? (water_y - terrain_y) : 0.0f;
+    const bool in_shallow = (water_y > -500.0f && water_depth > 0.10f && m_player_pos.Y <= water_y + 0.25f);
+    m_is_swimming = (water_y > -500.0f && water_depth > 0.90f && m_player_pos.Y <= water_y + 0.15f);
+
+    const bool jump_held = !ui_blocks_world && key_down[keys.jump];
+    if (m_is_swimming) {
+        if (jump_held) {
+            m_player_vel.Y = JUMP_VELOCITY * 0.85f;
+            m_is_swimming = false;
+            m_on_floor = false;
+        } else {
+            m_player_vel.Y = clampf(((water_y - 0.68f) - m_player_pos.Y) * 8.5f, -5.0f, 5.0f);
+        }
+    } else if (m_on_floor) {
+        m_player_vel.Y = jump_held ? JUMP_VELOCITY : 0.0f;
+        if (jump_held) m_on_floor = false;
+    } else {
+        m_player_vel.Y -= GRAVITY * delta;
+    }
+
+    float fb_input = 0.0f;
+    float lr_input = 0.0f;
+    if (!ui_blocks_world) {
+        if (key_down[keys.move_forward]) fb_input += 1.0f;
+        if (key_down[keys.move_back]) fb_input -= 1.0f;
+        if (key_down[keys.move_right]) lr_input += 1.0f;
+        if (key_down[keys.move_left]) lr_input -= 1.0f;
+    }
+
+    const irr::core::vector3df cam_fwd(std::sin(m_cam_yaw), 0.0f, std::cos(m_cam_yaw));
+    const irr::core::vector3df cam_right(std::cos(m_cam_yaw), 0.0f, -std::sin(m_cam_yaw));
+
+    irr::core::vector3df direction(0, 0, 0);
+    bool is_turning = false;
+    if (m_mouse_look) {
+        direction = cam_fwd * fb_input + cam_right * lr_input;
+    } else {
+        if (std::fabs(lr_input) > 0.01f) {
+            m_cam_yaw += lr_input * TURN_SPEED * delta;
+            is_turning = true;
+        }
+        const irr::core::vector3df fwd_new(std::sin(m_cam_yaw), 0.0f, std::cos(m_cam_yaw));
+        direction = fwd_new * fb_input;
+    }
+
+    if (direction.getLengthSQ() > 0.0001f) direction.normalize();
+    else direction.set(0, 0, 0);
+
+    const bool is_sprinting = !ui_blocks_world && (key_down[keys.sprint] || key_down[irr::KEY_LSHIFT] || key_down[irr::KEY_RSHIFT]);
+    const float shield_boost = (m_bone_shield_timer > 0.0f) ? 1.18f : 1.0f;
+    const float water_mult = m_is_swimming ? 0.70f : (in_shallow ? 0.84f : 1.0f);
+    const float target_speed = (is_sprinting ? RUN_SPEED : WALK_SPEED) * shield_boost * water_mult;
+    const bool grounded_or_swim = m_on_floor || m_is_swimming;
+
+    if (direction.getLengthSQ() > 0.0f) {
+        if (grounded_or_swim) {
+            m_player_vel.X = direction.X * target_speed;
+            m_player_vel.Z = direction.Z * target_speed;
+        } else {
+            m_player_vel.X = lerpf(m_player_vel.X, direction.X * target_speed, std::min(1.0f, delta * 5.2f));
+            m_player_vel.Z = lerpf(m_player_vel.Z, direction.Z * target_speed, std::min(1.0f, delta * 5.2f));
+        }
+        const float desired_yaw = std::atan2(direction.X, direction.Z);
+        m_model_yaw = lerp_angle(m_model_yaw, desired_yaw, std::min(1.0f, delta * 14.0f));
+    } else {
+        if (grounded_or_swim) {
+            m_player_vel.X = move_toward_f(m_player_vel.X, 0.0f, target_speed * 8.0f * delta);
+            m_player_vel.Z = move_toward_f(m_player_vel.Z, 0.0f, target_speed * 8.0f * delta);
+        } else {
+            m_player_vel.X = move_toward_f(m_player_vel.X, 0.0f, 2.2f * delta);
+            m_player_vel.Z = move_toward_f(m_player_vel.Z, 0.0f, 2.2f * delta);
+        }
+        if (m_mouse_look || is_turning) {
+            m_model_yaw = lerp_angle(m_model_yaw, m_cam_yaw, std::min(1.0f, delta * 14.0f));
+        }
+    }
+
+    // Integrate motion + slope slide + island bounds + cylinder collisions
+    float nx = m_player_pos.X + m_player_vel.X * delta;
+    float nz = m_player_pos.Z + m_player_vel.Z * delta;
+    resolve_cylinder_collisions(nx, nz, 0.45f);
+
+    const float nr = std::sqrt(nx * nx + nz * nz);
+    if (nr > ARENA_RADIUS - 2.0f) {
+        const float sc = (ARENA_RADIUS - 2.0f) / nr;
+        nx *= sc;
+        nz *= sc;
+    }
+
+    const float next_ground_y = WorldData::get_terrain_height(nx, nz);
+    m_player_pos.X = nx;
+    m_player_pos.Z = nz;
+    if (m_is_swimming) {
+        m_player_pos.Y += m_player_vel.Y * delta;
+        if (m_player_pos.Y < next_ground_y + 0.02f) m_player_pos.Y = next_ground_y + 0.02f;
+        m_on_floor = false;
+    } else if (m_on_floor) {
+        m_player_pos.Y = next_ground_y + 0.02f;
+        m_player_vel.Y = 0.0f;
+    } else {
+        m_player_pos.Y += m_player_vel.Y * delta;
+        if (m_player_pos.Y <= next_ground_y + 0.04f && m_player_vel.Y <= 0.0f) {
+            m_player_pos.Y = next_ground_y + 0.02f;
+            m_player_vel.Y = 0.0f;
+            m_on_floor = true;
+        }
+    }
+
+    if (m_player_root) m_player_root->setPosition(m_player_pos);
+    if (m_player_visual) m_player_visual->setRotation(irr::core::vector3df(0.0f, m_model_yaw * (180.0f / PI_F) + 180.0f, 0.0f));
+
+    const float horiz_spd = std::sqrt(m_player_vel.X * m_player_vel.X + m_player_vel.Z * m_player_vel.Z);
+    const bool airborne_now = (!m_on_floor && !m_is_swimming);
+    if (m_was_airborne && !airborne_now) m_landing_squash = 0.16f;
+    m_was_airborne = airborne_now;
+    m_landing_squash = std::max(0.0f, m_landing_squash - delta);
+
+    if ((m_is_swimming || in_shallow) && horiz_spd > 0.6f) {
+        m_water_ripple_timer -= delta;
+        if (m_water_ripple_timer <= 0.0f) {
+            m_water_ripple_timer = m_is_swimming ? 0.34f : 0.42f;
+            spawn_pulse_ring(irr::core::vector3df(m_player_pos.X, water_y + 0.04f, m_player_pos.Z), color_f(0.55f, 0.90f, 0.98f, 0.55f), 2.2f);
+        }
+    }
+
+    if (m_selected_enemy_idx >= 0 && m_selected_enemy_idx < static_cast<int>(m_enemies.size())) {
+        if (m_enemies[static_cast<size_t>(m_selected_enemy_idx)].pos.getDistanceFromSQ(m_player_pos) > 3025.0f) {
+            m_selected_enemy_idx = -1;
+        }
+    }
+
+    if (m_player_anim) {
+        float target_pitch = 0.0f;
+        float target_y_off = 0.0f;
+        irr::core::vector3df target_sm(1, 1, 1);
+        if (m_is_swimming) {
+            target_pitch = (horiz_spd > 0.4f) ? 14.0f : 4.5f;
+            target_y_off = std::sin(static_cast<float>(m_elapsed_sec) * 6.0f) * 0.06f;
+        } else if (airborne_now) {
+            target_pitch = clampf(-m_player_vel.Y * 1.15f, -10.0f, 8.0f);
+            const float st = clampf(std::fabs(m_player_vel.Y) / JUMP_VELOCITY, 0.0f, 1.0f) * 0.05f;
+            target_sm.set(1.0f - st * 0.4f, 1.0f + st, 1.0f - st * 0.4f);
+        } else if (m_landing_squash > 0.0f) {
+            const float sq = m_landing_squash / 0.16f;
+            target_sm.set(1.0f + sq * 0.06f, 1.0f - sq * 0.10f, 1.0f + sq * 0.06f);
+        }
+        m_player_anim->setRotation(irr::core::vector3df(target_pitch, 0.0f, 0.0f));
+        m_player_anim->setPosition(irr::core::vector3df(0.0f, m_player_base_y + target_y_off, 0.0f));
+        m_player_anim->setScale(target_sm * m_player_base_scale);
+
+        if (m_action_lock_timer <= 0.0f) {
+            if (airborne_now) {
+                play_player_clip((horiz_spd > 1.4f) ? "run" : "idle", (horiz_spd > 1.4f) ? 0.50f : 0.65f);
+            } else if (m_is_swimming) {
+                play_player_clip((horiz_spd > 0.4f) ? "run" : "idle", (horiz_spd > 0.4f) ? 0.85f : 0.75f);
+            } else if (horiz_spd <= 0.35f) {
+                play_player_clip(is_turning ? "walk" : "idle", is_turning ? 0.9f : 1.0f);
+            } else if (is_sprinting || horiz_spd > 8.6f) {
+                play_player_clip("run", clampf(horiz_spd / 7.2f, 0.85f, 1.55f));
+            } else {
+                play_player_clip("walk", clampf(horiz_spd / 4.2f, 0.85f, 1.65f));
+            }
+        }
+    }
+}
+
+void GameWorld::update_camera(float delta) {
+    if (!m_camera) return;
+    const float target_y = m_player_pos.Y + 1.65f;
+    if (!m_cam_y_init || std::fabs(target_y - m_cam_smooth_y) > 4.0f) {
+        m_cam_smooth_y = target_y;
+        m_cam_y_init = true;
+    } else {
+        m_cam_smooth_y = lerpf(m_cam_smooth_y, target_y, std::min(1.0f, delta * 16.0f));
+    }
+    m_current_zoom = lerpf(m_current_zoom, m_target_zoom, std::min(1.0f, delta * 14.0f));
+
+    const irr::core::vector3df pivot(m_player_pos.X, m_cam_smooth_y, m_player_pos.Z);
+    const irr::core::vector3df cam_fwd(std::sin(m_cam_yaw), 0.0f, std::cos(m_cam_yaw));
+    const float horiz_d = std::cos(m_cam_pitch) * m_current_zoom;
+    const float vert_d = -std::sin(m_cam_pitch) * m_current_zoom;
+    irr::core::vector3df cam_pos = pivot - cam_fwd * horiz_d + irr::core::vector3df(0.0f, vert_d, 0.0f);
+
+    // Prevent camera from clipping below terrain surface
+    const float cam_ground = WorldData::get_terrain_height(cam_pos.X, cam_pos.Z) + 0.55f;
+    if (cam_pos.Y < cam_ground) cam_pos.Y = cam_ground;
+
+    m_camera->setPosition(cam_pos);
+    m_camera->setTarget(pivot);
+}
+
+void GameWorld::set_mouse_look(bool active) {
+    m_mouse_look = active;
+}
+
+void GameWorld::on_mouse_delta(float dx, float dy) {
+    if (!m_mouse_look) return;
+    m_cam_yaw += dx * 0.0045f;
+    m_cam_pitch = clampf(m_cam_pitch - dy * 0.0035f, -1.05f, 0.28f);
+}
+
+void GameWorld::on_mouse_wheel(float wheel_delta) {
+    if (wheel_delta > 0.0f) m_target_zoom = std::max(3.2f, m_target_zoom - 0.95f);
+    else if (wheel_delta < 0.0f) m_target_zoom = std::min(22.0f, m_target_zoom + 0.95f);
+}
+
+void GameWorld::handle_world_left_click(int screen_x, int screen_y) {
+    if (!m_smgr || !m_camera) return;
+    const irr::core::line3df ray = m_smgr->getSceneCollisionManager()->getRayFromScreenCoordinates(
+        irr::core::position2di(screen_x, screen_y), m_camera
+    );
+
+    float best_t = 65.0f;
+    int hit_kind = 0; // 1=merchant, 2=pickup, 3=enemy
+    int hit_idx = -1;
+
+    // 1. Quartermaster Morgain NPC
+    {
+        const float t = ray_sphere_t(ray, m_merchant_pos + irr::core::vector3df(0.0f, 1.15f, 0.0f), 1.35f);
+        if (t >= 0.0f && t < best_t) {
+            best_t = t;
+            hit_kind = 1;
+        }
+    }
+
+    // 2. Loot pickups
+    for (int i = 0; i < static_cast<int>(m_pickups.size()); ++i) {
+        const auto& pk = m_pickups[static_cast<size_t>(i)];
+        if (pk.collected) continue;
+        const float t = ray_sphere_t(ray, pk.pos + irr::core::vector3df(0.0f, 0.5f, 0.0f), 1.0f);
+        if (t >= 0.0f && t < best_t) {
+            best_t = t;
+            hit_kind = 2;
+            hit_idx = i;
+        }
+    }
+
+    // 3. Active enemies
+    for (int idx : m_active_enemy_indices) {
+        if (idx < 0 || idx >= static_cast<int>(m_enemies.size())) continue;
+        const EnemyUnit& e = m_enemies[static_cast<size_t>(idx)];
+        if (e.dead || e.is_culled) continue;
+        const float h = e.target_height * e.tier_scale;
+        const float r = clampf(0.65f * e.tier_scale, 0.5f, 1.6f);
+        const float t = ray_sphere_t(ray, e.pos + irr::core::vector3df(0.0f, h * 0.5f, 0.0f), r);
+        if (t >= 0.0f && t < best_t) {
+            best_t = t;
+            hit_kind = 3;
+            hit_idx = idx;
+        }
+    }
+
+    if (hit_kind == 1) {
+        m_shop_open_req = true;
+    } else if (hit_kind == 2 && hit_idx >= 0) {
+        if (m_pickups[static_cast<size_t>(hit_idx)].pos.getDistanceFromSQ(m_player_pos) > 256.0f) {
+            push_toast("Подойдите ближе, чтобы забрать трофей!");
+        } else {
+            collect_pickup(static_cast<size_t>(hit_idx));
+        }
+    } else if (hit_kind == 3 && hit_idx >= 0) {
+        m_selected_enemy_idx = hit_idx;
+    }
+}
+
+void GameWorld::update_minions(float delta) {
+    const float p_yaw = m_cam_yaw;
+    const float pr_sq = m_player_pos.X * m_player_pos.X + m_player_pos.Z * m_player_pos.Z;
+    const bool in_safe = (pr_sq <= SAFE_ZONE_RADIUS * SAFE_ZONE_RADIUS);
+
+    for (int i = static_cast<int>(m_minions.size()) - 1; i >= 0; --i) {
+        MinionUnit& u = m_minions[static_cast<size_t>(i)];
+        if (u.hp <= 0.0f) {
+            if (u.root) u.root->remove();
+            m_minions.erase(m_minions.begin() + i);
+            continue;
+        }
+
+        u.attack_cooldown = std::max(0.0f, u.attack_cooldown - delta);
+        u.action_lock_timer = std::max(0.0f, u.action_lock_timer - delta);
+        u.ai_timer -= delta;
+
+        if (in_safe && u.hp < u.max_hp) {
+            u.hp = std::min(u.max_hp, u.hp + 14.0f * delta);
+        }
+
+        if (u.windup_timer > 0.0f) {
+            u.windup_timer = std::max(0.0f, u.windup_timer - delta);
+            if (u.windup_timer <= 0.0f && u.pending_target_idx >= 0 && u.pending_target_idx < static_cast<int>(m_enemies.size())) {
+                EnemyUnit& tgt = m_enemies[static_cast<size_t>(u.pending_target_idx)];
+                if (!tgt.dead) {
+                    if (u.unit_type == "mage") {
+                        spawn_minion_proj(u.pos + irr::core::vector3df(0, 0.92f, 0), tgt.pos + irr::core::vector3df(0, 0.85f, 0), color_f(0.75f, 0.52f, 0.99f), false, u.pending_target_idx, u.damage);
+                    } else if (u.unit_type == "crossbow") {
+                        spawn_minion_proj(u.pos + irr::core::vector3df(0, 0.92f, 0), tgt.pos + irr::core::vector3df(0, 0.85f, 0), color_f(0.18f, 0.88f, 0.72f), true, u.pending_target_idx, u.damage);
+                    } else if (u.pos.getDistanceFrom(tgt.pos) <= u.attack_range + 1.1f) {
+                        damage_enemy(u.pending_target_idx, u.damage);
+                        if (!m_dead && m_minion_vampirism_ratio > 0.0f) {
+                            m_hp = std::min(m_max_hp, m_hp + u.damage * m_minion_vampirism_ratio);
+                        }
+                    }
+                }
+                u.pending_target_idx = -1;
+            }
+        }
+
+        const bool is_ranged = (u.unit_type == "mage" || u.unit_type == "crossbow");
+        const float search_lim = is_ranged ? 15.5f : 12.5f;
+        if (in_safe) {
+            u.cached_target_idx = -1;
+        } else if (u.ai_timer <= 0.0f) {
+            u.ai_timer = 0.22f;
+            u.cached_target_idx = nearest_enemy_within(u.pos, search_lim);
+        } else if (u.cached_target_idx >= 0) {
+            if (u.cached_target_idx >= static_cast<int>(m_enemies.size()) ||
+                m_enemies[static_cast<size_t>(u.cached_target_idx)].dead ||
+                m_enemies[static_cast<size_t>(u.cached_target_idx)].is_culled) {
+                u.cached_target_idx = -1;
+            }
+        }
+
+        const irr::core::vector3df slot_offset(
+            std::sin(p_yaw) * u.form_local_z + std::cos(p_yaw) * u.form_local_x,
+            0.0f,
+            std::cos(p_yaw) * u.form_local_z - std::sin(p_yaw) * u.form_local_x
+        );
+        const irr::core::vector3df formation_pos = m_player_pos + slot_offset;
+        irr::core::vector3df desired_pos = formation_pos;
+        bool want_run = false;
+        bool should_move = false;
+
+        if (u.cached_target_idx >= 0 && u.action_lock_timer <= 0.0f) {
+            const EnemyUnit& tgt = m_enemies[static_cast<size_t>(u.cached_target_idx)];
+            const float dx = tgt.pos.X - u.pos.X;
+            const float dz = tgt.pos.Z - u.pos.Z;
+            const float d_tgt = std::sqrt(dx * dx + dz * dz);
+            if (d_tgt <= u.attack_range) {
+                u.model_yaw = lerp_angle(u.model_yaw, std::atan2(dx, dz), std::min(1.0f, delta * 12.0f));
+                if (u.attack_cooldown <= 0.0f) {
+                    u.attack_cooldown = u.attack_interval;
+                    u.action_lock_timer = 0.52f;
+                    u.windup_timer = 0.24f;
+                    u.pending_target_idx = u.cached_target_idx;
+                    play_minion_clip(u, is_ranged ? "attack_ranged" : "attack", 1.25f, true);
+                }
+            } else if (!is_ranged) {
+                desired_pos = tgt.pos;
+                want_run = (d_tgt > 4.2f);
+                should_move = true;
+            } else {
+                const float d_slot = std::hypot(formation_pos.X - u.pos.X, formation_pos.Z - u.pos.Z);
+                if (d_slot > 0.85f) {
+                    want_run = (d_slot > 4.0f);
+                    should_move = true;
+                }
+            }
+        } else if (u.action_lock_timer <= 0.0f) {
+            const float d_slot = std::hypot(formation_pos.X - u.pos.X, formation_pos.Z - u.pos.Z);
+            if (d_slot > 16.0f) {
+                u.pos.set(formation_pos.X, WorldData::get_terrain_height(formation_pos.X, formation_pos.Z) + 0.05f, formation_pos.Z);
+                u.vel.set(0, 0, 0);
+            } else if (d_slot > 0.7f) {
+                want_run = (d_slot > 3.6f);
+                should_move = true;
+            } else {
+                u.model_yaw = lerp_angle(u.model_yaw, p_yaw, std::min(1.0f, delta * 6.0f));
+            }
+        }
+
+        if (should_move && u.action_lock_timer <= 0.0f) {
+            const float dx = desired_pos.X - u.pos.X;
+            const float dz = desired_pos.Z - u.pos.Z;
+            const float dist = std::sqrt(dx * dx + dz * dz);
+            if (dist > 0.15f) {
+                const float spd = want_run ? u.run_speed : u.move_speed;
+                u.vel.X = (dx / dist) * spd;
+                u.vel.Z = (dz / dist) * spd;
+                u.model_yaw = lerp_angle(u.model_yaw, std::atan2(dx, dz), std::min(1.0f, delta * 10.0f));
+            }
+        } else {
+            u.vel.X = move_toward_f(u.vel.X, 0.0f, 28.0f * delta);
+            u.vel.Z = move_toward_f(u.vel.Z, 0.0f, 28.0f * delta);
+        }
+
+        u.pos.X += u.vel.X * delta;
+        u.pos.Z += u.vel.Z * delta;
+        u.pos.Y = WorldData::get_terrain_height(u.pos.X, u.pos.Z) + 0.02f;
+
+        if (u.root) u.root->setPosition(u.pos);
+        if (u.anim_node) {
+            u.anim_node->setRotation(irr::core::vector3df(0.0f, u.model_yaw * (180.0f / PI_F) + 180.0f, 0.0f));
+        }
+
+        if (u.action_lock_timer <= 0.0f) {
+            const float hspd = std::hypot(u.vel.X, u.vel.Z);
+            if (hspd <= 0.3f) {
+                play_minion_clip(u, "idle", 1.0f);
+            } else if (want_run || hspd > 7.8f) {
+                play_minion_clip(u, "run", clampf(hspd / 6.0f, 0.75f, 1.9f));
+            } else {
+                play_minion_clip(u, (u.unit_type == "crossbow") ? "walk_alt" : "walk", clampf(hspd / 3.8f, 0.75f, 1.9f));
+            }
+        }
+    }
+}
+
+void GameWorld::update_enemies_and_culling(float delta) {
+    (void)delta;
+
+    // 1. Nature spatial grid culling (32m cells -> check +/-2 cells around player)
+    for (uint32_t idx : m_visible_nature_indices) {
+        NaturePlacement& np = m_nature[idx];
+        const float dx = np.x - m_player_pos.X;
+        const float dz = np.z - m_player_pos.Z;
+        if (dx * dx + dz * dz > np.cull_dist_sq && np.node) {
+            np.node->setVisible(false);
+        }
+    }
+    m_visible_nature_indices.clear();
+
+    const int32_t ncx = static_cast<int32_t>(std::floor(m_player_pos.X / 32.0f));
+    const int32_t ncz = static_cast<int32_t>(std::floor(m_player_pos.Z / 32.0f));
+    for (int32_t dz = -2; dz <= 2; ++dz) {
+        for (int32_t dx = -2; dx <= 2; ++dx) {
+            const int64_t key = (static_cast<int64_t>(ncx + dx) << 32) | static_cast<uint32_t>(ncz + dz);
+            auto it = m_nature_grid.find(key);
+            if (it == m_nature_grid.end()) continue;
+            for (uint32_t idx : it->second) {
+                NaturePlacement& np = m_nature[idx];
+                const float ddx = np.x - m_player_pos.X;
+                const float ddz = np.z - m_player_pos.Z;
+                if (ddx * ddx + ddz * ddz <= np.cull_dist_sq) {
+                    if (!np.node && m_smgr) {
+                        auto it_as = m_nature_assets.find(np.asset_id);
+                        if (it_as != m_nature_assets.end() && it_as->second.valid) {
+                            np.node = m_smgr->addMeshSceneNode(it_as->second.mesh);
+                            if (np.node) {
+                                np.node->setPosition(irr::core::vector3df(np.x, np.y, np.z));
+                                np.node->setRotation(irr::core::vector3df(0.0f, np.rot_y_deg, 0.0f));
+                                np.node->setScale(irr::core::vector3df(np.scale));
+                            }
+                        }
+                    }
+                    if (np.node) {
+                        np.node->setVisible(true);
+                        m_visible_nature_indices.push_back(idx);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Enemy spatial grid culling (45m cull radius)
+    for (int idx : m_active_enemy_indices) {
+        EnemyUnit& e = m_enemies[static_cast<size_t>(idx)];
+        const float dx = e.pos.X - m_player_pos.X;
+        const float dz = e.pos.Z - m_player_pos.Z;
+        if (dx * dx + dz * dz > CULL_DISTANCE_SQ) {
+            e.is_culled = true;
+            if (e.root) e.root->setVisible(false);
+        }
+    }
+    m_active_enemy_indices.clear();
+
+    for (int32_t dz = -2; dz <= 2; ++dz) {
+        for (int32_t dx = -2; dx <= 2; ++dx) {
+            const int64_t key = (static_cast<int64_t>(ncx + dx) << 32) | static_cast<uint32_t>(ncz + dz);
+            auto it = m_enemy_grid.find(key);
+            if (it == m_enemy_grid.end()) continue;
+            for (int idx : it->second) {
+                EnemyUnit& e = m_enemies[static_cast<size_t>(idx)];
+                if (e.dead && m_elapsed_sec >= e.respawn_at_sec) {
+                    e.dead = false;
+                    e.hp = e.max_hp;
+                    e.slow_timer = 0.0f;
+                    e.cached_target_kind = 0;
+                    e.pos = e.home_pos;
+                    e.patrol_anchor = e.home_pos;
+                    e.vel.set(0, 0, 0);
+                    if (e.ring_node) e.ring_node->setVisible(true);
+                    if (e.anim_node) e.anim_node->setRotation(irr::core::vector3df(0, e.model_yaw * (180.0f / PI_F) + 180.0f, 0));
+                    play_enemy_clip(e, "idle", 1.0f, true);
+                }
+
+                const float ddx = e.pos.X - m_player_pos.X;
+                const float ddz = e.pos.Z - m_player_pos.Z;
+                if (ddx * ddx + ddz * ddz <= CULL_DISTANCE_SQ) {
+                    if (!e.visual_built && m_smgr) {
+                        e.visual_built = true;
+                        e.root = m_smgr->addEmptySceneNode();
+                        e.root->setPosition(e.pos);
+                        auto it_ma = m_monster_assets.find(e.variant_id);
+                        if (it_ma != m_monster_assets.end() && it_ma->second.valid) {
+                            e.anim_node = m_smgr->addAnimatedMeshSceneNode(it_ma->second.mesh, e.root);
+                            if (e.anim_node) {
+                                const float desired_h = e.target_height * e.tier_scale;
+                                const float sc = desired_h / std::max(0.05f, it_ma->second.height);
+                                e.anim_node->setScale(irr::core::vector3df(sc));
+                                e.anim_node->setPosition(irr::core::vector3df(0.0f, (-it_ma->second.min_y * sc) + e.hover_offset, 0.0f));
+                                e.anim_node->setRotation(irr::core::vector3df(0.0f, e.model_yaw * (180.0f / PI_F) + 180.0f, 0.0f));
+                                e.anim_node->setTransitionTime(0.14f);
+                                play_enemy_clip(e, "idle", 1.0f, true);
+                            }
+                        }
+                        const float r_out = ((e.is_boss || e.is_miniboss) ? 1.15f : 0.68f) * e.tier_scale * 0.85f;
+                        irr::video::SColor rc = e.tier_color;
+                        rc.setAlpha(200);
+                        irr::scene::IMesh* rm = create_torus_mesh(r_out * 0.85f, r_out, 20, 6, rc, true);
+                        e.ring_node = m_smgr->addMeshSceneNode(rm, e.root);
+                        rm->drop();
+                        if (e.ring_node) {
+                            e.ring_node->setPosition(irr::core::vector3df(0.0f, 0.04f, 0.0f));
+                            e.ring_node->setScale(irr::core::vector3df(1.0f, 0.15f, 1.0f));
+                        }
+                        if (e.is_boss || e.is_miniboss) {
+                            irr::video::SColor cc = e.is_boss ? color_f(0.98f, 0.75f, 0.14f) : color_f(0.98f, 0.45f, 0.09f);
+                            irr::scene::IMesh* cm = create_torus_mesh(0.34f, 0.44f, 16, 6, cc, true);
+                            e.crown_node = m_smgr->addMeshSceneNode(cm, e.root);
+                            cm->drop();
+                            if (e.crown_node) {
+                                e.crown_node->setPosition(irr::core::vector3df(0.0f, e.target_height * e.tier_scale + 0.25f, 0.0f));
+                            }
+                        }
+                    }
+                    e.is_culled = false;
+                    if (e.root) {
+                        e.root->setPosition(e.pos);
+                        e.root->setVisible(true);
+                    }
+                    if (e.ring_node) e.ring_node->setVisible(!e.dead);
+                    m_active_enemy_indices.push_back(idx);
+                }
+            }
+        }
+    }
+}
+
+void GameWorld::update_projectiles_and_vfx(float delta) {
+    for (int i = static_cast<int>(m_projectiles.size()) - 1; i >= 0; --i) {
+        ProjectileVfx& p = m_projectiles[static_cast<size_t>(i)];
+        p.elapsed += delta;
+        const float t = clampf(p.elapsed / std::max(0.01f, p.duration), 0.0f, 1.0f);
+        const irr::core::vector3df cur = p.start_pos + (p.end_pos - p.start_pos) * t;
+        if (p.node) p.node->setPosition(cur);
+        if (t >= 1.0f) {
+            if (p.node) p.node->remove();
+            if (p.kind == 0) {
+                float hit_total = 0.0f;
+                if (p.target_enemy_idx >= 0 && p.target_enemy_idx < static_cast<int>(m_enemies.size()) &&
+                    !m_enemies[static_cast<size_t>(p.target_enemy_idx)].dead) {
+                    damage_enemy(p.target_enemy_idx, p.damage);
+                    hit_total += p.damage;
+                }
+                if (m_frost_nova_skull_rank > 0) {
+                    spawn_pulse_ring(p.end_pos, color_f(0.22f, 0.74f, 0.97f), 4.5f);
+                    for (int idx : m_active_enemy_indices) {
+                        if (idx == p.target_enemy_idx) continue;
+                        EnemyUnit& other = m_enemies[static_cast<size_t>(idx)];
+                        if (!other.dead && other.pos.getDistanceFromSQ(p.end_pos) <= 21.16f) {
+                            other.slow_timer = std::max(other.slow_timer, 3.0f);
+                            const float splash = p.damage * 0.55f;
+                            damage_enemy(idx, splash);
+                            hit_total += splash;
+                        }
+                    }
+                } else {
+                    spawn_pulse_ring(p.end_pos, color_f(0.22f, 0.74f, 0.97f), 1.6f);
+                }
+                if (m_dark_pact_rank > 0 && hit_total > 0.0f && !m_dead) {
+                    m_hp = std::min(m_max_hp, m_hp + hit_total * (0.25f * static_cast<float>(m_dark_pact_rank)));
+                }
+            } else if (p.kind == 1) {
+                if (p.target_enemy_idx >= 0 && p.target_enemy_idx < static_cast<int>(m_enemies.size()) &&
+                    !m_enemies[static_cast<size_t>(p.target_enemy_idx)].dead) {
+                    damage_enemy(p.target_enemy_idx, p.damage);
+                    if (!m_dead && m_minion_vampirism_ratio > 0.0f) {
+                        m_hp = std::min(m_max_hp, m_hp + p.damage * m_minion_vampirism_ratio);
+                    }
+                }
+            } else if (p.kind == 2) {
+                if (p.target_is_player) {
+                    damage_player(p.damage);
+                } else if (p.target_minion_idx >= 0 && p.target_minion_idx < static_cast<int>(m_minions.size())) {
+                    MinionUnit& u = m_minions[static_cast<size_t>(p.target_minion_idx)];
+                    if (u.pos.X * u.pos.X + u.pos.Z * u.pos.Z > SAFE_ZONE_RADIUS * SAFE_ZONE_RADIUS) {
+                        u.hp = std::max(0.0f, u.hp - p.damage);
+                    }
+                }
+            }
+            m_projectiles.erase(m_projectiles.begin() + i);
+        }
+    }
+
+    for (int i = static_cast<int>(m_pulse_rings.size()) - 1; i >= 0; --i) {
+        PulseRingVfx& pr = m_pulse_rings[static_cast<size_t>(i)];
+        pr.elapsed += delta;
+        const float k = clampf(pr.elapsed / std::max(0.01f, pr.duration), 0.0f, 1.0f);
+        if (pr.node) {
+            const float sc = lerpf(0.3f, pr.max_radius, k);
+            pr.node->setScale(irr::core::vector3df(sc, 0.15f, sc));
+        }
+        if (k >= 1.0f) {
+            if (pr.node) pr.node->remove();
+            m_pulse_rings.erase(m_pulse_rings.begin() + i);
+        }
+    }
+}
+
+void GameWorld::update_pickups(float delta) {
+    for (int i = static_cast<int>(m_pickups.size()) - 1; i >= 0; --i) {
+        LootPickupEntity& pk = m_pickups[static_cast<size_t>(i)];
+        if (pk.collected) {
+            if (pk.root) pk.root->remove();
+            m_pickups.erase(m_pickups.begin() + i);
+            continue;
+        }
+        pk.age += delta;
+        if (pk.age >= pk.lifetime) {
+            if (pk.root) pk.root->remove();
+            m_pickups.erase(m_pickups.begin() + i);
+            continue;
+        }
+        if (pk.bob_node) {
+            pk.bob_node->setPosition(irr::core::vector3df(0.0f, 0.36f + std::sin(pk.age * 3.4f) * 0.08f, 0.0f));
+            irr::core::vector3df r = pk.bob_node->getRotation();
+            r.Y += delta * 92.0f;
+            pk.bob_node->setRotation(r);
+        }
+        if (m_auto_loot_enabled && pk.age >= 0.35f && pk.pos.getDistanceFromSQ(m_player_pos) <= 100.0f) {
+            collect_pickup(static_cast<size_t>(i));
+        }
+    }
+}
+
+void GameWorld::refresh_minimap_blips() {
+    m_minimap_blips.clear();
+    for (const auto& u : m_minions) {
+        m_minimap_blips.push_back({0, "ally", u.pos.X, u.pos.Z});
+    }
+    const int32_t ncx = static_cast<int32_t>(std::floor(m_player_pos.X / 32.0f));
+    const int32_t ncz = static_cast<int32_t>(std::floor(m_player_pos.Z / 32.0f));
+    for (int32_t dz = -7; dz <= 7; ++dz) {
+        for (int32_t dx = -7; dx <= 7; ++dx) {
+            const int64_t key = (static_cast<int64_t>(ncx + dx) << 32) | static_cast<uint32_t>(ncz + dz);
+            auto it = m_enemy_grid.find(key);
+            if (it == m_enemy_grid.end()) continue;
+            for (int idx : it->second) {
+                const EnemyUnit& e = m_enemies[static_cast<size_t>(idx)];
+                if (e.dead || e.is_boss || e.is_miniboss) continue;
+                const float ddx = e.pos.X - m_player_pos.X;
+                const float ddz = e.pos.Z - m_player_pos.Z;
+                if (ddx * ddx + ddz * ddz <= 220.0f * 220.0f) {
+                    m_minimap_blips.push_back({1, e.tier, e.pos.X, e.pos.Z});
+                }
+            }
+        }
+    }
+    for (int idx : m_boss_miniboss_indices) {
+        const EnemyUnit& b = m_enemies[static_cast<size_t>(idx)];
+        if (!b.dead) {
+            m_minimap_blips.push_back({b.is_boss ? 3 : 2, b.tier, b.pos.X, b.pos.Z});
+        }
+    }
+}
+
+void GameWorld::play_player_clip(const std::string& clip, float speed_scale, bool force) {
+    if (!m_player_anim || !m_necro_asset.valid) return;
+    auto it = m_necro_asset.clips.find(clip);
+    if (it == m_necro_asset.clips.end()) it = m_necro_asset.clips.find("idle");
+    if (it == m_necro_asset.clips.end()) return;
+    if (force || m_player_cur_clip != clip) {
+        m_player_cur_clip = clip;
+        m_player_anim->setFrameLoop(static_cast<irr::s32>(it->second.start_frame), static_cast<irr::s32>(it->second.end_frame));
+        m_player_anim->setLoopMode(it->second.loop);
+    }
+    m_player_anim->setAnimationSpeed(it->second.fps * speed_scale);
+}
+
+void GameWorld::play_minion_clip(MinionUnit& u, const std::string& clip, float speed_scale, bool force) {
+    if (!u.anim_node) return;
+    auto it_ma = m_minion_assets.find(u.unit_type);
+    if (it_ma == m_minion_assets.end() || !it_ma->second.valid) return;
+    auto it = it_ma->second.clips.find(clip);
+    if (it == it_ma->second.clips.end()) it = it_ma->second.clips.find("idle");
+    if (it == it_ma->second.clips.end()) return;
+    if (force || u.cur_clip != clip) {
+        u.cur_clip = clip;
+        u.anim_node->setFrameLoop(static_cast<irr::s32>(it->second.start_frame), static_cast<irr::s32>(it->second.end_frame));
+        u.anim_node->setLoopMode(it->second.loop);
+    }
+    u.anim_node->setAnimationSpeed(it->second.fps * speed_scale);
+}
+
+void GameWorld::play_enemy_clip(EnemyUnit& e, const std::string& clip, float speed_scale, bool force) {
+    if (!e.anim_node) return;
+    auto it_ma = m_monster_assets.find(e.variant_id);
+    if (it_ma == m_monster_assets.end() || !it_ma->second.valid) return;
+    auto it = it_ma->second.clips.find(clip);
+    if (it == it_ma->second.clips.end()) it = it_ma->second.clips.find("idle");
+    if (it == it_ma->second.clips.end()) return;
+    if (force || e.cur_clip != clip) {
+        e.cur_clip = clip;
+        e.anim_node->setFrameLoop(static_cast<irr::s32>(it->second.start_frame), static_cast<irr::s32>(it->second.end_frame));
+        e.anim_node->setLoopMode(it->second.loop);
+    }
+    e.anim_node->setAnimationSpeed(it->second.fps * speed_scale);
+}
+
+bool GameWorld::spend_mana(float amount) {
+    const float r_sq = m_player_pos.X * m_player_pos.X + m_player_pos.Z * m_player_pos.Z;
+    if (r_sq <= SAFE_ZONE_RADIUS * SAFE_ZONE_RADIUS) return true;
+    const float final_cost = amount * m_mana_cost_mult;
+    if (m_mana < final_cost) {
+        push_toast("Недостаточно маны!");
+        return false;
+    }
+    m_mana -= final_cost;
+    return true;
+}
+
+void GameWorld::cast_skull() {
+    if (m_dead || m_skull_cd > 0.0f) return;
+    const float cost = std::max(6.0f, 12.0f - static_cast<float>(m_skull_mastery_rank) * 2.0f);
+    if (!spend_mana(cost)) return;
+    m_skull_cd = 0.6f;
+    m_action_lock_timer = 0.42f;
+    play_player_clip("spell", 1.35f, true);
+    if (m_audio) m_audio->play_cast();
+
+    int target_idx = -1;
+    if (m_selected_enemy_idx >= 0 && m_selected_enemy_idx < static_cast<int>(m_enemies.size())) {
+        const EnemyUnit& sel = m_enemies[static_cast<size_t>(m_selected_enemy_idx)];
+        if (!sel.dead && !sel.is_culled && sel.pos.getDistanceFromSQ(m_player_pos) <= 900.0f) {
+            target_idx = m_selected_enemy_idx;
+        }
+    }
+    if (target_idx < 0) {
+        target_idx = nearest_enemy_within(m_player_pos, 24.0f);
+        if (target_idx >= 0) m_selected_enemy_idx = target_idx;
+    }
+
+    irr::core::vector3df target_pos;
+    if (target_idx >= 0) {
+        target_pos = m_enemies[static_cast<size_t>(target_idx)].pos;
+        m_model_yaw = std::atan2(target_pos.X - m_player_pos.X, target_pos.Z - m_player_pos.Z);
+        if (m_player_visual) m_player_visual->setRotation(irr::core::vector3df(0.0f, m_model_yaw * (180.0f / PI_F) + 180.0f, 0.0f));
+    } else {
+        target_pos = m_player_pos + irr::core::vector3df(std::sin(m_model_yaw), 0.0f, std::cos(m_model_yaw)) * 16.0f;
+    }
+
+    const bool is_crit = (m_spell_crit_chance > 0.0f && randf01() < m_spell_crit_chance);
+    const float dmg = m_spell_power * 1.15f * (is_crit ? 1.75f : 1.0f);
+    if (is_crit && target_idx >= 0) {
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "Крит! Синий череп (%d)", static_cast<int>(std::lround(dmg)));
+        push_toast(buf);
+        push_log(std::string("[Бой] ") + buf, "combat");
+    }
+    spawn_blue_skull_proj(target_idx, target_pos, dmg);
+}
+
+void GameWorld::cast_bone_blast() {
+    if (m_dead || m_nova_cd > 0.0f) return;
+    if (!spend_mana(26.0f)) return;
+    m_nova_cd = std::max(2.5f, 6.0f - m_nova_cd_reduction);
+    m_action_lock_timer = 0.42f;
+    play_player_clip("spell", 1.35f, true);
+    if (m_audio) m_audio->play_cast();
+    spawn_pulse_ring(m_player_pos, color_f(0.51f, 0.55f, 0.97f), 7.5f);
+
+    const bool is_crit = (m_spell_crit_chance > 0.0f && randf01() < m_spell_crit_chance);
+    const float dmg = m_spell_power * 1.45f * m_nova_power_mult * (is_crit ? 1.75f : 1.0f);
+    float hit_total = 0.0f;
+    for (int idx : m_active_enemy_indices) {
+        EnemyUnit& e = m_enemies[static_cast<size_t>(idx)];
+        if (!e.dead && e.pos.getDistanceFromSQ(m_player_pos) <= 60.84f) {
+            e.slow_timer = std::max(e.slow_timer, 4.0f);
+            damage_enemy(idx, dmg);
+            hit_total += dmg;
+        }
+    }
+    if (is_crit && hit_total > 0.0f) {
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "Крит! Костяной взрыв (%d)", static_cast<int>(std::lround(dmg)));
+        push_toast(buf);
+        push_log(std::string("[Бой] ") + buf, "combat");
+    }
+    if (m_dark_pact_rank > 0 && hit_total > 0.0f) {
+        m_hp = std::min(m_max_hp, m_hp + hit_total * (0.25f * static_cast<float>(m_dark_pact_rank)));
+    }
+}
+
+void GameWorld::cast_bone_shield() {
+    if (m_dead) return;
+    if (m_bone_shield_rank <= 0) {
+        push_toast("Сначала изучите талант «Костяной щит» [N]!");
+        return;
+    }
+    if (m_shield_cd > 0.0f) return;
+    if (!spend_mana(18.0f)) return;
+    m_shield_cd = 12.0f;
+    m_bone_shield_timer = 6.5f;
+    if (m_audio) m_audio->play_cast();
+    spawn_pulse_ring(m_player_pos, color_f(0.88f, 0.92f, 0.98f), 3.6f);
+    push_toast("Костяной щит активен!");
+    push_log("[Бой] Костяной щит активен!", "combat");
+}
+
+void GameWorld::cast_dark_heal() {
+    if (m_dead || m_heal_cd > 0.0f) return;
+    if (!spend_mana(22.0f)) return;
+    m_heal_cd = 8.0f;
+    m_action_lock_timer = 0.42f;
+    play_player_clip("spell", 1.35f, true);
+    if (m_audio) m_audio->play_cast();
+    const float heal_amt = (m_max_hp * 0.35f + m_spell_power * 0.8f) * m_heal_mult;
+    m_hp = std::min(m_max_hp, m_hp + heal_amt);
+    for (auto& u : m_minions) {
+        u.hp = std::min(u.max_hp, u.hp + u.max_hp * 0.45f * m_heal_mult);
+    }
+    spawn_pulse_ring(m_player_pos, color_f(0.29f, 0.87f, 0.50f), 4.4f);
+    push_toast("Тёмное лечение применено");
+}
+
+void GameWorld::damage_player(float amount) {
+    if (m_dead) return;
+    if (m_player_pos.X * m_player_pos.X + m_player_pos.Z * m_player_pos.Z <= SAFE_ZONE_RADIUS * SAFE_ZONE_RADIUS) return;
+    float final_dmg = amount;
+    if (m_armor_rating > 0) {
+        const float mit = std::min(0.65f, static_cast<float>(m_armor_rating) / (static_cast<float>(m_armor_rating) + 120.0f));
+        final_dmg *= (1.0f - mit);
+    }
+    if (m_bone_shield_timer > 0.0f) {
+        final_dmg *= (1.0f - ((m_bone_shield_rank >= 2) ? 0.55f : 0.45f));
+    }
+    m_hp = std::max(0.0f, m_hp - std::max(1.0f, final_dmg));
+    if (m_hp <= 0.0f) {
+        m_dead = true;
+        m_respawn_timer = 2.5f;
+        play_player_clip("death", 1.0f, true);
+        push_toast("Некромант пал! Возрождение в Святилище...");
+        push_log("[Бой] Некромант пал!", "combat");
+    } else if (m_action_lock_timer <= 0.0f) {
+        m_action_lock_timer = 0.25f;
+        play_player_clip("hit", 1.2f, true);
+    }
+}
+
+void GameWorld::damage_enemy(int enemy_idx, float amount) {
+    if (enemy_idx < 0 || enemy_idx >= static_cast<int>(m_enemies.size())) return;
+    EnemyUnit& e = m_enemies[static_cast<size_t>(enemy_idx)];
+    if (e.dead) return;
+    e.hp = std::max(0.0f, e.hp - amount);
+    e.hit_flash_timer = 0.22f;
+    if (e.hp <= 0.0f) {
+        e.dead = true;
+        e.cached_target_kind = 0;
+        e.respawn_at_sec = m_elapsed_sec + static_cast<double>(randf_range(15.0f, 20.0f));
+        e.vel.set(0, 0, 0);
+        if (e.ring_node) e.ring_node->setVisible(false);
+        play_enemy_clip(e, "death", 1.0f, true);
+        on_enemy_killed(e);
+    } else {
+        play_enemy_clip(e, "hit", 1.15f, true);
+    }
+}
+
+void GameWorld::on_enemy_killed(EnemyUnit& e) {
+    m_kills_count += 1;
+    award_xp(e.xp_reward);
+    const int harvest_rank = get_talent_rank("soul_harvest");
+    if (harvest_rank > 0) {
+        m_mana = std::min(m_max_mana, m_mana + static_cast<float>(harvest_rank) * 14.0f);
+        m_hp = std::min(m_max_hp, m_hp + static_cast<float>(harvest_rank) * 18.0f);
+    }
+    const int gold = LootSystem::roll_gold_for_kill(e.zone_level, e.tier);
+    const auto drops = LootSystem::roll_drops_for_kill(e.zone_level, e.tier);
+    if (gold <= 0 && drops.empty()) return;
+
+    if (m_auto_loot_enabled) {
+        auto leftover = grant_loot_bundle(gold, drops);
+        if (!leftover.empty()) {
+            spawn_loot_pickup(e.pos, 0, leftover);
+        }
+    } else {
+        spawn_loot_pickup(e.pos, gold, drops);
+    }
+}
+
+void GameWorld::award_xp(int amount) {
+    if (m_player_level >= MAX_PLAYER_LEVEL) {
+        m_player_xp = m_player_xp_next;
+        return;
+    }
+    m_player_xp += amount;
+    bool leveled = false;
+    while (m_player_level < MAX_PLAYER_LEVEL && m_player_xp >= m_player_xp_next) {
+        m_player_xp -= m_player_xp_next;
+        m_player_level += 1;
+        m_talent_points += 1;
+        m_player_xp_next = static_cast<int>(std::lround(static_cast<float>(m_player_xp_next) * 1.32f + 35.0f));
+        leveled = true;
+    }
+    if (m_player_level >= MAX_PLAYER_LEVEL) {
+        m_player_level = MAX_PLAYER_LEVEL;
+        m_player_xp = m_player_xp_next;
+    }
+    if (leveled) {
+        m_merchant_stock = LootSystem::generate_merchant_stock(m_player_level);
+        apply_player_stats(true);
+        if (m_audio) m_audio->play_level_up();
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "Новый уровень %d! +1 очко талантов [N]", m_player_level);
+        push_toast(buf);
+        push_log(std::string("[Система] Достигнут уровень ") + std::to_string(m_player_level) + "!", "system");
+    }
+}
+
+void GameWorld::trigger_ability(const std::string& ability_id) {
+    if (ability_id == "summon_minion") summon_unit_type("minion", true);
+    else if (ability_id == "summon_tank") summon_unit_type("tank", true);
+    else if (ability_id == "summon_mage") summon_unit_type("mage", true);
+    else if (ability_id == "summon_crossbow") summon_unit_type("crossbow", true);
+    else if (ability_id == "summon_squad") summon_squad();
+    else if (ability_id == "blue_skull") cast_skull();
+    else if (ability_id == "bone_blast") cast_bone_blast();
+    else if (ability_id == "bone_shield") cast_bone_shield();
+    else if (ability_id == "dark_heal") cast_dark_heal();
+    else if (ability_id == "recall_sanctuary") {
+        if (m_recall_cd > 0.0f) return;
+        m_recall_cd = 8.0f;
+        teleport_to_zone(0);
+        if (m_audio) m_audio->play_cast();
+        push_toast("Возвращение в Святилище");
+    }
+}
+
+SquadCaps GameWorld::compute_squad_caps() const {
+    const GearBonuses gear = LootSystem::compute_gear_bonuses(m_equipped_gear);
+    SquadCaps c;
+    c.tank = std::min(2, get_talent_rank("tank_ranks"));
+    c.crossbow = std::min(5, get_talent_rank("crossbow_ranks"));
+    c.mage = std::min(5, get_talent_rank("mage_ranks"));
+    const int m_rank = get_talent_rank("minion_ranks");
+    const int base_minions = (m_rank == 0) ? 1 : (2 + m_rank);
+    const int legion_bonus = (get_talent_rank("legion") > 0) ? 2 : 0;
+    const int non_minion = c.tank + c.crossbow + c.mage;
+    c.minion = std::min(base_minions + legion_bonus + gear.max_minions, std::max(0, MAX_ARMY - non_minion));
+    c.total = std::min(MAX_ARMY, non_minion + c.minion);
+    return c;
+}
+
+float GameWorld::minion_hp_mult() const {
+    const int armor_rank = get_talent_rank("bone_armor");
+    const GearBonuses gear = LootSystem::compute_gear_bonuses(m_equipped_gear);
+    return 1.0f + static_cast<float>(armor_rank) * 0.15f + static_cast<float>(m_player_level - 1) * 0.05f + static_cast<float>(gear.stamina) * 0.015f;
+}
+
+float GameWorld::minion_dmg_mult() const {
+    const int unholy_rank = get_talent_rank("unholy_might");
+    const int legion_rank = get_talent_rank("legion");
+    const GearBonuses gear = LootSystem::compute_gear_bonuses(m_equipped_gear);
+    const float scroll_bonus = (m_scroll_power_timer > 0.0f) ? 0.25f : 0.0f;
+    return 1.0f + static_cast<float>(unholy_rank) * 0.15f + (legion_rank > 0 ? 0.35f : 0.0f) + static_cast<float>(m_player_level - 1) * 0.04f + static_cast<float>(gear.spell_power) * 0.008f + scroll_bonus;
+}
+
+static void configure_minion_stats(MinionUnit& u, float hp_mult, float dmg_mult, bool heal_partial) {
+    float base_hp = 155.0f;
+    float base_dmg = 22.0f;
+    if (u.unit_type == "tank") {
+        base_hp = 230.0f; base_dmg = 24.0f; u.attack_range = 2.3f; u.attack_interval = 1.35f;
+    } else if (u.unit_type == "mage") {
+        base_hp = 115.0f; base_dmg = 28.0f; u.attack_range = 14.0f; u.attack_interval = 1.55f;
+    } else if (u.unit_type == "crossbow") {
+        base_hp = 130.0f; base_dmg = 26.0f; u.attack_range = 13.0f; u.attack_interval = 1.05f;
+    } else {
+        u.attack_range = 2.1f; u.attack_interval = 1.25f;
+    }
+    const float old_max = u.max_hp;
+    u.max_hp = std::round(base_hp * hp_mult);
+    u.damage = std::round(base_dmg * dmg_mult);
+    u.hp = heal_partial ? std::min(u.max_hp, u.hp + std::max(25.0f, u.max_hp - old_max)) : u.max_hp;
+}
+
+void GameWorld::summon_squad() {
+    const SquadCaps caps = compute_squad_caps();
+    const auto slots = build_formation_slots(caps);
+    const float hp_m = minion_hp_mult();
+    const float dmg_m = minion_dmg_mult();
+
+    std::unordered_map<std::string, std::vector<MinionUnit>> buckets;
+    for (auto& u : m_minions) {
+        buckets[u.unit_type].push_back(u);
+    }
+
+    std::vector<MinionUnit> updated;
+    for (const auto& sl : slots) {
+        auto& vec = buckets[sl.kind];
+        if (!vec.empty()) {
+            MinionUnit u = vec.front();
+            vec.erase(vec.begin());
+            u.form_local_x = sl.lx;
+            u.form_local_z = sl.lz;
+            configure_minion_stats(u, hp_m, dmg_m, true);
+            updated.push_back(u);
+        } else if (static_cast<int>(updated.size()) < MAX_ARMY) {
+            MinionUnit u;
+            u.unit_type = sl.kind;
+            u.form_local_x = sl.lx;
+            u.form_local_z = sl.lz;
+            u.ai_timer = randf_range(0.0f, 0.22f);
+            configure_minion_stats(u, hp_m, dmg_m, false);
+            const float sx = m_player_pos.X + std::sin(m_cam_yaw) * sl.lz + std::cos(m_cam_yaw) * sl.lx;
+            const float sz = m_player_pos.Z + std::cos(m_cam_yaw) * sl.lz - std::sin(m_cam_yaw) * sl.lx;
+            u.pos.set(sx, WorldData::get_terrain_height(sx, sz) + 0.1f, sz);
+            if (m_smgr) {
+                u.root = m_smgr->addEmptySceneNode();
+                u.root->setPosition(u.pos);
+                auto it_ma = m_minion_assets.find(sl.kind);
+                if (it_ma != m_minion_assets.end() && it_ma->second.valid) {
+                    u.anim_node = m_smgr->addAnimatedMeshSceneNode(it_ma->second.mesh, u.root);
+                    if (u.anim_node) {
+                        const float desired_h = (sl.kind == "tank") ? 1.44f : ((sl.kind == "mage") ? 1.34f : ((sl.kind == "crossbow") ? 1.30f : 1.28f));
+                        u.base_scale = desired_h / std::max(0.05f, it_ma->second.height);
+                        u.base_y = -it_ma->second.min_y * u.base_scale;
+                        u.anim_node->setScale(irr::core::vector3df(u.base_scale));
+                        u.anim_node->setPosition(irr::core::vector3df(0.0f, u.base_y, 0.0f));
+                        u.anim_node->setTransitionTime(0.14f);
+                        u.action_lock_timer = 0.55f;
+                        play_minion_clip(u, "spawn", 1.0f, true);
+                    }
+                }
+                const irr::video::SColor rc = (sl.kind == "tank")
+                    ? color_f(0.22f, 0.74f, 0.97f, 0.72f)
+                    : ((sl.kind == "mage") ? color_f(0.75f, 0.52f, 0.99f, 0.72f)
+                    : ((sl.kind == "crossbow") ? color_f(0.20f, 0.83f, 0.60f, 0.72f) : color_f(0.18f, 0.83f, 0.75f, 0.65f)));
+                irr::scene::IMesh* rm = create_torus_mesh(0.40f, 0.46f, 18, 6, rc, true);
+                u.ring_node = m_smgr->addMeshSceneNode(rm, u.root);
+                rm->drop();
+                if (u.ring_node) {
+                    u.ring_node->setPosition(irr::core::vector3df(0.0f, 0.04f, 0.0f));
+                    u.ring_node->setScale(irr::core::vector3df(1.0f, 0.14f, 1.0f));
+                }
+            }
+            updated.push_back(u);
+        }
+    }
+
+    for (auto& kv : buckets) {
+        for (auto& extra : kv.second) {
+            if (extra.root) extra.root->remove();
+        }
+    }
+
+    m_minions = std::move(updated);
+    m_action_lock_timer = 0.42f;
+    play_player_clip("spell", 1.35f, true);
+    if (m_audio) m_audio->play_summon();
+}
+
+void GameWorld::summon_unit_type(const std::string& kind, bool consume_mana) {
+    const SquadCaps caps = compute_squad_caps();
+    const int cap_for_kind = (kind == "tank") ? caps.tank : ((kind == "mage") ? caps.mage : ((kind == "crossbow") ? caps.crossbow : caps.minion));
+    if (cap_for_kind <= 0) {
+        push_toast("Откройте этот тип войск в окне талантов [N]!");
+        return;
+    }
+    if (consume_mana) {
+        const float cost = (kind == "tank") ? 18.0f : ((kind == "mage" || kind == "crossbow") ? 16.0f : 12.0f);
+        if (!spend_mana(cost)) return;
+        m_action_lock_timer = 0.42f;
+        play_player_clip("spell", 1.35f, true);
+        if (m_audio) m_audio->play_summon();
+    }
+    // Synchronize via full slot assignment for that unit type
+    const auto slots = build_formation_slots(caps);
+    std::vector<SquadSlotSpec> kind_slots;
+    for (const auto& s : slots) {
+        if (s.kind == kind) kind_slots.push_back(s);
+    }
+    std::vector<int> existing_indices;
+    for (int i = 0; i < static_cast<int>(m_minions.size()); ++i) {
+        if (m_minions[static_cast<size_t>(i)].unit_type == kind) existing_indices.push_back(i);
+    }
+    const float hp_m = minion_hp_mult();
+    const float dmg_m = minion_dmg_mult();
+    for (size_t i = 0; i < kind_slots.size(); ++i) {
+        if (i < existing_indices.size()) {
+            MinionUnit& u = m_minions[static_cast<size_t>(existing_indices[i])];
+            u.form_local_x = kind_slots[i].lx;
+            u.form_local_z = kind_slots[i].lz;
+            configure_minion_stats(u, hp_m, dmg_m, true);
+        } else if (static_cast<int>(m_minions.size()) < MAX_ARMY) {
+            MinionUnit u;
+            u.unit_type = kind;
+            u.form_local_x = kind_slots[i].lx;
+            u.form_local_z = kind_slots[i].lz;
+            u.ai_timer = randf_range(0.0f, 0.22f);
+            configure_minion_stats(u, hp_m, dmg_m, false);
+            const float sx = m_player_pos.X + std::sin(m_cam_yaw) * u.form_local_z + std::cos(m_cam_yaw) * u.form_local_x;
+            const float sz = m_player_pos.Z + std::cos(m_cam_yaw) * u.form_local_z - std::sin(m_cam_yaw) * u.form_local_x;
+            u.pos.set(sx, WorldData::get_terrain_height(sx, sz) + 0.1f, sz);
+            if (m_smgr) {
+                u.root = m_smgr->addEmptySceneNode();
+                u.root->setPosition(u.pos);
+                auto it_ma = m_minion_assets.find(kind);
+                if (it_ma != m_minion_assets.end() && it_ma->second.valid) {
+                    u.anim_node = m_smgr->addAnimatedMeshSceneNode(it_ma->second.mesh, u.root);
+                    if (u.anim_node) {
+                        const float desired_h = (kind == "tank") ? 1.44f : ((kind == "mage") ? 1.34f : ((kind == "crossbow") ? 1.30f : 1.28f));
+                        u.base_scale = desired_h / std::max(0.05f, it_ma->second.height);
+                        u.base_y = -it_ma->second.min_y * u.base_scale;
+                        u.anim_node->setScale(irr::core::vector3df(u.base_scale));
+                        u.anim_node->setPosition(irr::core::vector3df(0.0f, u.base_y, 0.0f));
+                        u.anim_node->setTransitionTime(0.14f);
+                        play_minion_clip(u, "spawn", 1.0f, true);
+                    }
+                }
+                const irr::video::SColor rc = (kind == "tank")
+                    ? color_f(0.22f, 0.74f, 0.97f, 0.72f)
+                    : ((kind == "mage") ? color_f(0.75f, 0.52f, 0.99f, 0.72f)
+                    : ((kind == "crossbow") ? color_f(0.20f, 0.83f, 0.60f, 0.72f) : color_f(0.18f, 0.83f, 0.75f, 0.65f)));
+                irr::scene::IMesh* rm = create_torus_mesh(0.40f, 0.46f, 18, 6, rc, true);
+                u.ring_node = m_smgr->addMeshSceneNode(rm, u.root);
+                rm->drop();
+                if (u.ring_node) {
+                    u.ring_node->setPosition(irr::core::vector3df(0.0f, 0.04f, 0.0f));
+                    u.ring_node->setScale(irr::core::vector3df(1.0f, 0.14f, 1.0f));
+                }
+            }
+            m_minions.push_back(u);
+        }
+    }
+}
+
+int GameWorld::get_talent_rank(const std::string& id) const {
+    auto it = m_talent_ranks.find(id);
+    return (it != m_talent_ranks.end()) ? it->second : 0;
+}
+
+void GameWorld::allocate_talent(const std::string& talent_id) {
+    if (m_talent_points <= 0) return;
+    const auto& defs = WorldData::get_talent_defs();
+    const TalentDef* found = nullptr;
+    for (const auto& td : defs) {
+        if (td.id == talent_id) { found = &td; break; }
+    }
+    if (!found) return;
+    const int cur = get_talent_rank(talent_id);
+    if (cur >= found->max_rank || m_player_level < found->min_level) return;
+    if (!found->req_id.empty() && get_talent_rank(found->req_id) < found->req_rank) return;
+
+    m_talent_ranks[talent_id] = cur + 1;
+    m_talent_points -= 1;
+    if (m_audio) m_audio->play_ui_click();
+    apply_player_stats(false);
+    summon_squad();
+}
+
+void GameWorld::respec_talents() {
+    int spent = 0;
+    for (const auto& kv : m_talent_ranks) spent += kv.second;
+    if (spent == 0) return;
+    const int cost = get_respec_cost();
+    if (m_player_gold < cost) {
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "Недостаточно золота для сброса (%d зол.)!", cost);
+        push_toast(buf);
+        return;
+    }
+    m_player_gold -= cost;
+    for (auto& kv : m_talent_ranks) kv.second = 0;
+    m_talent_points += spent;
+    if (m_audio) m_audio->play_ui_click();
+    if (cost == 0) push_toast("Таланты сброшены!");
+    else {
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "Таланты сброшены (-%d зол.)", cost);
+        push_toast(buf);
+    }
+    apply_player_stats(false);
+    summon_squad();
+}
+
+void GameWorld::apply_player_stats(bool restore_full) {
+    const int lvl_bonus = std::max(0, m_player_level - 1);
+    const int skull_rank = get_talent_rank("skull_mastery");
+    const int mana_rank = get_talent_rank("mana_well");
+    const int dark_crit_rank = get_talent_rank("dark_crit");
+    const int nova_rank = get_talent_rank("bone_nova_power");
+    const int eff_rank = get_talent_rank("mana_efficiency");
+    const int armor_rank = get_talent_rank("bone_armor");
+    const int heal_rank = get_talent_rank("heal_mastery");
+    const int vamp_rank = get_talent_rank("minion_vampirism");
+    const int pact_rank = get_talent_rank("dark_pact");
+    const GearBonuses gear = LootSystem::compute_gear_bonuses(m_equipped_gear);
+
+    const int intellect = 10 + lvl_bonus * 2 + gear.intellect;
+    const int stamina = 12 + lvl_bonus * 2 + gear.stamina;
+    const int armor_val = gear.armor + armor_rank * 15 + ((m_scroll_armor_timer > 0.0f) ? 65 : 0);
+
+    const float prev_hp = m_max_hp;
+    const float prev_mana = m_max_mana;
+    const float hp_mult = (1.0f + static_cast<float>(armor_rank) * 0.08f) * ((m_scroll_armor_timer > 0.0f) ? 1.20f : 1.0f);
+    const float hp_flat = (pact_rank > 0) ? 120.0f : 0.0f;
+
+    m_max_hp = std::round((160.0f + static_cast<float>(stamina) * 14.0f + hp_flat) * hp_mult);
+    m_max_mana = 40.0f + static_cast<float>(intellect) * 12.0f + static_cast<float>(mana_rank) * 45.0f;
+    m_mana_regen = (4.5f + static_cast<float>(intellect) * 0.12f + static_cast<float>(lvl_bonus) * 0.25f) * (1.0f + static_cast<float>(mana_rank) * 0.30f);
+
+    const float sp_scroll = (m_scroll_power_timer > 0.0f) ? 1.25f : 1.0f;
+    m_spell_power = std::round((36.0f + static_cast<float>(intellect) * 1.2f + static_cast<float>(gear.spell_power) + static_cast<float>(lvl_bonus) * 3.5f) * (1.0f + static_cast<float>(skull_rank) * 0.18f) * sp_scroll);
+    m_armor_rating = armor_val;
+    m_skull_mastery_rank = skull_rank;
+    m_frost_nova_skull_rank = get_talent_rank("frost_nova_skull");
+    m_bone_shield_rank = get_talent_rank("bone_shield");
+    m_dark_pact_rank = pact_rank;
+    m_spell_crit_chance = std::min(0.65f, 0.05f + static_cast<float>(dark_crit_rank) * 0.06f);
+    m_mana_cost_mult = std::max(0.55f, 1.0f - static_cast<float>(eff_rank) * 0.10f);
+    m_nova_power_mult = 1.0f + static_cast<float>(nova_rank) * 0.22f;
+    m_nova_cd_reduction = static_cast<float>(nova_rank) * 0.8f;
+    m_heal_mult = 1.0f + static_cast<float>(heal_rank) * 0.20f;
+    m_minion_vampirism_ratio = static_cast<float>(vamp_rank) * 0.06f;
+
+    m_stats.intellect = intellect;
+    m_stats.stamina = stamina;
+    m_stats.spell_power = m_spell_power;
+    m_stats.armor = armor_val;
+    m_stats.crit_pct = static_cast<int>(std::lround(m_spell_crit_chance * 100.0f));
+    m_stats.max_minions_bonus = gear.max_minions;
+
+    if (restore_full) {
+        m_hp = m_max_hp;
+        m_mana = m_max_mana;
+    } else {
+        m_hp = std::min(m_max_hp, m_hp + std::max(0.0f, m_max_hp - prev_hp));
+        m_mana = std::min(m_max_mana, m_mana + std::max(0.0f, m_max_mana - prev_mana));
+    }
+}
+
+void GameWorld::teleport_to_zone(int zone_level) {
+    if (m_dead) return;
+    float target_r = 0.0f;
+    if (zone_level >= 1 && zone_level <= 6) {
+        const auto& specs = WorldData::get_zone_specs();
+        target_r = specs[static_cast<size_t>(zone_level - 1)].min_radius + 8.0f;
+    } else if (zone_level == 7) {
+        target_r = BOSS_ZONE_MIN_RADIUS + 8.0f;
+    }
+    const float ty = WorldData::get_terrain_height(0.0f, target_r);
+    m_player_pos.set(0.0f, ty + 0.15f, target_r);
+    m_player_vel.set(0, 0, 0);
+    m_on_floor = true;
+    if (m_player_root) m_player_root->setPosition(m_player_pos);
+
+    for (auto& u : m_minions) {
+        const float sx = m_player_pos.X + std::sin(m_cam_yaw) * u.form_local_z + std::cos(m_cam_yaw) * u.form_local_x;
+        const float sz = m_player_pos.Z + std::cos(m_cam_yaw) * u.form_local_z - std::sin(m_cam_yaw) * u.form_local_x;
+        u.pos.set(sx, WorldData::get_terrain_height(sx, sz) + 0.1f, sz);
+        u.vel.set(0, 0, 0);
+        if (u.root) u.root->setPosition(u.pos);
+    }
+    update_enemies_and_culling(0.0f);
+    refresh_minimap_blips();
+}
+
+int GameWorld::get_inventory_capacity() const {
+    int total = BASE_BAG_SLOTS;
+    for (const auto& b : m_bag_slots) {
+        if (b.valid) total += b.bag_capacity;
+    }
+    return total;
+}
+
+void GameWorld::sync_inventory_size() {
+    const size_t cap = static_cast<size_t>(get_inventory_capacity());
+    while (m_inventory.size() < cap) {
+        Item empty;
+        empty.valid = false;
+        m_inventory.push_back(empty);
+    }
+    if (m_inventory.size() > cap) {
+        m_inventory.resize(cap);
+    }
+}
+
+bool GameWorld::add_item_to_inventory(Item item) {
+    sync_inventory_size();
+    const size_t cap = m_inventory.size();
+    if (item.kind == "consumable") {
+        int add_cnt = std::max(1, item.count);
+        for (size_t i = 0; i < cap; ++i) {
+            if (m_inventory[i].valid && m_inventory[i].kind == "consumable" && m_inventory[i].effect_id == item.effect_id) {
+                const int cur_cnt = m_inventory[i].count;
+                if (cur_cnt < 20) {
+                    const int take = std::min(add_cnt, 20 - cur_cnt);
+                    m_inventory[i].count = cur_cnt + take;
+                    add_cnt -= take;
+                    if (add_cnt <= 0) return true;
+                }
+            }
+        }
+        item.count = add_cnt;
+    }
+    for (size_t i = 0; i < cap; ++i) {
+        if (!m_inventory[i].valid) {
+            m_inventory[i] = item;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<Item> GameWorld::grant_loot_bundle(int gold, const std::vector<Item>& items) {
+    std::vector<Item> leftover;
+    if (gold > 0) m_player_gold += gold;
+    std::string names;
+    for (const auto& it : items) {
+        if (add_item_to_inventory(it)) {
+            if (!names.empty()) names += ", ";
+            names += it.name;
+        } else {
+            leftover.push_back(it);
+        }
+    }
+    if (gold > 0 || !names.empty()) {
+        if (m_audio) m_audio->play_loot();
+        if (!names.empty()) {
+            push_toast("Получено: " + names + " (+" + std::to_string(gold) + " зол.)");
+        } else if (gold > 0 && !m_auto_loot_enabled) {
+            push_toast("Получено золото: +" + std::to_string(gold));
+        }
+    }
+    return leftover;
+}
+
+void GameWorld::spawn_loot_pickup(const irr::core::vector3df& pos, int gold, const std::vector<Item>& items) {
+    LootPickupEntity pk;
+    pk.id = m_next_pickup_id++;
+    pk.pos.set(pos.X, WorldData::get_terrain_height(pos.X, pos.Z) + 0.02f, pos.Z);
+    pk.gold_amount = gold;
+    pk.items = items;
+
+    std::string best_rarity = "common";
+    bool has_bag = false;
+    auto rarity_rank = [](const std::string& r) -> int {
+        if (r == "poor") return 0;
+        if (r == "common") return 1;
+        if (r == "uncommon") return 2;
+        if (r == "rare") return 3;
+        return 4;
+    };
+    for (const auto& it : items) {
+        if (it.kind == "bag") {
+            has_bag = true;
+            best_rarity = "epic";
+        } else if (rarity_rank(it.rarity) > rarity_rank(best_rarity)) {
+            best_rarity = it.rarity;
+        }
+    }
+    pk.color = items.empty() ? color_f(0.98f, 0.80f, 0.22f) : LootSystem::get_rarity_color(best_rarity);
+    pk.label = items.empty() ? (std::to_string(gold) + " зол.") : items.front().name;
+
+    if (m_smgr) {
+        pk.root = m_smgr->addEmptySceneNode();
+        pk.root->setPosition(pk.pos);
+        irr::scene::IMesh* bm = items.empty()
+            ? create_cylinder_mesh(0.22f, 0.24f, 0.14f, 12, pk.color, true)
+            : create_box_mesh(has_bag ? irr::core::vector3df(0.52f, 0.38f, 0.42f) : irr::core::vector3df(0.46f, 0.34f, 0.36f), pk.color, true);
+        pk.bob_node = m_smgr->addMeshSceneNode(bm, pk.root);
+        bm->drop();
+        if (pk.bob_node) pk.bob_node->setPosition(irr::core::vector3df(0.0f, 0.34f, 0.0f));
+
+        if (!items.empty()) {
+            irr::video::SColor bc = pk.color;
+            bc.setAlpha(95);
+            irr::scene::IMesh* beam_m = create_cylinder_mesh(0.04f, 0.14f, 1.85f, 10, bc, true);
+            beam_m->getMeshBuffer(0)->getMaterial().MaterialType = irr::video::EMT_TRANSPARENT_VERTEX_ALPHA;
+            pk.beam_node = m_smgr->addMeshSceneNode(beam_m, pk.root);
+            beam_m->drop();
+            if (pk.beam_node) pk.beam_node->setPosition(irr::core::vector3df(0.0f, 0.95f, 0.0f));
+        }
+    }
+    m_pickups.push_back(pk);
+}
+
+void GameWorld::collect_pickup(size_t pickup_idx) {
+    if (pickup_idx >= m_pickups.size()) return;
+    LootPickupEntity& pk = m_pickups[pickup_idx];
+    if (pk.collected) return;
+    auto leftover = grant_loot_bundle(pk.gold_amount, pk.items);
+    if (leftover.empty()) {
+        pk.collected = true;
+    } else {
+        pk.gold_amount = 0;
+        pk.items = leftover;
+        push_toast("Инвентарь переполнен!");
+    }
+}
+
+void GameWorld::collect_nearby_loot() {
+    bool any = false;
+    for (int i = static_cast<int>(m_pickups.size()) - 1; i >= 0; --i) {
+        if (m_pickups[static_cast<size_t>(i)].collected) continue;
+        if (m_pickups[static_cast<size_t>(i)].pos.getDistanceFromSQ(m_player_pos) <= 144.0f) {
+            collect_pickup(static_cast<size_t>(i));
+            any = true;
+        }
+    }
+    if (!any) push_toast("Рядом нет трофеев для сбора");
+}
+
+void GameWorld::equip_or_use_item(int inv_idx) {
+    if (inv_idx < 0 || inv_idx >= static_cast<int>(m_inventory.size())) return;
+    Item& item = m_inventory[static_cast<size_t>(inv_idx)];
+    if (!item.valid) return;
+
+    if (item.kind == "consumable") {
+        if (m_dead) return;
+        bool used = false;
+        if (item.effect_id == "potion_hp") {
+            m_hp = std::min(m_max_hp, m_hp + m_max_hp * 0.55f);
+            spawn_pulse_ring(m_player_pos, color_f(0.92f, 0.24f, 0.30f), 2.5f);
+            push_toast("Здоровье восстановлено зельем!");
+            used = true;
+        } else if (item.effect_id == "potion_mana") {
+            m_mana = std::min(m_max_mana, m_mana + m_max_mana * 0.60f);
+            spawn_pulse_ring(m_player_pos, color_f(0.22f, 0.62f, 0.98f), 2.5f);
+            push_toast("Мана восстановлена флаконом!");
+            used = true;
+        } else if (item.effect_id == "scroll_power") {
+            m_scroll_power_timer = 60.0f;
+            spawn_pulse_ring(m_player_pos, color_f(0.75f, 0.42f, 0.98f), 3.0f);
+            push_toast("Свиток тёмной мощи активен (60с)!");
+            used = true;
+        } else if (item.effect_id == "scroll_armor") {
+            m_scroll_armor_timer = 60.0f;
+            spawn_pulse_ring(m_player_pos, color_f(0.92f, 0.78f, 0.28f), 3.0f);
+            push_toast("Свиток костяной брони активен (60с)!");
+            used = true;
+        }
+        if (used) {
+            item.count -= 1;
+            if (item.count <= 0) item.valid = false;
+            if (m_audio) m_audio->play_cast();
+            apply_player_stats(false);
+            summon_squad();
+        }
+        return;
+    }
+
+    if (item.kind == "bag") {
+        int empty_bag = -1;
+        for (int i = 0; i < EXTRA_BAG_SLOTS; ++i) {
+            if (!m_bag_slots[static_cast<size_t>(i)].valid) { empty_bag = i; break; }
+        }
+        if (empty_bag == -1) {
+            push_toast("Все 8 слотов сумок уже заняты!");
+            return;
+        }
+        m_bag_slots[static_cast<size_t>(empty_bag)] = item;
+        item.valid = false;
+        sync_inventory_size();
+        if (m_audio) m_audio->play_loot();
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "Надета сумка +%d яч. (всего %d)", m_bag_slots[static_cast<size_t>(empty_bag)].bag_capacity, get_inventory_capacity());
+        push_toast(buf);
+        return;
+    }
+
+    auto it_eq = m_equipped_gear.find(item.slot);
+    if (it_eq == m_equipped_gear.end()) return;
+    Item prev = it_eq->second;
+    it_eq->second = item;
+    m_inventory[static_cast<size_t>(inv_idx)] = prev;
+    if (m_audio) m_audio->play_ui_click();
+    m_char_equip_anim_req = true;
+    apply_player_stats(false);
+    summon_squad();
+}
+
+void GameWorld::unequip_gear(const std::string& slot_id) {
+    auto it = m_equipped_gear.find(slot_id);
+    if (it == m_equipped_gear.end() || !it->second.valid) return;
+    if (!add_item_to_inventory(it->second)) {
+        push_toast("Нет свободного места в сумках!");
+        return;
+    }
+    it->second.valid = false;
+    if (m_audio) m_audio->play_ui_click();
+    apply_player_stats(false);
+    summon_squad();
+}
+
+void GameWorld::unequip_bag(int bag_idx) {
+    if (bag_idx < 0 || bag_idx >= EXTRA_BAG_SLOTS) return;
+    Item& b = m_bag_slots[static_cast<size_t>(bag_idx)];
+    if (!b.valid) return;
+    const int new_cap = get_inventory_capacity() - b.bag_capacity;
+    std::vector<Item> non_empty;
+    for (const auto& it : m_inventory) {
+        if (it.valid) non_empty.push_back(it);
+    }
+    if (static_cast<int>(non_empty.size()) >= new_cap) {
+        push_toast("Освободите место, чтобы снять эту сумку!");
+        return;
+    }
+    Item removed = b;
+    b.valid = false;
+    m_inventory.clear();
+    for (const auto& it : non_empty) m_inventory.push_back(it);
+    m_inventory.push_back(removed);
+    sync_inventory_size();
+    if (m_audio) m_audio->play_ui_click();
+}
+
+void GameWorld::sell_item(int inv_idx) {
+    if (inv_idx < 0 || inv_idx >= static_cast<int>(m_inventory.size())) return;
+    Item& it = m_inventory[static_cast<size_t>(inv_idx)];
+    if (!it.valid) return;
+    const int val = std::max(1, it.gold_value);
+    m_player_gold += val;
+    const std::string nm = it.name;
+    it.valid = false;
+    if (m_audio) m_audio->play_loot();
+    push_toast("Продано: " + nm + " (+" + std::to_string(val) + " зол.)");
+}
+
+void GameWorld::discard_item(int inv_idx) {
+    if (inv_idx < 0 || inv_idx >= static_cast<int>(m_inventory.size())) return;
+    if (!m_inventory[static_cast<size_t>(inv_idx)].valid) return;
+    m_inventory[static_cast<size_t>(inv_idx)].valid = false;
+    if (m_audio) m_audio->play_ui_click();
+}
+
+void GameWorld::buy_merchant_item(int stock_idx) {
+    if (stock_idx < 0 || stock_idx >= static_cast<int>(m_merchant_stock.size())) return;
+    const Item it = m_merchant_stock[static_cast<size_t>(stock_idx)];
+    const int price = std::max(1, it.buy_price);
+    if (m_player_gold < price) {
+        push_toast("Недостаточно золота (" + std::to_string(price) + " зол.)!");
+        return;
+    }
+    if (!add_item_to_inventory(it)) {
+        push_toast("Нет свободного места в сумках!");
+        return;
+    }
+    m_player_gold -= price;
+    m_merchant_stock.erase(m_merchant_stock.begin() + stock_idx);
+    if (m_audio) m_audio->play_loot();
+    push_toast("Куплено: " + it.name + " (-" + std::to_string(price) + " зол.)");
+}
+
+void GameWorld::buy_consumable(const std::string& effect_id) {
+    const Item it = LootSystem::make_consumable(effect_id, 1);
+    const int price = std::max(1, it.buy_price);
+    if (m_player_gold < price) {
+        push_toast("Недостаточно золота (" + std::to_string(price) + " зол.)!");
+        return;
+    }
+    if (!add_item_to_inventory(it)) {
+        push_toast("Нет свободного места в сумках!");
+        return;
+    }
+    m_player_gold -= price;
+    if (m_audio) m_audio->play_loot();
+    push_toast("Куплено: " + it.name + " (-" + std::to_string(price) + " зол.)");
+}
+
+void GameWorld::refresh_merchant() {
+    const int cost = 15;
+    if (m_player_gold < cost) {
+        push_toast("Нужно 15 золота для обновления лавки!");
+        return;
+    }
+    m_player_gold -= cost;
+    m_merchant_stock = LootSystem::generate_merchant_stock(m_player_level);
+    if (m_audio) m_audio->play_ui_click();
+    push_toast("Ассортимент лавки обновлён (-15 зол.)");
+}
+
+void GameWorld::upgrade_equipped(const std::string& slot_id) {
+    auto it = m_equipped_gear.find(slot_id);
+    if (it == m_equipped_gear.end() || !it->second.valid) return;
+    if (it->second.upgrade_level >= 3) {
+        push_toast("Предмет уже улучшен до максимума (+3)!");
+        return;
+    }
+    const int cost = LootSystem::get_upgrade_cost(it->second);
+    if (m_player_gold < cost) {
+        push_toast("Недостаточно золота для заточки (" + std::to_string(cost) + " зол.)!");
+        return;
+    }
+    m_player_gold -= cost;
+    LootSystem::apply_upgrade_to_item(it->second);
+    if (m_audio) m_audio->play_level_up();
+    apply_player_stats(false);
+    summon_squad();
+    push_toast("Улучшено: " + it->second.name + " (-" + std::to_string(cost) + " зол.)");
+}
+
+void GameWorld::sell_all_junk() {
+    int gained = 0;
+    int cnt = 0;
+    for (auto& it : m_inventory) {
+        if (it.valid && it.kind == "equipment" && (it.rarity == "poor" || it.rarity == "common")) {
+            gained += std::max(1, it.gold_value);
+            it.valid = false;
+            cnt += 1;
+        }
+    }
+    if (cnt == 0) {
+        push_toast("В сумках нет серых/белых вещей для продажи");
+        return;
+    }
+    m_player_gold += gained;
+    if (m_audio) m_audio->play_loot();
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "Продано %d вещей (+%d зол.)", cnt, gained);
+    push_toast(buf);
+}
+
+void GameWorld::set_auto_loot(bool enabled) {
+    m_auto_loot_enabled = enabled;
+    if (m_audio) m_audio->play_ui_click();
+}
+
+void GameWorld::apply_graphics_settings(float render_dist, bool shadows_on, int fps_limit) {
+    (void)shadows_on;
+    (void)fps_limit;
+    m_render_distance = clampf(render_dist, 48.0f, 160.0f);
+    if (m_camera) m_camera->setFarValue(m_render_distance);
+    if (m_driver) {
+        m_driver->setFog(
+            irr::video::SColor(255, 86, 112, 132),
+            irr::video::EFT_FOG_LINEAR,
+            std::max(24.0f, m_render_distance - 26.0f),
+            m_render_distance,
+            0.015f,
+            false,
+            false
+        );
+    }
+}
+
+float GameWorld::get_ability_cooldown(const std::string& id) const {
+    if (id == "blue_skull") return m_skull_cd;
+    if (id == "bone_blast") return m_nova_cd;
+    if (id == "bone_shield") return m_shield_cd;
+    if (id == "dark_heal") return m_heal_cd;
+    if (id == "recall_sanctuary") return m_recall_cd;
+    return 0.0f;
+}
+
+float GameWorld::get_ability_max_cooldown(const std::string& id) const {
+    if (id == "blue_skull") return 0.6f;
+    if (id == "bone_blast") return std::max(2.5f, 6.0f - m_nova_cd_reduction);
+    if (id == "bone_shield") return 12.0f;
+    if (id == "dark_heal") return 8.0f;
+    if (id == "recall_sanctuary") return 8.0f;
+    return 0.0f;
+}
+
+const EnemyUnit* GameWorld::get_selected_target() const {
+    if (m_selected_enemy_idx >= 0 && m_selected_enemy_idx < static_cast<int>(m_enemies.size())) {
+        return &m_enemies[static_cast<size_t>(m_selected_enemy_idx)];
+    }
+    return nullptr;
+}
+
+std::vector<std::string> GameWorld::consume_pending_toasts() {
+    auto out = std::move(m_pending_toasts);
+    m_pending_toasts.clear();
+    return out;
+}
+
+bool GameWorld::pop_shop_open_request() {
+    const bool r = m_shop_open_req;
+    m_shop_open_req = false;
+    return r;
+}
+
+bool GameWorld::pop_char_equip_anim_trigger() {
+    const bool r = m_char_equip_anim_req;
+    m_char_equip_anim_req = false;
+    return r;
+}
+
+void GameWorld::push_toast(const std::string& text) {
+    m_pending_toasts.push_back(text);
+}
+
+void GameWorld::push_log(const std::string& text, const std::string& cat) {
+    m_chat_log.push_back({text, cat});
+    while (m_chat_log.size() > 36) m_chat_log.pop_front();
+}
+
+void GameWorld::resolve_cylinder_collisions(float& x, float& z, float actor_radius) const {
+    const int32_t cx = static_cast<int32_t>(std::floor(x / 16.0f));
+    const int32_t cz = static_cast<int32_t>(std::floor(z / 16.0f));
+    for (int32_t dz = -1; dz <= 1; ++dz) {
+        for (int32_t dx = -1; dx <= 1; ++dx) {
+            const int64_t key = (static_cast<int64_t>(cx + dx) << 32) | static_cast<uint32_t>(cz + dz);
+            auto it = m_collider_grid.find(key);
+            if (it == m_collider_grid.end()) continue;
+            for (uint32_t cid : it->second) {
+                const CylinderCollider& col = m_colliders[cid];
+                const float vx = x - col.x;
+                const float vz = z - col.z;
+                const float min_d = col.radius + actor_radius;
+                const float d_sq = vx * vx + vz * vz;
+                if (d_sq < min_d * min_d && d_sq > 0.00001f) {
+                    const float d = std::sqrt(d_sq);
+                    const float push = (min_d - d) / d;
+                    x += vx * push;
+                    z += vz * push;
+                }
+            }
+        }
+    }
+}
+
+int GameWorld::nearest_enemy_within(const irr::core::vector3df& origin, float max_dist) const {
+    int best = -1;
+    float best_d_sq = max_dist * max_dist;
+    for (int idx : m_active_enemy_indices) {
+        const EnemyUnit& e = m_enemies[static_cast<size_t>(idx)];
+        if (e.dead || e.is_culled) continue;
+        const float d_sq = origin.getDistanceFromSQ(e.pos);
+        if (d_sq < best_d_sq) {
+            best_d_sq = d_sq;
+            best = idx;
+        }
+    }
+    return best;
+}
+
+void GameWorld::spawn_pulse_ring(const irr::core::vector3df& center, irr::video::SColor col, float max_radius) {
+    if (!m_smgr) return;
+    irr::video::SColor c = col;
+    c.setAlpha(210);
+    irr::scene::IMesh* rm = create_torus_mesh(0.82f, 1.0f, 24, 6, c, true);
+    rm->getMeshBuffer(0)->getMaterial().MaterialType = irr::video::EMT_TRANSPARENT_VERTEX_ALPHA;
+    auto* node = m_smgr->addMeshSceneNode(rm);
+    rm->drop();
+    if (!node) return;
+    const float gy = WorldData::ground_height_at(center.X, center.Z);
+    node->setPosition(irr::core::vector3df(center.X, gy + 0.12f, center.Z));
+    node->setScale(irr::core::vector3df(0.3f, 0.15f, 0.3f));
+    m_pulse_rings.push_back({node, 0.0f, 0.48f, max_radius, col});
+}
+
+void GameWorld::spawn_blue_skull_proj(int target_enemy_idx, const irr::core::vector3df& target_pos, float dmg) {
+    if (!m_smgr) return;
+    auto* root = m_smgr->addEmptySceneNode();
+    irr::scene::IMesh* cran = create_sphere_mesh(0.28f, 10, color_f(0.88f, 0.95f, 1.0f), true);
+    m_smgr->addMeshSceneNode(cran, root);
+    cran->drop();
+
+    irr::scene::IMesh* eye_m = create_sphere_mesh(0.06f, 6, color_f(0.22f, 0.78f, 1.0f), true);
+    if (auto* el = m_smgr->addMeshSceneNode(eye_m, root)) el->setPosition(irr::core::vector3df(-0.10f, 0.04f, 0.25f));
+    if (auto* er = m_smgr->addMeshSceneNode(eye_m, root)) er->setPosition(irr::core::vector3df(0.10f, 0.04f, 0.25f));
+    eye_m->drop();
+
+    irr::scene::IMesh* flame = create_cylinder_mesh(0.02f, 0.26f, 0.95f, 10, color_f(0.15f, 0.65f, 1.0f, 0.78f), true);
+    flame->getMeshBuffer(0)->getMaterial().MaterialType = irr::video::EMT_TRANSPARENT_VERTEX_ALPHA;
+    if (auto* tn = m_smgr->addMeshSceneNode(flame, root)) {
+        tn->setRotation(irr::core::vector3df(90.0f, 0.0f, 0.0f));
+        tn->setPosition(irr::core::vector3df(0.0f, 0.0f, -0.48f));
+    }
+    flame->drop();
+
+    const irr::core::vector3df sp = m_player_pos + irr::core::vector3df(0.0f, 1.35f, 0.0f);
+    const irr::core::vector3df ep = target_pos + irr::core::vector3df(0.0f, 1.0f, 0.0f);
+    root->setPosition(sp);
+    const irr::core::vector3df dir = ep - sp;
+    if (dir.getLengthSQ() > 0.001f) {
+        root->setRotation(irr::core::vector3df(0.0f, std::atan2(dir.X, dir.Z) * (180.0f / PI_F), 0.0f));
+    }
+
+    const float dur = clampf(sp.getDistanceFrom(ep) / 22.0f, 0.12f, 0.75f);
+    m_projectiles.push_back({root, sp, ep, 0.0f, dur, 0, target_enemy_idx, -1, false, dmg});
+}
+
+void GameWorld::spawn_minion_proj(const irr::core::vector3df& start, const irr::core::vector3df& end, irr::video::SColor col, bool is_bolt, int target_enemy_idx, float dmg) {
+    if (!m_smgr) return;
+    irr::scene::IMesh* pm = is_bolt
+        ? create_cylinder_mesh(0.03f, 0.03f, 0.65f, 8, col, true)
+        : create_sphere_mesh(0.16f, 8, col, true);
+    auto* node = m_smgr->addMeshSceneNode(pm);
+    pm->drop();
+    if (!node) return;
+    node->setPosition(start);
+    if (is_bolt) {
+        const irr::core::vector3df d = end - start;
+        if (d.getLengthSQ() > 0.001f) {
+            node->setRotation(irr::core::vector3df(90.0f, std::atan2(d.X, d.Z) * (180.0f / PI_F), 0.0f));
+        }
+    }
+    const float dur = clampf(start.getDistanceFrom(end) / (is_bolt ? 24.0f : 18.0f), 0.10f, 0.75f);
+    m_projectiles.push_back({node, start, end, 0.0f, dur, 1, target_enemy_idx, -1, false, dmg});
+}
+
+void GameWorld::spawn_enemy_orb(const irr::core::vector3df& start, const irr::core::vector3df& end, int target_kind, int target_minion_idx, float dmg) {
+    if (!m_smgr) return;
+    irr::scene::IMesh* pm = create_sphere_mesh(0.22f, 8, color_f(0.96f, 0.25f, 0.37f), true);
+    auto* node = m_smgr->addMeshSceneNode(pm);
+    pm->drop();
+    if (!node) return;
+    node->setPosition(start);
+    const float dur = clampf(start.getDistanceFrom(end) / 16.0f, 0.15f, 0.8f);
+    m_projectiles.push_back({node, start, end, 0.0f, dur, 2, -1, target_minion_idx, (target_kind == 1), dmg});
+}
+
+irr::scene::IMesh* GameWorld::create_torus_mesh(float inner_r, float outer_r, int rings, int segs, irr::video::SColor col, bool unlit) {
+    auto* buf = new irr::scene::SMeshBuffer();
+    const float mid_r = (inner_r + outer_r) * 0.5f;
+    const float tube_r = std::max(0.01f, (outer_r - inner_r) * 0.5f);
+    const int stride = segs + 1;
+    for (int i = 0; i <= rings; ++i) {
+        const float u = (static_cast<float>(i % rings) / static_cast<float>(rings)) * TAU_F;
+        const float cu = std::cos(u);
+        const float su = std::sin(u);
+        for (int j = 0; j < stride; ++j) {
+            const float v = (static_cast<float>(j % segs) / static_cast<float>(segs)) * TAU_F;
+            const float cv = std::cos(v);
+            const float sv = std::sin(v);
+            const float r = mid_r + tube_r * cv;
+            const irr::core::vector3df pos(cu * r, tube_r * sv, su * r);
+            irr::core::vector3df nrm(cu * cv, sv, su * cv);
+            nrm.normalize();
+            buf->Vertices.push_back(irr::video::S3DVertex(pos, nrm, col, irr::core::vector2df(0, 0)));
+        }
+    }
+    for (int i = 0; i < rings; ++i) {
+        for (int j = 0; j < segs; ++j) {
+            const irr::u16 a = static_cast<irr::u16>(i * stride + j);
+            const irr::u16 b = static_cast<irr::u16>((i + 1) * stride + j);
+            const irr::u16 c = static_cast<irr::u16>((i + 1) * stride + j + 1);
+            const irr::u16 d = static_cast<irr::u16>(i * stride + j + 1);
+            buf->Indices.push_back(a); buf->Indices.push_back(b); buf->Indices.push_back(d);
+            buf->Indices.push_back(b); buf->Indices.push_back(c); buf->Indices.push_back(d);
+        }
+    }
+    buf->recalculateBoundingBox();
+    buf->Material.Lighting = !unlit;
+    buf->Material.BackfaceCulling = false;
+    buf->Material.ColorMaterial = irr::video::ECM_DIFFUSE_AND_AMBIENT;
+    if (col.getAlpha() < 250) buf->Material.MaterialType = irr::video::EMT_TRANSPARENT_VERTEX_ALPHA;
+
+    auto* mesh = new irr::scene::SMesh();
+    mesh->addMeshBuffer(buf);
+    mesh->recalculateBoundingBox();
+    mesh->setHardwareMappingHint(irr::scene::EHM_STATIC);
+    buf->drop();
+    return mesh;
+}
+
+irr::scene::IMesh* GameWorld::create_cylinder_mesh(float top_r, float bot_r, float height, int segs, irr::video::SColor col, bool unlit) {
+    auto* buf = new irr::scene::SMeshBuffer();
+    const float hy = height * 0.5f;
+    for (int i = 0; i <= segs; ++i) {
+        const float a = (static_cast<float>(i % segs) / static_cast<float>(segs)) * TAU_F;
+        const float cs = std::cos(a);
+        const float sn = std::sin(a);
+        buf->Vertices.push_back(irr::video::S3DVertex(cs * top_r, hy, sn * top_r, cs, 0, sn, col, 0, 0));
+        buf->Vertices.push_back(irr::video::S3DVertex(cs * bot_r, -hy, sn * bot_r, cs, 0, sn, col, 0, 1));
+    }
+    for (int i = 0; i < segs; ++i) {
+        const irr::u16 t0 = static_cast<irr::u16>(i * 2);
+        const irr::u16 b0 = static_cast<irr::u16>(i * 2 + 1);
+        const irr::u16 t1 = static_cast<irr::u16>(i * 2 + 2);
+        const irr::u16 b1 = static_cast<irr::u16>(i * 2 + 3);
+        buf->Indices.push_back(t0); buf->Indices.push_back(t1); buf->Indices.push_back(b0);
+        buf->Indices.push_back(b0); buf->Indices.push_back(t1); buf->Indices.push_back(b1);
+    }
+    // Top & bottom caps
+    const irr::u16 tc = static_cast<irr::u16>(buf->Vertices.size());
+    buf->Vertices.push_back(irr::video::S3DVertex(0, hy, 0, 0, 1, 0, col, 0.5f, 0.5f));
+    const irr::u16 bc = static_cast<irr::u16>(buf->Vertices.size());
+    buf->Vertices.push_back(irr::video::S3DVertex(0, -hy, 0, 0, -1, 0, col, 0.5f, 0.5f));
+    for (int i = 0; i < segs; ++i) {
+        buf->Indices.push_back(tc); buf->Indices.push_back(static_cast<irr::u16>(i * 2 + 2)); buf->Indices.push_back(static_cast<irr::u16>(i * 2));
+        buf->Indices.push_back(bc); buf->Indices.push_back(static_cast<irr::u16>(i * 2 + 1)); buf->Indices.push_back(static_cast<irr::u16>(i * 2 + 3));
+    }
+    buf->recalculateBoundingBox();
+    buf->Material.Lighting = !unlit;
+    buf->Material.BackfaceCulling = false;
+    buf->Material.ColorMaterial = irr::video::ECM_DIFFUSE_AND_AMBIENT;
+    if (col.getAlpha() < 250) buf->Material.MaterialType = irr::video::EMT_TRANSPARENT_VERTEX_ALPHA;
+
+    auto* mesh = new irr::scene::SMesh();
+    mesh->addMeshBuffer(buf);
+    mesh->recalculateBoundingBox();
+    mesh->setHardwareMappingHint(irr::scene::EHM_STATIC);
+    buf->drop();
+    return mesh;
+}
+
+irr::scene::IMesh* GameWorld::create_sphere_mesh(float radius, int poly, irr::video::SColor col, bool unlit) {
+    if (!m_smgr) return new irr::scene::SMesh();
+    irr::scene::IMesh* sm = m_smgr->getGeometryCreator()->createSphereMesh(radius, static_cast<irr::u32>(poly), static_cast<irr::u32>(poly));
+    m_smgr->getMeshManipulator()->setVertexColors(sm, col);
+    for (irr::u32 b = 0; b < sm->getMeshBufferCount(); ++b) {
+        auto& mt = sm->getMeshBuffer(b)->getMaterial();
+        mt.Lighting = !unlit;
+        mt.ColorMaterial = irr::video::ECM_DIFFUSE_AND_AMBIENT;
+        if (col.getAlpha() < 250) mt.MaterialType = irr::video::EMT_TRANSPARENT_VERTEX_ALPHA;
+    }
+    sm->setHardwareMappingHint(irr::scene::EHM_STATIC);
+    return sm;
+}
+
+irr::scene::IMesh* GameWorld::create_box_mesh(const irr::core::vector3df& sz, irr::video::SColor col, bool unlit) {
+    if (!m_smgr) return new irr::scene::SMesh();
+    irr::scene::IMesh* bm = m_smgr->getGeometryCreator()->createCubeMesh(sz);
+    m_smgr->getMeshManipulator()->setVertexColors(bm, col);
+    for (irr::u32 b = 0; b < bm->getMeshBufferCount(); ++b) {
+        auto& mt = bm->getMeshBuffer(b)->getMaterial();
+        mt.Lighting = !unlit;
+        mt.ColorMaterial = irr::video::ECM_DIFFUSE_AND_AMBIENT;
+        if (col.getAlpha() < 250) mt.MaterialType = irr::video::EMT_TRANSPARENT_VERTEX_ALPHA;
+    }
+    bm->setHardwareMappingHint(irr::scene::EHM_STATIC);
+    return bm;
+}
+
+} // namespace necro

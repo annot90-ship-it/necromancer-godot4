@@ -1,0 +1,2623 @@
+#include "GameHUD.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <ctime>
+#include <sstream>
+
+namespace necro {
+
+namespace {
+
+inline int clamp_i(int v, int lo, int hi) {
+    return (v < lo) ? lo : ((v > hi) ? hi : v);
+}
+
+inline irr::core::recti make_rect(int x, int y, int w, int h) {
+    return irr::core::recti(x, y, x + w, y + h);
+}
+
+inline bool pt_in_rect(int x, int y, const irr::core::recti& r) {
+    return x >= r.UpperLeftCorner.X && x < r.LowerRightCorner.X &&
+           y >= r.UpperLeftCorner.Y && y < r.LowerRightCorner.Y;
+}
+
+inline irr::video::SColor lighten_col(irr::video::SColor c, float amt) {
+    auto ch = [&](irr::u32 v) -> irr::u32 {
+        return static_cast<irr::u32>(clampi(static_cast<int>(std::lround(lerpf(static_cast<float>(v), 255.0f, amt))), 0, 255));
+    };
+    return irr::video::SColor(c.getAlpha(), ch(c.getRed()), ch(c.getGreen()), ch(c.getBlue()));
+}
+
+inline irr::video::SColor darken_col(irr::video::SColor c, float amt) {
+    auto ch = [&](irr::u32 v) -> irr::u32 {
+        return static_cast<irr::u32>(clampi(static_cast<int>(std::lround(static_cast<float>(v) * (1.0f - amt))), 0, 255));
+    };
+    return irr::video::SColor(c.getAlpha(), ch(c.getRed()), ch(c.getGreen()), ch(c.getBlue()));
+}
+
+inline std::vector<std::string> split_lines(const std::string& s) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    while (start <= s.size()) {
+        size_t pos = s.find('\n', start);
+        if (pos == std::string::npos) {
+            out.push_back(s.substr(start));
+            break;
+        }
+        out.push_back(s.substr(start, pos - start));
+        start = pos + 1;
+    }
+    return out;
+}
+
+inline std::string replace_newlines(std::string s, const std::string& rep) {
+    size_t pos = 0;
+    while ((pos = s.find('\n', pos)) != std::string::npos) {
+        s.replace(pos, 1, rep);
+        pos += rep.size();
+    }
+    return s;
+}
+
+class PixelCanvas32 {
+public:
+    int w = 32;
+    int h = 32;
+    std::vector<irr::video::SColor> px;
+
+    PixelCanvas32(int width, int height, irr::video::SColor fill_col)
+        : w(width), h(height), px(static_cast<size_t>(width) * static_cast<size_t>(height), fill_col) {}
+
+    void set_px(int x, int y, irr::video::SColor col) {
+        if (x >= 0 && x < w && y >= 0 && y < h) {
+            px[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] = col;
+        }
+    }
+
+    void set_px_inset(int x, int y, irr::video::SColor col) {
+        if (x >= 1 && x <= w - 2 && y >= 1 && y <= h - 2) {
+            px[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] = col;
+        }
+    }
+
+    void draw_rect(int x0, int y0, int rw, int rh, irr::video::SColor col) {
+        for (int y = y0; y < y0 + rh; ++y) {
+            for (int x = x0; x < x0 + rw; ++x) {
+                set_px_inset(x, y, col);
+            }
+        }
+    }
+
+    void draw_circle(int cx, int cy, int rad, irr::video::SColor col) {
+        const int r2 = rad * rad;
+        for (int y = cy - rad; y <= cy + rad; ++y) {
+            for (int x = cx - rad; x <= cx + rad; ++x) {
+                if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r2) {
+                    set_px_inset(x, y, col);
+                }
+            }
+        }
+    }
+
+    void draw_line(int x0, int y0, int x1, int y1, irr::video::SColor col) {
+        const int steps = std::max(1, std::max(std::abs(x1 - x0), std::abs(y1 - y0)));
+        for (int i = 0; i <= steps; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(steps);
+            set_px_inset(
+                static_cast<int>(std::lround(lerpf(static_cast<float>(x0), static_cast<float>(x1), t))),
+                static_cast<int>(std::lround(lerpf(static_cast<float>(y0), static_cast<float>(y1), t))),
+                col
+            );
+        }
+    }
+
+    void draw_bg_vignette(irr::video::SColor accent, float base_r = 0.07f, float base_g = 0.09f, float base_b = 0.14f) {
+        const float ar = static_cast<float>(accent.getRed()) / 255.0f;
+        const float ag = static_cast<float>(accent.getGreen()) / 255.0f;
+        const float ab = static_cast<float>(accent.getBlue()) / 255.0f;
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                if (x == 0 || y == 0 || x == w - 1 || y == h - 1) {
+                    set_px(x, y, color_f(ar * 0.65f, ag * 0.65f, ab * 0.65f, 1.0f));
+                } else {
+                    const float dx = static_cast<float>(x - w / 2) / static_cast<float>(w / 2);
+                    const float dy = static_cast<float>(y - h / 2) / static_cast<float>(h / 2);
+                    const float d = std::sqrt(dx * dx + dy * dy);
+                    const float glow = std::max(0.0f, 1.0f - d * 0.85f) * 0.22f;
+                    set_px(x, y, color_f(base_r + ar * glow, base_g + ag * glow, base_b + ab * glow, 1.0f));
+                }
+            }
+        }
+    }
+
+    irr::video::ITexture* upload(irr::video::IVideoDriver* driver, const std::string& name) const {
+        if (!driver) return nullptr;
+        const bool old_mip = driver->getTextureCreationFlag(irr::video::ETCF_CREATE_MIP_MAPS);
+        driver->setTextureCreationFlag(irr::video::ETCF_CREATE_MIP_MAPS, false);
+        irr::video::ITexture* tex = driver->addTexture(
+            irr::core::dimension2du(static_cast<irr::u32>(w), static_cast<irr::u32>(h)),
+            name.c_str(),
+            irr::video::ECF_A8R8G8B8
+        );
+        driver->setTextureCreationFlag(irr::video::ETCF_CREATE_MIP_MAPS, old_mip);
+        if (tex) {
+            void* dst = tex->lock(irr::video::ETLM_WRITE_ONLY);
+            if (dst) {
+                const irr::u32 pitch = tex->getPitch() / 4;
+                auto* out = static_cast<irr::u32*>(dst);
+                for (int y = 0; y < h; ++y) {
+                    for (int x = 0; x < w; ++x) {
+                        out[static_cast<size_t>(y) * pitch + static_cast<size_t>(x)] =
+                            px[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)].color;
+                    }
+                }
+                tex->unlock();
+            }
+        }
+        return tex;
+    }
+};
+
+} // namespace
+
+const std::unordered_map<std::string, ActionAbilityDef>& GameHUD::action_defs() {
+    static const std::unordered_map<std::string, ActionAbilityDef> defs = {
+        {"summon_minion", {"summon_minion", "Скелет", "Призыв скелета", "12", "", color_f(0.18f, 0.83f, 0.75f),
+            "Призывает скелетов-воинов ближнего боя до лимита отряда."}},
+        {"summon_tank", {"summon_tank", "Танк", "Костяной страж", "18", "", color_f(0.22f, 0.74f, 0.97f),
+            "Призывает бронированного танка (открывается в талантах)."}},
+        {"summon_mage", {"summon_mage", "Маг", "Маг Плети", "16", "", color_f(0.75f, 0.52f, 0.99f),
+            "Призывает скелета-мага дальнего боя (открывается в талантах)."}},
+        {"summon_crossbow", {"summon_crossbow", "Арбалет", "Костяной стрелок", "16", "", color_f(0.20f, 0.83f, 0.60f),
+            "Призывает арбалетчика (открывается в талантах)."}},
+        {"summon_squad", {"summon_squad", "Отряд", "Восстановить строй", "0", "", color_f(0.08f, 0.72f, 0.65f),
+            "Мгновенно восполняет всю армию нежити до текущих лимитов."}},
+        {"blue_skull", {"blue_skull", "Череп", "Синий череп", "12", "blue_skull", color_f(0.22f, 0.74f, 0.97f),
+            "Выпускает череп ледяного пламени в ближайшую цель."}},
+        {"bone_blast", {"bone_blast", "Взрыв", "Костяной взрыв", "26", "bone_blast", color_f(0.51f, 0.55f, 0.97f),
+            "Кольцо костяных шипов: наносит урон по области и замедляет."}},
+        {"bone_shield", {"bone_shield", "Щит", "Костяной щит", "18", "bone_shield", color_f(0.80f, 0.84f, 0.90f),
+            "Снижает входящий урон и ускоряет бег (нужен талант)."}},
+        {"dark_heal", {"dark_heal", "Лечение", "Тёмное лечение", "22", "dark_heal", color_f(0.29f, 0.87f, 0.50f),
+            "Исцеляет некроманта и всю армию нежити."}},
+        {"recall_sanctuary", {"recall_sanctuary", "Портал", "Возврат в Святилище", "0", "recall_sanctuary", color_f(0.96f, 0.72f, 0.24f),
+            "Переносит некроманта и армию обратно в Святилище."}}
+    };
+    return defs;
+}
+
+GameHUD::GameHUD(irr::IrrlichtDevice* device, GameWorld* world, AudioSystem* audio)
+    : m_device(device), m_world(world), m_audio(audio) {
+    if (m_device) {
+        m_driver = m_device->getVideoDriver();
+        m_smgr = m_device->getSceneManager();
+    }
+    m_slot_abilities = {
+        "summon_minion", "summon_tank", "summon_mage", "summon_crossbow", "summon_squad",
+        "blue_skull", "bone_blast", "bone_shield", "dark_heal", "recall_sanctuary"
+    };
+    reset_default_keybinds();
+}
+
+GameHUD::~GameHUD() = default;
+
+void GameHUD::reset_default_keybinds() {
+    m_keybinds = KeyBindings{};
+}
+
+void GameHUD::init() {
+    load_fonts();
+    build_static_textures();
+}
+
+void GameHUD::load_fonts() {
+    if (!m_device) return;
+    irr::gui::IGUIEnvironment* guienv = m_device->getGUIEnvironment();
+    if (!guienv) return;
+    m_font_11 = guienv->getFont("assets/ui/font/font_ru_11.xml");
+    m_font_14 = guienv->getFont("assets/ui/font/font_ru_14.xml");
+    m_font_18 = guienv->getFont("assets/ui/font/font_ru_18.xml");
+    irr::gui::IGUIFont* builtin = guienv->getBuiltInFont();
+    if (!m_font_14) m_font_14 = builtin;
+    if (!m_font_11) m_font_11 = m_font_14;
+    if (!m_font_18) m_font_18 = m_font_14;
+}
+
+void GameHUD::build_static_textures() {
+    get_portrait_texture("necro");
+    get_portrait_texture("lich");
+    get_portrait_texture("enemy");
+    get_portrait_texture("boss");
+    get_endcap_texture(false);
+    get_endcap_texture(true);
+    get_talent_backdrop_texture();
+}
+
+irr::video::ITexture* GameHUD::get_portrait_texture(const std::string& kind) {
+    const std::string key = "portrait_" + kind;
+    auto it = m_tex_cache.find(key);
+    if (it != m_tex_cache.end()) return it->second;
+
+    const int sz = 64;
+    PixelCanvas32 cv(sz, sz, irr::video::SColor(0, 0, 0, 0));
+    const bool is_lich = (kind == "lich");
+    const bool is_enemy = (kind == "enemy");
+    const bool is_boss = (kind == "boss");
+
+    for (int py = 0; py < sz; ++py) {
+        for (int px = 0; px < sz; ++px) {
+            const float dx = (static_cast<float>(px) - 31.5f) / 31.0f;
+            const float dy = (static_cast<float>(py) - 31.5f) / 31.0f;
+            const float d = std::sqrt(dx * dx + dy * dy);
+            if (d > 1.0f) continue;
+
+            irr::video::SColor bg = color_f(0.11f, 0.09f, 0.17f, 1.0f);
+            if (is_lich) bg = color_f(0.08f, 0.11f, 0.20f, 1.0f);
+            else if (is_enemy) bg = color_f(0.18f, 0.06f, 0.06f, 1.0f);
+            else if (is_boss) bg = color_f(0.24f, 0.07f, 0.04f, 1.0f);
+
+            const float grad = clampf(1.0f - d * 0.75f, 0.0f, 1.0f);
+            bg = lighten_col(bg, grad * 0.18f);
+
+            if (is_enemy || is_boss) {
+                if (is_boss && dy < -0.15f && std::abs(dx) > 0.34f && std::abs(dx) < 0.72f && dy > -0.82f) {
+                    bg = color_f(0.68f, 0.56f, 0.36f, 1.0f);
+                }
+                const float f_dx = dx / 0.40f;
+                const float f_dy = (dy + 0.02f) / 0.44f;
+                if (f_dx * f_dx + f_dy * f_dy < 1.0f) {
+                    bg = is_enemy ? color_f(0.56f, 0.36f, 0.28f, 1.0f) : color_f(0.42f, 0.20f, 0.16f, 1.0f);
+                }
+                if (std::abs(dx) < 0.22f && dy > 0.14f && dy < 0.30f) {
+                    bg = color_f(0.14f, 0.04f, 0.05f, 1.0f);
+                    if ((static_cast<int>((dx + 0.22f) * 28.0f) % 2 == 0) && dy < 0.22f) {
+                        bg = color_f(0.92f, 0.88f, 0.78f, 1.0f);
+                    }
+                }
+                const float e1 = (dx + 0.15f) * (dx + 0.15f) + (dy + 0.08f) * (dy + 0.08f);
+                const float e2 = (dx - 0.15f) * (dx - 0.15f) + (dy + 0.08f) * (dy + 0.08f);
+                if (e1 < 0.0065f || e2 < 0.0065f) {
+                    bg = is_boss ? color_f(1.0f, 0.78f, 0.22f, 1.0f) : color_f(1.0f, 0.28f, 0.18f, 1.0f);
+                }
+            } else {
+                if (dy > -0.68f && std::abs(dx) < (0.64f - std::max(0.0f, -dy) * 0.35f)) {
+                    bg = is_lich ? color_f(0.14f, 0.17f, 0.25f, 1.0f) : color_f(0.22f, 0.14f, 0.30f, 1.0f);
+                }
+                const float f_dx = dx / 0.34f;
+                const float f_dy = (dy + 0.06f) / 0.40f;
+                if (f_dx * f_dx + f_dy * f_dy < 1.0f) {
+                    bg = is_lich ? color_f(0.68f, 0.74f, 0.82f, 1.0f) : color_f(0.45f, 0.44f, 0.56f, 1.0f);
+                }
+                const float e1 = (dx + 0.13f) * (dx + 0.13f) + (dy + 0.06f) * (dy + 0.06f);
+                const float e2 = (dx - 0.13f) * (dx - 0.13f) + (dy + 0.06f) * (dy + 0.06f);
+                if (e1 < 0.0055f || e2 < 0.0055f) {
+                    bg = is_lich ? color_f(0.32f, 0.88f, 1.0f, 1.0f) : color_f(0.76f, 0.46f, 1.0f, 1.0f);
+                }
+            }
+
+            if (d > 0.90f) {
+                bg = is_boss ? color_f(0.94f, 0.72f, 0.24f, 1.0f)
+                             : (is_enemy ? color_f(0.82f, 0.28f, 0.24f, 1.0f) : color_f(0.84f, 0.66f, 0.28f, 1.0f));
+            }
+            cv.set_px(px, py, bg);
+        }
+    }
+    irr::video::ITexture* tex = cv.upload(m_driver, key);
+    m_tex_cache[key] = tex;
+    return tex;
+}
+
+irr::video::ITexture* GameHUD::get_endcap_texture(bool right_side) {
+    const std::string key = std::string("endcap_") + (right_side ? "r" : "l");
+    auto it = m_tex_cache.find(key);
+    if (it != m_tex_cache.end()) return it->second;
+
+    const int w = 44, h = 64;
+    PixelCanvas32 cv(w, h, irr::video::SColor(0, 0, 0, 0));
+    for (int py = 0; py < h; ++py) {
+        const float fy = static_cast<float>(py) / static_cast<float>(h);
+        for (int px = 0; px < w; ++px) {
+            float fx = static_cast<float>(px) / static_cast<float>(w);
+            const float eff_px = right_side ? static_cast<float>(w - 1 - px) : static_cast<float>(px);
+            if (right_side) fx = 1.0f - fx;
+            const float edge_x = 0.16f + (1.0f - fy) * 0.28f + std::sin(fy * PI_F * 2.5f) * 0.08f;
+            if (py >= 6 && eff_px >= edge_x * static_cast<float>(w)) {
+                const float shade = 0.20f + 0.14f * (1.0f - fy) + ((px % 4 == 0 || py % 6 == 0) ? 0.12f : 0.0f);
+                irr::video::SColor col = color_f(shade, shade * 1.02f, shade * 1.12f, 0.96f);
+                if (eff_px <= edge_x * static_cast<float>(w) + 2.0f || py <= 8 || py >= h - 3) {
+                    col = color_f(0.58f, 0.48f, 0.30f, 0.98f);
+                }
+                const float dx_e = fx - 0.64f;
+                const float dy_e = fy - 0.34f;
+                if (dx_e * dx_e + dy_e * dy_e < 0.005f) {
+                    col = color_f(0.28f, 0.84f, 0.98f, 1.0f);
+                }
+                cv.set_px(px, py, col);
+            }
+        }
+    }
+    irr::video::ITexture* tex = cv.upload(m_driver, key);
+    m_tex_cache[key] = tex;
+    return tex;
+}
+
+irr::video::ITexture* GameHUD::get_talent_backdrop_texture() {
+    const std::string key = "talent_bg_graveyard";
+    auto it = m_tex_cache.find(key);
+    if (it != m_tex_cache.end()) return it->second;
+
+    const int w = 280, h = 225;
+    PixelCanvas32 cv(w, h, color_f(0.04f, 0.07f, 0.12f, 1.0f));
+    const float mx = static_cast<float>(w) * 0.68f;
+    const float my = static_cast<float>(h) * 0.26f;
+    for (int py = 0; py < h; ++py) {
+        const float fy = static_cast<float>(py) / static_cast<float>(h);
+        for (int px = 0; px < w; ++px) {
+            const float fx = static_cast<float>(px) / static_cast<float>(w);
+            irr::video::SColor col = lerp_color(color_f(0.04f, 0.07f, 0.12f, 1.0f), color_f(0.08f, 0.14f, 0.20f, 1.0f), clampf(fy * 1.1f, 0.0f, 1.0f));
+            const float dm = std::hypot(static_cast<float>(px) - mx, static_cast<float>(py) - my);
+            if (dm < 24.0f) {
+                col = lerp_color(col, color_f(0.76f, 0.86f, 0.96f, 1.0f), 0.72f);
+            } else if (dm < 72.0f) {
+                const float halo = std::pow(1.0f - (dm - 24.0f) / 48.0f, 2.0f) * 0.26f;
+                col = lerp_color(col, color_f(0.36f, 0.56f, 0.74f, 1.0f), halo);
+            }
+            const float hill_y = 0.72f + std::sin(fx * 9.0f) * 0.04f + std::cos(fx * 21.0f) * 0.02f;
+            if (fy > hill_y) {
+                col = lerp_color(col, color_f(0.03f, 0.05f, 0.08f, 1.0f), 0.75f);
+            }
+            if (fy > 0.62f && (std::abs(fx - 0.16f) < 0.022f || std::abs(fx - 0.84f) < 0.025f || (fy > 0.68f && std::abs(fx - 0.52f) < 0.018f))) {
+                col = darken_col(col, 0.45f);
+            }
+            cv.set_px(px, py, col);
+        }
+    }
+    irr::video::ITexture* tex = cv.upload(m_driver, key);
+    m_tex_cache[key] = tex;
+    return tex;
+}
+
+irr::video::ITexture* GameHUD::get_item_icon(const std::string& icon_key, irr::video::SColor accent) {
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "item_%s_%08X", icon_key.c_str(), accent.color);
+    const std::string key(buf);
+    auto it = m_tex_cache.find(key);
+    if (it != m_tex_cache.end()) return it->second;
+
+    PixelCanvas32 cv(32, 32, color_f(0.08f, 0.10f, 0.14f, 1.0f));
+    cv.draw_bg_vignette(accent);
+
+    if (icon_key == "staff") {
+        cv.draw_line(7, 25, 22, 10, color_f(0.55f, 0.36f, 0.22f));
+        cv.draw_line(8, 25, 23, 10, color_f(0.42f, 0.26f, 0.15f));
+        cv.draw_circle(23, 9, 4, color_f(0.18f, 0.72f, 0.96f));
+        cv.draw_circle(23, 9, 2, color_f(0.75f, 0.95f, 1.0f));
+        cv.draw_rect(18, 12, 5, 2, color_f(0.85f, 0.72f, 0.30f));
+    } else if (icon_key == "tome" || icon_key == "skull") {
+        cv.draw_rect(8, 7, 16, 18, color_f(0.32f, 0.16f, 0.34f));
+        cv.draw_rect(9, 8, 14, 16, color_f(0.46f, 0.24f, 0.48f));
+        cv.draw_rect(8, 7, 3, 18, color_f(0.82f, 0.66f, 0.28f));
+        cv.draw_circle(17, 15, 4, color_f(0.90f, 0.92f, 0.95f));
+        cv.set_px_inset(15, 14, color_f(0.15f, 0.75f, 0.98f));
+        cv.set_px_inset(19, 14, color_f(0.15f, 0.75f, 0.98f));
+        cv.draw_rect(15, 18, 4, 2, color_f(0.80f, 0.82f, 0.85f));
+    } else if (icon_key == "head") {
+        cv.draw_circle(16, 14, 8, color_f(0.24f, 0.22f, 0.34f));
+        cv.draw_rect(9, 14, 14, 11, color_f(0.24f, 0.22f, 0.34f));
+        cv.draw_circle(16, 15, 5, color_f(0.08f, 0.08f, 0.12f));
+        cv.set_px_inset(14, 15, color_f(0.22f, 0.85f, 0.98f));
+        cv.set_px_inset(18, 15, color_f(0.22f, 0.85f, 0.98f));
+        cv.draw_rect(15, 6, 2, 3, accent);
+    } else if (icon_key == "shoulder") {
+        cv.draw_circle(11, 16, 6, color_f(0.36f, 0.40f, 0.48f));
+        cv.draw_circle(21, 16, 6, color_f(0.36f, 0.40f, 0.48f));
+        cv.draw_line(7, 13, 5, 7, color_f(0.84f, 0.86f, 0.90f));
+        cv.draw_line(25, 13, 27, 7, color_f(0.84f, 0.86f, 0.90f));
+        cv.draw_rect(9, 14, 14, 4, accent);
+    } else if (icon_key == "chest") {
+        cv.draw_rect(8, 8, 16, 17, color_f(0.26f, 0.22f, 0.36f));
+        cv.draw_rect(5, 9, 4, 9, color_f(0.22f, 0.18f, 0.30f));
+        cv.draw_rect(23, 9, 4, 9, color_f(0.22f, 0.18f, 0.30f));
+        cv.draw_rect(14, 9, 4, 15, accent);
+        cv.draw_rect(12, 8, 8, 3, color_f(0.10f, 0.10f, 0.14f));
+    } else if (icon_key == "hands") {
+        cv.draw_rect(9, 11, 12, 13, color_f(0.38f, 0.42f, 0.50f));
+        cv.draw_rect(9, 7, 2, 5, color_f(0.48f, 0.52f, 0.60f));
+        cv.draw_rect(13, 6, 2, 6, color_f(0.48f, 0.52f, 0.60f));
+        cv.draw_rect(17, 6, 2, 6, color_f(0.48f, 0.52f, 0.60f));
+        cv.draw_rect(21, 13, 4, 5, color_f(0.48f, 0.52f, 0.60f));
+        cv.draw_rect(9, 21, 12, 4, accent);
+    } else if (icon_key == "waist") {
+        cv.draw_rect(5, 13, 22, 6, color_f(0.44f, 0.30f, 0.20f));
+        cv.draw_rect(12, 11, 8, 10, color_f(0.85f, 0.70f, 0.28f));
+        cv.draw_rect(14, 13, 4, 6, accent);
+    } else if (icon_key == "legs") {
+        cv.draw_rect(9, 7, 14, 6, color_f(0.28f, 0.30f, 0.40f));
+        cv.draw_rect(9, 13, 5, 13, color_f(0.24f, 0.26f, 0.36f));
+        cv.draw_rect(18, 13, 5, 13, color_f(0.24f, 0.26f, 0.36f));
+        cv.draw_rect(9, 17, 5, 2, accent);
+        cv.draw_rect(18, 17, 5, 2, accent);
+    } else if (icon_key == "feet") {
+        cv.draw_rect(10, 8, 9, 12, color_f(0.34f, 0.24f, 0.18f));
+        cv.draw_rect(10, 18, 15, 6, color_f(0.28f, 0.19f, 0.14f));
+        cv.draw_rect(10, 8, 9, 3, accent);
+    } else if (icon_key == "neck") {
+        cv.draw_circle(16, 13, 7, color_f(0.82f, 0.70f, 0.32f));
+        cv.draw_circle(16, 13, 5, color_f(0.08f, 0.10f, 0.14f));
+        cv.draw_circle(16, 21, 4, accent);
+        cv.draw_circle(16, 21, 2, color_f(0.95f, 0.98f, 1.0f));
+    } else if (icon_key == "ring1" || icon_key == "ring2" || icon_key == "ring") {
+        cv.draw_circle(16, 17, 7, color_f(0.85f, 0.72f, 0.30f));
+        cv.draw_circle(16, 17, 4, color_f(0.08f, 0.10f, 0.14f));
+        cv.draw_circle(16, 10, 3, accent);
+        cv.set_px_inset(15, 9, color_f(1.0f, 1.0f, 1.0f));
+    } else if (icon_key == "bag") {
+        cv.draw_circle(16, 18, 8, color_f(0.50f, 0.34f, 0.20f));
+        cv.draw_rect(11, 9, 10, 5, color_f(0.40f, 0.26f, 0.14f));
+        cv.draw_rect(10, 12, 12, 2, accent);
+        cv.draw_rect(14, 15, 4, 3, color_f(0.88f, 0.72f, 0.28f));
+    } else if (icon_key == "potion_hp") {
+        cv.draw_circle(16, 19, 7, color_f(0.82f, 0.16f, 0.22f));
+        cv.draw_circle(14, 17, 2, color_f(0.98f, 0.65f, 0.68f));
+        cv.draw_rect(13, 8, 6, 5, color_f(0.66f, 0.78f, 0.88f));
+        cv.draw_rect(14, 6, 4, 2, color_f(0.58f, 0.42f, 0.24f));
+    } else if (icon_key == "potion_mana") {
+        cv.draw_circle(16, 19, 7, color_f(0.16f, 0.48f, 0.92f));
+        cv.draw_circle(14, 17, 2, color_f(0.68f, 0.90f, 1.0f));
+        cv.draw_rect(13, 8, 6, 5, color_f(0.66f, 0.78f, 0.88f));
+        cv.draw_rect(14, 6, 4, 2, color_f(0.58f, 0.42f, 0.24f));
+    } else if (icon_key == "scroll" || icon_key == "scroll_power" || icon_key == "scroll_armor") {
+        cv.draw_rect(9, 8, 14, 16, color_f(0.88f, 0.80f, 0.60f));
+        cv.draw_rect(8, 7, 16, 3, color_f(0.70f, 0.56f, 0.34f));
+        cv.draw_rect(8, 22, 16, 3, color_f(0.70f, 0.56f, 0.34f));
+        cv.draw_circle(16, 16, 3, accent);
+    } else {
+        cv.draw_circle(16, 16, 6, accent);
+    }
+
+    irr::video::ITexture* tex = cv.upload(m_driver, key);
+    m_tex_cache[key] = tex;
+    return tex;
+}
+
+irr::video::ITexture* GameHUD::get_ability_icon(const std::string& ability_id, irr::video::SColor accent) {
+    const std::string key = "ability_" + ability_id;
+    auto it = m_tex_cache.find(key);
+    if (it != m_tex_cache.end()) return it->second;
+
+    PixelCanvas32 cv(32, 32, color_f(0.06f, 0.08f, 0.13f, 1.0f));
+    cv.draw_bg_vignette(accent);
+
+    if (ability_id == "summon_minion") {
+        cv.draw_circle(16, 13, 6, color_f(0.84f, 0.90f, 0.94f));
+        cv.draw_rect(12, 19, 8, 5, color_f(0.70f, 0.78f, 0.84f));
+        cv.set_px_inset(14, 13, accent);
+        cv.set_px_inset(18, 13, accent);
+        cv.draw_line(7, 25, 25, 25, accent);
+    } else if (ability_id == "summon_tank") {
+        cv.draw_circle(16, 16, 8, color_f(0.28f, 0.38f, 0.50f));
+        cv.draw_circle(16, 16, 6, color_f(0.18f, 0.26f, 0.36f));
+        cv.draw_rect(14, 9, 4, 14, accent);
+        cv.draw_rect(10, 14, 12, 4, color_f(0.86f, 0.92f, 0.98f));
+    } else if (ability_id == "summon_mage") {
+        cv.draw_line(9, 25, 21, 11, color_f(0.46f, 0.32f, 0.22f));
+        cv.draw_circle(21, 10, 5, accent);
+        cv.draw_circle(21, 10, 2, color_f(0.94f, 0.88f, 1.0f));
+        cv.draw_circle(10, 11, 2, color_f(0.75f, 0.52f, 0.99f));
+    } else if (ability_id == "summon_crossbow") {
+        cv.draw_line(7, 16, 25, 16, color_f(0.84f, 0.72f, 0.38f));
+        cv.draw_line(13, 7, 19, 16, accent);
+        cv.draw_line(13, 25, 19, 16, accent);
+        cv.draw_circle(24, 16, 2, color_f(0.95f, 1.0f, 0.96f));
+    } else if (ability_id == "summon_squad") {
+        for (int ox : {-6, 0, 6}) {
+            cv.draw_circle(16 + ox, 13, 3, color_f(0.86f, 0.92f, 0.94f));
+            cv.draw_rect(14 + ox, 17, 4, 6, accent);
+        }
+        cv.draw_rect(8, 25, 16, 2, color_f(0.96f, 0.80f, 0.32f));
+    } else if (ability_id == "blue_skull") {
+        cv.draw_circle(16, 15, 7, color_f(0.22f, 0.74f, 0.98f));
+        cv.draw_circle(16, 14, 5, color_f(0.82f, 0.94f, 1.0f));
+        cv.draw_rect(13, 19, 6, 4, color_f(0.70f, 0.86f, 0.96f));
+        cv.set_px_inset(14, 14, color_f(0.06f, 0.22f, 0.45f));
+        cv.set_px_inset(18, 14, color_f(0.06f, 0.22f, 0.45f));
+    } else if (ability_id == "bone_blast") {
+        for (int k = 0; k < 8; ++k) {
+            const float a = (static_cast<float>(k) / 8.0f) * TAU_F;
+            cv.draw_line(16, 16,
+                         16 + static_cast<int>(std::lround(std::cos(a) * 10.0f)),
+                         16 + static_cast<int>(std::lround(std::sin(a) * 10.0f)), accent);
+        }
+        cv.draw_circle(16, 16, 5, color_f(0.75f, 0.56f, 0.99f));
+        cv.draw_circle(16, 16, 2, color_f(0.96f, 0.94f, 1.0f));
+    } else if (ability_id == "bone_shield") {
+        cv.draw_circle(16, 16, 9, color_f(0.45f, 0.52f, 0.62f));
+        cv.draw_circle(16, 16, 6, color_f(0.18f, 0.22f, 0.30f));
+        cv.draw_rect(11, 13, 10, 2, color_f(0.90f, 0.94f, 0.98f));
+        cv.draw_rect(11, 17, 10, 2, color_f(0.90f, 0.94f, 0.98f));
+        cv.draw_circle(16, 16, 2, color_f(0.28f, 0.82f, 1.0f));
+    } else if (ability_id == "dark_heal") {
+        cv.draw_rect(14, 7, 4, 18, color_f(0.26f, 0.92f, 0.52f));
+        cv.draw_rect(7, 14, 18, 4, color_f(0.26f, 0.92f, 0.52f));
+        cv.draw_circle(16, 16, 3, color_f(0.84f, 1.0f, 0.88f));
+    } else if (ability_id == "recall_sanctuary") {
+        cv.draw_circle(16, 16, 9, color_f(0.96f, 0.72f, 0.22f));
+        cv.draw_circle(16, 16, 6, color_f(0.18f, 0.62f, 0.92f));
+        cv.draw_circle(16, 16, 3, color_f(0.85f, 0.96f, 1.0f));
+    } else {
+        cv.draw_circle(16, 16, 7, accent);
+    }
+
+    irr::video::ITexture* tex = cv.upload(m_driver, key);
+    m_tex_cache[key] = tex;
+    return tex;
+}
+
+irr::video::ITexture* GameHUD::get_talent_icon(const std::string& talent_id, irr::video::SColor branch_col) {
+    const std::string key = "talent_" + talent_id;
+    auto it = m_tex_cache.find(key);
+    if (it != m_tex_cache.end()) return it->second;
+
+    if (m_driver) {
+        const std::string path = "assets/ui/talents/" + talent_id + ".png";
+        const bool old_mip = m_driver->getTextureCreationFlag(irr::video::ETCF_CREATE_MIP_MAPS);
+        m_driver->setTextureCreationFlag(irr::video::ETCF_CREATE_MIP_MAPS, false);
+        irr::video::ITexture* loaded = m_driver->getTexture(path.c_str());
+        m_driver->setTextureCreationFlag(irr::video::ETCF_CREATE_MIP_MAPS, old_mip);
+        if (loaded) {
+            m_tex_cache[key] = loaded;
+            return loaded;
+        }
+    }
+
+    PixelCanvas32 cv(32, 32, color_f(0.07f, 0.09f, 0.14f, 1.0f));
+    cv.draw_bg_vignette(branch_col);
+    cv.draw_circle(16, 16, 7, branch_col);
+    irr::video::ITexture* tex = cv.upload(m_driver, key);
+    m_tex_cache[key] = tex;
+    return tex;
+}
+
+void GameHUD::draw_panel(const irr::core::recti& r, irr::video::SColor bg, irr::video::SColor border, int border_w) {
+    if (!m_driver) return;
+    // Soft outer drop shadow
+    m_driver->draw2DRectangle(
+        irr::video::SColor(135, 0, 0, 0),
+        irr::core::recti(r.UpperLeftCorner.X + 2, r.UpperLeftCorner.Y + 2, r.LowerRightCorner.X + 3, r.LowerRightCorner.Y + 3)
+    );
+    m_driver->draw2DRectangle(bg, r);
+    for (int i = 0; i < border_w; ++i) {
+        irr::core::recti b(r.UpperLeftCorner.X + i, r.UpperLeftCorner.Y + i,
+                           r.LowerRightCorner.X - i, r.LowerRightCorner.Y - i);
+        m_driver->draw2DRectangleOutline(b, (i == 0) ? border : darken_col(border, 0.35f));
+    }
+}
+
+void GameHUD::draw_bar(const irr::core::recti& r, float frac, irr::video::SColor fill, irr::video::SColor bg, irr::video::SColor border,
+                       const std::string& label, irr::gui::IGUIFont* font) {
+    if (!m_driver) return;
+    m_driver->draw2DRectangle(bg, r);
+    const int inner_w = std::max(0, r.getWidth() - 2);
+    const int fill_w = static_cast<int>(std::lround(static_cast<float>(inner_w) * clampf(frac, 0.0f, 1.0f)));
+    if (fill_w > 0 && r.getHeight() > 2) {
+        const irr::core::recti fr(r.UpperLeftCorner.X + 1, r.UpperLeftCorner.Y + 1,
+                                  r.UpperLeftCorner.X + 1 + fill_w, r.LowerRightCorner.Y - 1);
+        m_driver->draw2DRectangle(fr, lighten_col(fill, 0.16f), lighten_col(fill, 0.16f),
+                                  darken_col(fill, 0.20f), darken_col(fill, 0.20f));
+    }
+    m_driver->draw2DRectangleOutline(r, border);
+    if (!label.empty() && font) {
+        draw_text(font, label, r, irr::video::SColor(255, 246, 250, 248), true, true, true);
+    }
+}
+
+void GameHUD::draw_text(irr::gui::IGUIFont* font, const std::string& utf8, const irr::core::recti& r, irr::video::SColor col,
+                        bool hcenter, bool vcenter, bool shadow, const irr::core::recti* clip) {
+    if (!font || utf8.empty()) return;
+    const irr::core::stringw w = to_irr_wstr(utf8);
+    if (shadow) {
+        irr::core::recti sr = r;
+        sr.UpperLeftCorner.X += 1;
+        sr.UpperLeftCorner.Y += 1;
+        sr.LowerRightCorner.X += 1;
+        sr.LowerRightCorner.Y += 1;
+        font->draw(w, sr, irr::video::SColor(col.getAlpha(), 6, 8, 12), hcenter, vcenter, clip);
+    }
+    font->draw(w, r, col, hcenter, vcenter, clip);
+}
+
+void GameHUD::draw_circle_filled(int cx, int cy, int rad, irr::video::SColor col, const irr::core::recti* clip) {
+    if (!m_driver || rad <= 0) return;
+    const int r2 = rad * rad;
+    for (int dy = -rad; dy <= rad; ++dy) {
+        const int py = cy + dy;
+        const int dx = static_cast<int>(std::sqrt(static_cast<double>(std::max(0, r2 - dy * dy))));
+        irr::core::recti span(cx - dx, py, cx + dx + 1, py + 1);
+        if (clip) span.clipAgainst(*clip);
+        if (span.getWidth() > 0 && span.getHeight() > 0) {
+            m_driver->draw2DRectangle(col, span);
+        }
+    }
+}
+
+void GameHUD::draw_circle_outline(int cx, int cy, int rad, irr::video::SColor col, int segments) {
+    if (!m_driver || rad <= 0) return;
+    for (int i = 0; i < segments; ++i) {
+        const float a0 = (static_cast<float>(i) / static_cast<float>(segments)) * TAU_F;
+        const float a1 = (static_cast<float>(i + 1) / static_cast<float>(segments)) * TAU_F;
+        m_driver->draw2DLine(
+            irr::core::position2di(cx + static_cast<int>(std::lround(std::cos(a0) * rad)),
+                                   cy + static_cast<int>(std::lround(std::sin(a0) * rad))),
+            irr::core::position2di(cx + static_cast<int>(std::lround(std::cos(a1) * rad)),
+                                   cy + static_cast<int>(std::lround(std::sin(a1) * rad))),
+            col
+        );
+    }
+}
+
+void GameHUD::draw_icon(irr::video::ITexture* tex, const irr::core::recti& dest, irr::video::SColor tint, const irr::core::recti* clip) {
+    if (!m_driver || !tex) return;
+    const irr::core::dimension2du tsz = tex->getOriginalSize();
+    const irr::core::recti src(0, 0, static_cast<irr::s32>(tsz.Width), static_cast<irr::s32>(tsz.Height));
+    const irr::video::SColor cols[4] = {tint, tint, tint, tint};
+    m_driver->draw2DImage(tex, dest, src, clip, cols, true);
+}
+
+bool GameHUD::make_button(const irr::core::recti& r, const std::string& text, irr::video::SColor accent,
+                          std::function<void()> on_click, irr::gui::IGUIFont* font, bool disabled,
+                          irr::video::SColor bg_override) {
+    const bool hovered = !disabled && pt_in_rect(m_mouse_x, m_mouse_y, r);
+    irr::video::SColor bg = (bg_override.getAlpha() > 0) ? bg_override : color_f(0.08f, 0.11f, 0.17f, 0.94f);
+    irr::video::SColor bd = accent;
+    if (disabled) {
+        bg = color_f(0.05f, 0.06f, 0.09f, 0.72f);
+        bd = color_f(0.25f, 0.28f, 0.34f, 0.9f);
+    } else if (hovered) {
+        bg = lighten_col(bg, 0.14f);
+        bd = lighten_col(accent, 0.25f);
+    }
+    draw_panel(r, bg, bd, 2);
+
+    irr::gui::IGUIFont* f = font ? font : m_font_11;
+    const irr::video::SColor tc = disabled ? color_f(0.45f, 0.48f, 0.54f, 1.0f) : color_f(0.95f, 0.92f, 0.80f, 1.0f);
+    auto lines = split_lines(text);
+    if (lines.size() <= 1) {
+        draw_text(f, text, r, tc, true, true, true);
+    } else {
+        const int row_h = r.getHeight() / static_cast<int>(lines.size());
+        for (size_t i = 0; i < lines.size(); ++i) {
+            const irr::core::recti lr(r.UpperLeftCorner.X, r.UpperLeftCorner.Y + static_cast<int>(i) * row_h,
+                                      r.LowerRightCorner.X, r.UpperLeftCorner.Y + static_cast<int>(i + 1) * row_h);
+            draw_text(f, lines[i], lr, tc, true, true, true);
+        }
+    }
+
+    if (!disabled && on_click) {
+        m_click_zones.push_back(ClickZone{r, std::move(on_click), nullptr, nullptr});
+    }
+    return hovered;
+}
+
+void GameHUD::update(float delta) {
+    m_frame_delta = delta;
+    m_ui_time += delta;
+    if (m_toast_timer > 0.0f) {
+        m_toast_timer -= delta;
+        if (m_toast_timer <= 0.0f) m_toast_text.clear();
+    }
+
+    if (m_world) {
+        auto toasts = m_world->consume_pending_toasts();
+        if (!toasts.empty()) {
+            m_toast_text = toasts.back();
+            m_toast_timer = 3.2f;
+        }
+        if (m_world->pop_shop_open_request()) {
+            release_mouse_look();
+            m_modal = HudModal::Shop;
+            m_shop_scroll_row = 0;
+        }
+        if (m_world->pop_char_equip_anim_trigger()) {
+            // Handled automatically by GameWorld::m_rtt_approve_timer
+        }
+    }
+}
+
+void GameHUD::render() {
+    if (!m_driver || !m_world) return;
+    const irr::core::dimension2du ssz = m_driver->getScreenSize();
+    const int sw = static_cast<int>(ssz.Width);
+    const int sh = static_cast<int>(ssz.Height);
+    if (sw <= 10 || sh <= 10) return;
+
+    m_click_zones.clear();
+    m_blocking_rects.clear();
+    m_tooltip.visible = false;
+
+    render_world_nameplates(sw, sh);
+    render_player_and_target_frames(sw, sh);
+    render_minimap(sw, sh);
+    render_chat_log(sw, sh);
+    render_action_bar(sw, sh);
+    render_micro_menu(sw, sh);
+    render_toast(sw, sh);
+
+    switch (m_modal) {
+        case HudModal::Inventory: render_modal_inventory(sw, sh); break;
+        case HudModal::Talents:   render_modal_talents(sw, sh); break;
+        case HudModal::WorldMap:  render_modal_world_map(sw, sh); break;
+        case HudModal::Shop:      render_modal_shop(sw, sh); break;
+        case HudModal::Settings:  render_modal_settings(sw, sh); break;
+        case HudModal::None: break;
+    }
+
+    render_tooltip(sw, sh);
+    render_drag_preview();
+}
+
+void GameHUD::render_world_nameplates(int sw, int sh) {
+    if (!m_smgr || !m_world) return;
+    irr::scene::ICameraSceneNode* cam = m_smgr->getActiveCamera();
+    if (!cam) return;
+    irr::scene::ISceneCollisionManager* coll = m_smgr->getSceneCollisionManager();
+    if (!coll) return;
+
+    const irr::core::vector3df cam_pos = cam->getAbsolutePosition();
+    irr::core::vector3df cam_fwd = cam->getTarget() - cam_pos;
+    if (cam_fwd.getLengthSQ() < 0.001f) return;
+    cam_fwd.normalize();
+
+    const irr::core::vector3df ppos = m_world->get_player_pos();
+
+    // Player floating nameplate
+    {
+        const irr::core::vector3df np_pos = ppos + irr::core::vector3df(0.0f, 2.35f, 0.0f);
+        if ((np_pos - cam_pos).dotProduct(cam_fwd) > 0.4f) {
+            const irr::core::position2di sp = coll->getScreenCoordinatesFrom3DPosition(np_pos, cam);
+            if (sp.X > -80 && sp.X < sw + 80 && sp.Y > 10 && sp.Y < sh - 20) {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "Некромант\n<Ур. %d>", m_world->get_level());
+                const std::vector<std::string> lines = split_lines(buf);
+                draw_text(m_font_14, lines[0], make_rect(sp.X - 90, sp.Y - 30, 180, 16), color_f(0.32f, 0.96f, 0.56f), true, true, true);
+                draw_text(m_font_11, lines[1], make_rect(sp.X - 90, sp.Y - 15, 180, 14), color_f(0.68f, 0.96f, 0.78f), true, true, true);
+            }
+        }
+    }
+
+    // Quartermaster Morgain NPC nameplate
+    {
+        const irr::core::vector3df mpos = m_world->get_merchant_pos();
+        const float d_sq = (mpos - ppos).getLengthSQ();
+        if (d_sq < 26.0f * 26.0f) {
+            const irr::core::vector3df np_pos = mpos + irr::core::vector3df(0.0f, 2.45f, 0.0f);
+            if ((np_pos - cam_pos).dotProduct(cam_fwd) > 0.4f) {
+                const irr::core::position2di sp = coll->getScreenCoordinatesFrom3DPosition(np_pos, cam);
+                if (sp.X > -120 && sp.X < sw + 120 && sp.Y > 10 && sp.Y < sh - 20) {
+                    draw_text(m_font_14, "Интендант Моргрейн", make_rect(sp.X - 120, sp.Y - 30, 240, 16), color_f(0.99f, 0.86f, 0.36f), true, true, true);
+                    draw_text(m_font_11, "<Торговец и Заточка · ЛКМ>", make_rect(sp.X - 120, sp.Y - 14, 240, 14), color_f(0.28f, 0.88f, 0.98f), true, true, true);
+                }
+            }
+        }
+    }
+
+    // Nearby enemies nameplates
+    const EnemyUnit* sel = m_world->get_selected_target();
+    const auto& enemies = m_world->get_enemies();
+    for (int e_idx : m_world->get_active_enemy_indices()) {
+        if (e_idx < 0 || e_idx >= static_cast<int>(enemies.size())) continue;
+        const EnemyUnit& e = enemies[static_cast<size_t>(e_idx)];
+        if (e.dead || e.is_culled) continue;
+        const float max_d = (e.is_boss || e.is_miniboss) ? 55.0f : 36.0f;
+        if ((e.pos - ppos).getLengthSQ() > max_d * max_d) continue;
+
+        const irr::core::vector3df head_pos = e.pos + irr::core::vector3df(0.0f, e.target_height + e.hover_offset + 0.55f, 0.0f);
+        if ((head_pos - cam_pos).dotProduct(cam_fwd) <= 0.5f) continue;
+
+        const irr::core::position2di sp = coll->getScreenCoordinatesFrom3DPosition(head_pos, cam);
+        if (sp.X < -100 || sp.X > sw + 100 || sp.Y < 16 || sp.Y > sh - 40) continue;
+
+        const bool is_sel = (sel && sel->id == e.id);
+        char lbl[96];
+        std::snprintf(lbl, sizeof(lbl), "%s <Ур. %d>", e.enemy_name.c_str(), e.mob_level);
+        const irr::video::SColor name_col = (e.is_boss || e.is_miniboss) ? color_f(1.0f, 0.78f, 0.24f) : color_f(0.98f, 0.42f, 0.36f);
+        draw_text(m_font_11, lbl, make_rect(sp.X - 110, sp.Y - 22, 220, 14), name_col, true, true, true);
+
+        const int bar_w = (e.is_boss || e.is_miniboss) ? 104 : 74;
+        const int bar_h = (e.is_boss || e.is_miniboss) ? 8 : 6;
+        const irr::video::SColor bcol = is_sel ? color_f(0.99f, 0.88f, 0.28f) : ((e.is_boss || e.is_miniboss) ? color_f(0.88f, 0.62f, 0.16f) : color_f(0.18f, 0.08f, 0.08f));
+        const irr::video::SColor fill_c = (e.is_boss || e.is_miniboss) ? color_f(0.92f, 0.48f, 0.12f) : color_f(0.86f, 0.18f, 0.18f);
+        draw_bar(make_rect(sp.X - bar_w / 2, sp.Y - 6, bar_w, bar_h), e.hp / std::max(1.0f, e.max_hp),
+                 fill_c, color_f(0.06f, 0.04f, 0.05f, 0.88f), bcol, "", nullptr);
+    }
+
+    // Loot pickups labels
+    for (const auto& lp : m_world->get_pickups()) {
+        if (lp.collected) continue;
+        if ((lp.pos - ppos).getLengthSQ() > 28.0f * 28.0f) continue;
+        const irr::core::vector3df top = lp.pos + irr::core::vector3df(0.0f, 1.0f, 0.0f);
+        if ((top - cam_pos).dotProduct(cam_fwd) <= 0.5f) continue;
+        const irr::core::position2di sp = coll->getScreenCoordinatesFrom3DPosition(top, cam);
+        if (sp.X < -100 || sp.X > sw + 100 || sp.Y < 16 || sp.Y > sh - 40) continue;
+        draw_text(m_font_11, lp.label, make_rect(sp.X - 95, sp.Y - 12, 190, 14), lp.color, true, true, true);
+    }
+}
+
+void GameHUD::render_player_and_target_frames(int, int) {
+    // Player Unit Frame (top-left)
+    const irr::core::recti pf(14, 14, 14 + 276, 14 + 78);
+    draw_panel(pf, color_f(0.06f, 0.07f, 0.11f, 0.92f), color_f(0.68f, 0.54f, 0.24f), 2);
+    m_blocking_rects.push_back(pf);
+
+    draw_panel(make_rect(22, 22, 58, 58), color_f(0.04f, 0.05f, 0.08f), color_f(0.86f, 0.68f, 0.28f), 2);
+    draw_icon(get_portrait_texture("necro"), make_rect(24, 24, 54, 54));
+
+    const irr::core::recti lvl_box(18, 60, 18 + 24, 60 + 24);
+    draw_panel(lvl_box, color_f(0.09f, 0.08f, 0.11f, 0.98f), color_f(0.92f, 0.72f, 0.26f), 2);
+    draw_text(m_font_11, std::to_string(m_world->get_level()), lvl_box, color_f(0.99f, 0.88f, 0.42f), true, true);
+
+    char name_buf[96];
+    if (m_world->get_level() >= m_world->get_max_level()) {
+        std::snprintf(name_buf, sizeof(name_buf), "Некромант *");
+    } else {
+        std::snprintf(name_buf, sizeof(name_buf), "Некромант · Убито: %d", m_world->get_kills());
+    }
+    draw_text(m_font_14, name_buf, make_rect(88, 20, 194, 18), color_f(0.98f, 0.86f, 0.44f), false, true);
+
+    char hp_buf[64], mp_buf[64];
+    std::snprintf(hp_buf, sizeof(hp_buf), "%d / %d", static_cast<int>(std::lround(m_world->get_hp())), static_cast<int>(std::lround(m_world->get_max_hp())));
+    std::snprintf(mp_buf, sizeof(mp_buf), "%d / %d", static_cast<int>(std::lround(m_world->get_mana())), static_cast<int>(std::lround(m_world->get_max_mana())));
+
+    draw_bar(make_rect(88, 41, 192, 19), m_world->get_hp() / std::max(1.0f, m_world->get_max_hp()),
+             color_f(0.14f, 0.72f, 0.24f), color_f(0.05f, 0.07f, 0.11f, 0.92f), color_f(0.32f, 0.46f, 0.34f), hp_buf, m_font_11);
+    draw_bar(make_rect(88, 63, 192, 16), m_world->get_mana() / std::max(1.0f, m_world->get_max_mana()),
+             color_f(0.12f, 0.45f, 0.90f), color_f(0.05f, 0.07f, 0.11f, 0.92f), color_f(0.26f, 0.38f, 0.56f), mp_buf, m_font_11);
+
+    // Target Enemy Unit Frame
+    if (const EnemyUnit* tgt = m_world->get_selected_target()) {
+        const bool is_b = (tgt->is_boss || tgt->is_miniboss);
+        const irr::core::recti tf(304, 14, 304 + 272, 14 + 78);
+        draw_panel(tf, color_f(0.08f, 0.06f, 0.08f, 0.92f),
+                   is_b ? color_f(0.96f, 0.72f, 0.22f) : color_f(0.76f, 0.34f, 0.24f), 2);
+        m_blocking_rects.push_back(tf);
+
+        draw_text(m_font_14, tgt->enemy_name, make_rect(314, 21, 145, 18), color_f(0.99f, 0.72f, 0.62f), false, true);
+        std::string tier_tag;
+        irr::video::SColor tier_c = color_f(0.84f, 0.86f, 0.90f);
+        if (tgt->tier == "boss") { tier_tag = "БОСС"; tier_c = color_f(0.99f, 0.78f, 0.24f); }
+        else if (tgt->tier == "miniboss") { tier_tag = "ЭЛ. БОСС"; tier_c = color_f(0.99f, 0.78f, 0.24f); }
+        else if (tgt->tier == "elite") { tier_tag = "Элита"; tier_c = color_f(0.84f, 0.68f, 0.98f); }
+        else if (tgt->tier == "heavy") { tier_tag = "Боец"; }
+        if (!tier_tag.empty()) {
+            draw_text(m_font_11, tier_tag, make_rect(448, 22, 60, 16), tier_c, true, true);
+        }
+
+        char thp_buf[64];
+        std::snprintf(thp_buf, sizeof(thp_buf), "%d / %d", static_cast<int>(std::lround(std::max(0.0f, tgt->hp))),
+                      static_cast<int>(std::lround(std::max(1.0f, tgt->max_hp))));
+        draw_bar(make_rect(314, 46, 190, 22), std::max(0.0f, tgt->hp) / std::max(1.0f, tgt->max_hp),
+                 color_f(0.80f, 0.16f, 0.18f), color_f(0.06f, 0.04f, 0.06f, 0.92f), color_f(0.50f, 0.24f, 0.24f), thp_buf, m_font_11);
+
+        draw_panel(make_rect(512, 22, 56, 56), color_f(0.05f, 0.04f, 0.06f),
+                   is_b ? color_f(0.96f, 0.72f, 0.22f) : color_f(0.82f, 0.34f, 0.28f), 2);
+        draw_icon(get_portrait_texture(is_b ? "boss" : "enemy"), make_rect(514, 24, 52, 52));
+
+        const irr::core::recti t_lvl(546, 60, 546 + 24, 60 + 24);
+        draw_panel(t_lvl, color_f(0.10f, 0.06f, 0.07f, 0.98f), color_f(0.92f, 0.72f, 0.26f), 2);
+        draw_text(m_font_11, std::to_string(tgt->mob_level), t_lvl, color_f(0.99f, 0.86f, 0.42f), true, true);
+    }
+
+    // Army of Darkness Pet Frame
+    const SquadCaps caps = m_world->compute_squad_caps();
+    const PlayerStatsSummary& st = m_world->get_stats_summary();
+    std::string buffs_str;
+    if (m_world->is_bone_shield_active()) buffs_str += "Щит кости ";
+    if (m_world->get_scroll_power_timer() > 0.2f) {
+        char b[48];
+        std::snprintf(b, sizeof(b), "Мощь: %dc ", static_cast<int>(std::ceil(m_world->get_scroll_power_timer())));
+        buffs_str += b;
+    }
+    if (m_world->get_scroll_armor_timer() > 0.2f) {
+        char b[48];
+        std::snprintf(b, sizeof(b), "Броня: %dc ", static_cast<int>(std::ceil(m_world->get_scroll_armor_timer())));
+        buffs_str += b;
+    }
+    const int ap_h = buffs_str.empty() ? 58 : 74;
+    const irr::core::recti ap(28, 98, 28 + 332, 98 + ap_h);
+    draw_panel(ap, color_f(0.05f, 0.07f, 0.11f, 0.88f), color_f(0.36f, 0.56f, 0.48f), 2);
+    m_blocking_rects.push_back(ap);
+
+    draw_panel(make_rect(36, 108, 36, 36), color_f(0.04f, 0.06f, 0.10f), color_f(0.45f, 0.78f, 0.68f), 2);
+    draw_icon(get_portrait_texture("lich"), make_rect(38, 110, 32, 32));
+
+    char a1[80], a2[96], a3[96];
+    std::snprintf(a1, sizeof(a1), "Армия тьмы: %d/%d (макс. 18)", m_world->get_army_count(), caps.total);
+    std::snprintf(a2, sizeof(a2), "Скелеты: %d · Танки: %d/2 · Маги: %d/5 · Арбалеты: %d/5",
+                  caps.minion, caps.tank, caps.mage, caps.crossbow);
+    std::snprintf(a3, sizeof(a3), "Инт: %d · Вын: %d · Магия: %d · Броня: %d · Крит: %d%%",
+                  st.intellect, st.stamina, static_cast<int>(std::lround(st.spell_power)), st.armor, st.crit_pct);
+
+    draw_text(m_font_14, a1, make_rect(80, 103, 274, 16), color_f(0.28f, 0.88f, 0.68f));
+    draw_text(m_font_11, a2, make_rect(80, 121, 274, 14), color_f(0.84f, 0.88f, 0.94f));
+    draw_text(m_font_11, a3, make_rect(80, 136, 274, 14), color_f(0.68f, 0.82f, 0.94f));
+    if (!buffs_str.empty()) {
+        draw_text(m_font_11, "Эффекты: " + buffs_str, make_rect(80, 152, 274, 14), color_f(0.98f, 0.78f, 0.28f));
+    }
+}
+
+void GameHUD::render_minimap(int sw, int) {
+    const int x0 = sw - 222;
+    const irr::core::vector3df ppos = m_world->get_player_pos();
+    const float r = std::hypot(ppos.X, ppos.Z);
+    const ZoneRadiusInfo zinfo = WorldData::get_zone_info_by_radius(r);
+
+    // Zone Plaque
+    const irr::core::recti plaque(x0, 12, sw - 14, 34);
+    draw_panel(plaque, color_f(0.06f, 0.08f, 0.12f, 0.94f), color_f(0.76f, 0.60f, 0.26f), 2);
+    draw_text(m_font_11, zinfo.name, plaque, color_f(0.98f, 0.86f, 0.44f), true, true);
+    m_blocking_rects.push_back(plaque);
+
+    // Circular radar
+    const irr::core::recti radar_box(x0 + 18, 40, x0 + 18 + 172, 40 + 172);
+    render_radar_contents(radar_box, false, m_minimap_zoom);
+    m_blocking_rects.push_back(radar_box);
+
+    // Clock plaque
+    std::time_t now = std::time(nullptr);
+    std::tm tm_now{};
+#ifdef _WIN32
+    localtime_s(&tm_now, &now);
+#else
+    localtime_r(&now, &tm_now);
+#endif
+    char clk[16];
+    std::snprintf(clk, sizeof(clk), "%02d:%02d", tm_now.tm_hour, tm_now.tm_min);
+    const irr::core::recti clk_box(x0 + 76, 199, x0 + 76 + 56, 199 + 20);
+    draw_panel(clk_box, color_f(0.07f, 0.08f, 0.12f, 0.96f), color_f(0.78f, 0.62f, 0.28f), 1);
+    draw_text(m_font_11, clk, clk_box, color_f(0.95f, 0.90f, 0.72f), true, true);
+
+    // Zoom + Map + Settings row
+    const int zy = 225;
+    make_button(make_rect(x0 + 14, zy, 28, 24), "+", color_f(0.82f, 0.64f, 0.25f), [this]() {
+        m_minimap_zoom = clampf(m_minimap_zoom + 0.5f, 0.8f, 4.5f);
+    });
+    make_button(make_rect(x0 + 47, zy, 28, 24), "-", color_f(0.82f, 0.64f, 0.25f), [this]() {
+        m_minimap_zoom = clampf(m_minimap_zoom - 0.5f, 0.8f, 4.5f);
+    });
+    make_button(make_rect(x0 + 80, zy, 86, 24), "Карта [" + key_short(m_keybinds.map_win) + "]", color_f(0.18f, 0.83f, 0.75f), [this]() {
+        toggle_modal(HudModal::WorldMap);
+    });
+    make_button(make_rect(x0 + 171, zy, 32, 24), "*", color_f(0.65f, 0.72f, 0.82f), [this]() {
+        toggle_modal(HudModal::Settings);
+    });
+    m_blocking_rects.push_back(make_rect(x0, zy, 208, 26));
+
+    // Perf readout pill
+    const irr::core::recti perf_box(x0, 256, sw - 14, 278);
+    draw_panel(perf_box, color_f(0.04f, 0.06f, 0.10f, 0.78f), color_f(0.38f, 0.42f, 0.50f, 0.65f), 1);
+    char pbuf[96];
+    const irr::s32 fps_val = m_driver ? m_driver->getFPS() : 0;
+    const irr::u32 prim_val = m_driver ? m_driver->getPrimitiveCountDrawn() : 0;
+    std::snprintf(pbuf, sizeof(pbuf), "%d FPS · %uK Прим. · %zu Актив.",
+                  fps_val, prim_val / 1000u, m_world->get_active_enemy_indices().size());
+    draw_text(m_font_11, pbuf, perf_box, color_f(0.76f, 0.86f, 0.92f), true, true);
+}
+
+void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_map, float zoom_factor) {
+    if (!m_driver || !m_world) return;
+    const int w = box.getWidth();
+    const int h = box.getHeight();
+    const int cx = box.UpperLeftCorner.X + w / 2;
+    const int cy = box.UpperLeftCorner.Y + h / 2;
+    const int radar_rad = std::min(w, h) / 2 - 2;
+
+    if (is_world_map) {
+        draw_panel(box, color_f(0.05f, 0.17f, 0.24f), color_f(0.18f, 0.83f, 0.75f), 2);
+    } else {
+        draw_circle_filled(cx, cy, radar_rad, color_f(0.05f, 0.17f, 0.24f), &box);
+    }
+
+    const irr::core::vector3df ppos = m_world->get_player_pos();
+    float scale_px = 1.0f;
+    float ox = static_cast<float>(cx);
+    float oy = static_cast<float>(cy);
+    if (is_world_map) {
+        scale_px = (static_cast<float>(std::min(w, h)) * 0.46f) / ISLAND_SHORE_RADIUS;
+    } else {
+        const float view_r = 190.0f / std::max(0.4f, zoom_factor);
+        scale_px = (static_cast<float>(std::min(w, h)) * 0.5f) / view_r;
+        ox = static_cast<float>(cx) - ppos.X * scale_px;
+        oy = static_cast<float>(cy) - ppos.Z * scale_px;
+    }
+
+    auto draw_radar_circle = [&](int dcx, int dcy, int drad, irr::video::SColor col) {
+        if (drad <= 0) return;
+        if (is_world_map) {
+            draw_circle_filled(dcx, dcy, drad, col, &box);
+            return;
+        }
+        const int r2_clip = radar_rad * radar_rad;
+        const int r2_d = drad * drad;
+        const int y_min = std::max(cy - radar_rad, dcy - drad);
+        const int y_max = std::min(cy + radar_rad, dcy + drad);
+        for (int py = y_min; py <= y_max; ++py) {
+            const int dyc = py - cy;
+            const int dyd = py - dcy;
+            const int dxc = static_cast<int>(std::sqrt(static_cast<double>(std::max(0, r2_clip - dyc * dyc))));
+            const int dxd = static_cast<int>(std::sqrt(static_cast<double>(std::max(0, r2_d - dyd * dyd))));
+            const int x0 = std::max(cx - dxc, dcx - dxd);
+            const int x1 = std::min(cx + dxc + 1, dcx + dxd + 1);
+            if (x1 > x0) {
+                m_driver->draw2DRectangle(col, irr::core::recti(x0, py, x1, py + 1));
+            }
+        }
+    };
+
+    struct Layer { float r; irr::video::SColor c; };
+    const Layer layers[] = {
+        {2916.0f, color_f(0.45f, 0.39f, 0.29f)},
+        {2668.0f, color_f(0.16f, 0.22f, 0.30f)},
+        {2188.0f, color_f(0.30f, 0.34f, 0.42f)},
+        {1708.0f, color_f(0.44f, 0.48f, 0.54f)},
+        {1228.0f, color_f(0.21f, 0.31f, 0.22f)},
+        {748.0f,  color_f(0.14f, 0.26f, 0.16f)},
+        {268.0f,  color_f(0.24f, 0.40f, 0.18f)},
+        {22.0f,   color_f(0.14f, 0.19f, 0.26f)}
+    };
+    const int iox = static_cast<int>(std::lround(ox));
+    const int ioy = static_cast<int>(std::lround(oy));
+    for (const auto& l : layers) {
+        draw_radar_circle(iox, ioy, static_cast<int>(std::lround(l.r * scale_px)), l.c);
+    }
+
+    for (const auto& lk : WorldData::get_lakes()) {
+        const float r_avg = (lk.rx + lk.rz) * 0.5f * scale_px;
+        const int lx = static_cast<int>(std::lround(ox + lk.cx * scale_px));
+        const int ly = static_cast<int>(std::lround(oy + lk.cz * scale_px));
+        if (is_world_map || std::hypot(static_cast<float>(lx - cx), static_cast<float>(ly - cy)) <= static_cast<float>(radar_rad) + r_avg) {
+            const irr::video::SColor wcol = lk.swamp ? color_f(0.10f, 0.42f, 0.38f) : color_f(0.12f, 0.58f, 0.72f);
+            draw_radar_circle(lx, ly, std::max(2, static_cast<int>(std::lround(r_avg))), wcol);
+        }
+    }
+
+    // Blips
+    for (const auto& b : m_world->get_minimap_blips()) {
+        int bx, by;
+        if (is_world_map) {
+            bx = cx + static_cast<int>(std::lround(b.x * scale_px));
+            by = cy + static_cast<int>(std::lround(b.z * scale_px));
+            if (!pt_in_rect(bx, by, box)) continue;
+        } else {
+            const float dx = (b.x - ppos.X) * scale_px;
+            const float dz = (b.z - ppos.Z) * scale_px;
+            if (dx * dx + dz * dz > static_cast<float>((radar_rad - 4) * (radar_rad - 4))) continue;
+            bx = cx + static_cast<int>(std::lround(dx));
+            by = cy + static_cast<int>(std::lround(dz));
+        }
+
+        irr::video::SColor col = color_f(0.94f, 0.27f, 0.27f);
+        int br = is_world_map ? 2 : 3;
+        if (b.kind == 0) {
+            col = color_f(0.18f, 0.83f, 0.75f);
+        } else if (b.kind == 3) {
+            col = color_f(0.98f, 0.75f, 0.14f);
+            br = 4;
+        } else if (b.kind == 2) {
+            col = color_f(0.98f, 0.45f, 0.09f);
+            br = 3;
+        } else if (b.tier == "elite") {
+            col = color_f(0.75f, 0.52f, 0.99f);
+        } else if (b.tier == "heavy") {
+            col = color_f(0.22f, 0.74f, 0.97f);
+        }
+        draw_circle_filled(bx, by, br, col, &box);
+    }
+
+    // Player arrow
+    const int px_s = is_world_map ? (cx + static_cast<int>(std::lround(ppos.X * scale_px))) : cx;
+    const int py_s = is_world_map ? (cy + static_cast<int>(std::lround(ppos.Z * scale_px))) : cy;
+    const float yaw = m_world->get_player_yaw();
+    const float fx = std::sin(yaw);
+    const float fz = std::cos(yaw);
+    const float rx = -fz;
+    const float rz = fx;
+    const irr::core::position2di tip(px_s + static_cast<int>(std::lround(fx * 7.5f)),
+                                     py_s + static_cast<int>(std::lround(fz * 7.5f)));
+    const irr::core::position2di lp(px_s - static_cast<int>(std::lround(fx * 5.0f + rx * 4.5f)),
+                                    py_s - static_cast<int>(std::lround(fz * 5.0f + rz * 4.5f)));
+    const irr::core::position2di rp(px_s - static_cast<int>(std::lround(fx * 5.0f - rx * 4.5f)),
+                                    py_s - static_cast<int>(std::lround(fz * 5.0f - rz * 4.5f)));
+    const irr::video::SColor pcol = color_f(0.99f, 0.94f, 0.54f);
+    draw_circle_filled(px_s, py_s, 3, pcol, &box);
+    m_driver->draw2DLine(tip, lp, pcol);
+    m_driver->draw2DLine(tip, rp, pcol);
+    m_driver->draw2DLine(lp, rp, pcol);
+
+    if (!is_world_map) {
+        draw_circle_outline(cx, cy, radar_rad, color_f(0.84f, 0.66f, 0.26f), 48);
+        draw_circle_outline(cx, cy, radar_rad + 1, darken_col(color_f(0.84f, 0.66f, 0.26f), 0.35f), 48);
+    }
+}
+
+void GameHUD::render_chat_log(int, int sh) {
+    const int x0 = 14;
+    const int y0 = sh - 166;
+    make_button(make_rect(x0, y0, 72, 22), "Общий",
+                (m_chat_filter == "all") ? color_f(0.84f, 0.66f, 0.28f) : color_f(0.42f, 0.40f, 0.36f),
+                [this]() { m_chat_filter = "all"; });
+    make_button(make_rect(x0 + 76, y0, 60, 22), "Бой",
+                (m_chat_filter == "combat") ? color_f(0.84f, 0.42f, 0.28f) : color_f(0.42f, 0.40f, 0.36f),
+                [this]() { m_chat_filter = "combat"; });
+
+    const irr::core::recti box(x0, y0 + 25, x0 + 370, sh - 14);
+    draw_panel(box, color_f(0.03f, 0.04f, 0.07f, 0.66f), color_f(0.45f, 0.38f, 0.24f, 0.65f), 1);
+
+    std::vector<const ChatLogEntry*> vis;
+    for (const auto& entry : m_world->get_chat_log()) {
+        if (m_chat_filter == "combat" && entry.category != "combat") continue;
+        vis.push_back(&entry);
+    }
+    const size_t start = (vis.size() > 6) ? (vis.size() - 6) : 0;
+    int ly = box.UpperLeftCorner.Y + 6;
+    for (size_t i = start; i < vis.size(); ++i) {
+        const ChatLogEntry* e = vis[i];
+        irr::video::SColor lc = color_f(0.95f, 0.84f, 0.46f);
+        if (e->category == "combat") lc = color_f(1.0f, 0.52f, 0.48f);
+        else if (e->category == "loot") lc = color_f(0.43f, 0.91f, 0.60f);
+        else if (e->category == "zone") lc = color_f(0.43f, 0.85f, 1.0f);
+        draw_text(m_font_11, e->text, make_rect(box.UpperLeftCorner.X + 8, ly, box.getWidth() - 16, 19), lc, false, true, true, &box);
+        ly += 19;
+    }
+}
+
+void GameHUD::render_action_bar(int sw, int sh) {
+    const int slot_w = 54, slot_h = 56, gap = 4;
+    const int bar_inner_w = 10 * slot_w + 9 * gap;
+    const int total_w = bar_inner_w + 16;
+    const int cx = sw / 2;
+    const int bar_x = cx - total_w / 2;
+    const int bar_y = sh - 100;
+
+    // Gargoyle Endcaps
+    draw_icon(get_endcap_texture(false), make_rect(bar_x - 42, bar_y - 2, 44, 66));
+    draw_icon(get_endcap_texture(true), make_rect(bar_x + total_w - 2, bar_y - 2, 44, 66));
+
+    const irr::core::recti bar_panel(bar_x, bar_y, bar_x + total_w, bar_y + 66);
+    draw_panel(bar_panel, color_f(0.055f, 0.065f, 0.095f, 0.96f), color_f(0.58f, 0.48f, 0.30f), 2);
+    m_blocking_rects.push_back(bar_panel);
+
+    const SquadCaps caps = m_world->compute_squad_caps();
+    const bool shield_unlocked = m_world->is_bone_shield_unlocked();
+    const auto& defs = action_defs();
+
+    for (int i = 0; i < 10; ++i) {
+        const std::string& ab_id = m_slot_abilities[static_cast<size_t>(i)];
+        auto it = defs.find(ab_id);
+        if (it == defs.end()) continue;
+        const ActionAbilityDef& def = it->second;
+
+        const int sx = bar_x + 8 + i * (slot_w + gap);
+        const int sy = bar_y + 5;
+        const irr::core::recti sr(sx, sy, sx + slot_w, sy + slot_h);
+        const bool hov = pt_in_rect(m_mouse_x, m_mouse_y, sr);
+        const irr::video::SColor border_c = hov ? lighten_col(def.color, 0.25f) : darken_col(def.color, 0.25f);
+        draw_panel(sr, color_f(0.07f, 0.10f, 0.16f, 0.95f), border_c, 2);
+
+        draw_icon(get_ability_icon(ab_id, def.color), make_rect(sx + 5, sy + 5, slot_w - 10, slot_h - 10));
+        m_driver->draw2DRectangle(def.color, make_rect(sx + 2, sy + 2, slot_w - 4, 3));
+
+        // Keybind top-left & cost top-right
+        draw_text(m_font_11, key_short(m_keybinds.bar_keys[static_cast<size_t>(i)]),
+                  make_rect(sx + 4, sy + 3, 28, 14), color_f(0.99f, 0.90f, 0.56f));
+        if (def.cost != "0") {
+            draw_text(m_font_11, def.cost, make_rect(sx + 24, sy + 3, slot_w - 28, 14), color_f(0.38f, 0.80f, 1.0f), true, false);
+        }
+        draw_text(m_font_11, def.short_name, make_rect(sx + 2, sy + slot_h - 15, slot_w - 4, 14), color_f(0.92f, 0.94f, 0.98f), true, true);
+
+        bool locked = false;
+        if (ab_id == "summon_tank" && caps.tank <= 0) locked = true;
+        else if (ab_id == "summon_mage" && caps.mage <= 0) locked = true;
+        else if (ab_id == "summon_crossbow" && caps.crossbow <= 0) locked = true;
+        else if (ab_id == "bone_shield" && !shield_unlocked) locked = true;
+
+        const float cd = def.cd_key.empty() ? 0.0f : m_world->get_ability_cooldown(def.cd_key);
+        if (cd > 0.05f) {
+            m_driver->draw2DRectangle(color_f(0.02f, 0.03f, 0.06f, 0.72f), sr);
+            char cdb[16];
+            if (cd < 1.0f) std::snprintf(cdb, sizeof(cdb), "%.1f", cd);
+            else std::snprintf(cdb, sizeof(cdb), "%d", static_cast<int>(std::ceil(cd)));
+            draw_text(m_font_18, cdb, sr, color_f(0.99f, 0.85f, 0.35f), true, true);
+        } else if (locked) {
+            m_driver->draw2DRectangle(color_f(0.02f, 0.03f, 0.06f, 0.72f), sr);
+            draw_text(m_font_14, "X", sr, color_f(0.86f, 0.42f, 0.42f), true, true);
+        }
+
+        m_click_zones.push_back(ClickZone{
+            sr,
+            nullptr, // LMB drag/release handles action slot press and swap!
+            nullptr,
+            [this, def]() { set_ability_tooltip(def); }
+        });
+    }
+
+    // Purple XP bar beneath action bar
+    const irr::core::recti xp_rect(cx - 328, sh - 28, cx + 328, sh - 10);
+    m_blocking_rects.push_back(xp_rect);
+    if (m_world->get_level() >= m_world->get_max_level()) {
+        char xb[64];
+        std::snprintf(xb, sizeof(xb), "Уровень %d (Макс.)", m_world->get_max_level());
+        draw_bar(xp_rect, 1.0f, color_f(0.58f, 0.24f, 0.86f), color_f(0.04f, 0.04f, 0.07f, 0.94f),
+                 color_f(0.56f, 0.46f, 0.28f), xb, m_font_11);
+    } else {
+        char xb[64];
+        std::snprintf(xb, sizeof(xb), "Опыт: %d / %d", m_world->get_xp(), m_world->get_xp_next());
+        const float frac = static_cast<float>(m_world->get_xp()) / static_cast<float>(std::max(1, m_world->get_xp_next()));
+        draw_bar(xp_rect, frac, color_f(0.58f, 0.24f, 0.86f), color_f(0.04f, 0.04f, 0.07f, 0.94f),
+                 color_f(0.56f, 0.46f, 0.28f), xb, m_font_11);
+    }
+}
+
+void GameHUD::render_micro_menu(int sw, int sh) {
+    // Gold plaque above micro-menu
+    char gbuf[48];
+    std::snprintf(gbuf, sizeof(gbuf), "%d золотых", m_world->get_gold());
+    const irr::core::recti gpill(sw - 168, sh - 86, sw - 14, sh - 60);
+    draw_panel(gpill, color_f(0.05f, 0.06f, 0.09f, 0.92f), color_f(0.76f, 0.60f, 0.24f), 1);
+    draw_text(m_font_11, gbuf, gpill, color_f(0.99f, 0.86f, 0.34f), true, true);
+
+    const int x0 = sw - 404;
+    const int y0 = sh - 54;
+    const irr::core::recti mp(x0, y0, sw - 14, sh - 12);
+    draw_panel(mp, color_f(0.055f, 0.065f, 0.095f, 0.95f), color_f(0.56f, 0.46f, 0.28f), 2);
+    m_blocking_rects.push_back(mp);
+
+    const int bw = 51, bh = 34, bgap = 4;
+    int bx = x0 + 5;
+    const int by = y0 + 4;
+    make_button(make_rect(bx, by, bw, bh), "Герой\n[" + key_short(m_keybinds.char_win) + "]", color_f(0.84f, 0.66f, 0.26f),
+                [this]() { toggle_modal(HudModal::Inventory); }); bx += bw + bgap;
+    make_button(make_rect(bx, by, bw + 2, bh), "Талант\n[" + key_short(m_keybinds.talents_win) + "]", color_f(0.96f, 0.62f, 0.06f),
+                [this]() { toggle_modal(HudModal::Talents); }); bx += bw + 2 + bgap;
+    make_button(make_rect(bx, by, bw, bh), "Сумки\n[" + key_short(m_keybinds.bags_win) + "]", color_f(0.76f, 0.56f, 0.30f),
+                [this]() { toggle_modal(HudModal::Inventory); }); bx += bw + bgap;
+    make_button(make_rect(bx, by, bw, bh), "Лавка\n[" + key_short(m_keybinds.shop_win) + "]", color_f(0.98f, 0.78f, 0.24f),
+                [this]() { toggle_modal(HudModal::Shop); }); bx += bw + bgap;
+    make_button(make_rect(bx, by, bw, bh), "Сбор\n[" + key_short(m_keybinds.loot_key) + "]", color_f(0.28f, 0.84f, 0.50f),
+                [this]() { m_world->collect_nearby_loot(); }); bx += bw + bgap;
+    make_button(make_rect(bx, by, bw, bh), "Карта\n[" + key_short(m_keybinds.map_win) + "]", color_f(0.18f, 0.83f, 0.75f),
+                [this]() { toggle_modal(HudModal::WorldMap); }); bx += bw + bgap;
+    make_button(make_rect(bx, by, bw + 3, bh), "Опции\n[Esc]", color_f(0.58f, 0.66f, 0.80f),
+                [this]() { toggle_modal(HudModal::Settings); });
+}
+
+void GameHUD::render_toast(int sw, int) {
+    if (m_toast_timer <= 0.0f || m_toast_text.empty()) return;
+    const irr::core::recti tr(sw / 2 - 280, 92, sw / 2 + 280, 124);
+    draw_panel(tr, color_f(0.05f, 0.06f, 0.10f, 0.86f), color_f(0.86f, 0.68f, 0.26f, 0.85f), 1);
+    draw_text(m_font_14, m_toast_text, tr, color_f(0.99f, 0.86f, 0.38f), true, true);
+}
+
+void GameHUD::render_modal_inventory(int sw, int sh) {
+    const int w = 1040, h = 640;
+    const int x0 = (sw - w) / 2;
+    const int y0 = (sh - h) / 2;
+    const irr::core::recti win(x0, y0, x0 + w, y0 + h);
+    draw_panel(win, color_f(0.055f, 0.068f, 0.105f, 0.97f), color_f(0.76f, 0.60f, 0.24f), 2);
+    m_blocking_rects.push_back(win);
+
+    // Header
+    draw_panel(make_rect(x0 + 12, y0 + 10, 44, 44), color_f(0.04f, 0.05f, 0.08f), color_f(0.86f, 0.68f, 0.26f), 2);
+    draw_icon(get_portrait_texture("necro"), make_rect(x0 + 15, y0 + 13, 38, 38));
+    draw_panel(make_rect(x0 + 64, y0 + 14, w - 120, 36), color_f(0.09f, 0.11f, 0.16f, 0.96f), color_f(0.55f, 0.44f, 0.22f), 1);
+    draw_text(m_font_18, "Персонаж и Инвентарь", make_rect(x0 + 64, y0 + 14, w - 120, 36), color_f(0.98f, 0.84f, 0.42f), true, true);
+    make_button(make_rect(x0 + w - 48, y0 + 15, 34, 34), "X", color_f(0.86f, 0.24f, 0.24f),
+                [this]() { m_modal = HudModal::None; }, m_font_14);
+
+    // Left Paperdoll Panel
+    const int lp_x = x0 + 12, lp_y = y0 + 64, lp_w = 416, lp_h = h - 76;
+    draw_panel(make_rect(lp_x, lp_y, lp_w, lp_h), color_f(0.04f, 0.05f, 0.09f, 0.96f), color_f(0.45f, 0.38f, 0.24f), 2);
+
+    char banner[64];
+    std::snprintf(banner, sizeof(banner), "НЕКРОМАНТ - УРОВЕНЬ %d", m_world->get_level());
+    draw_text(m_font_14, banner, make_rect(lp_x, lp_y + 8, lp_w, 22), color_f(0.95f, 0.80f, 0.42f), true, true);
+
+    const auto& eq = m_world->get_equipped_gear();
+    auto draw_eq_slot = [&](const std::string& slot_id, int sx, int sy) {
+        const irr::core::recti br(sx, sy, sx + 52, sy + 52);
+        auto it = eq.find(slot_id);
+        if (it != eq.end() && it->second.valid) {
+            const Item& item = it->second;
+            const irr::video::SColor rc = LootSystem::get_rarity_color(item.rarity);
+            const irr::video::SColor rbg = LootSystem::get_rarity_bg(item.rarity);
+            const bool is_sel = (m_selected_source == "equip" && m_selected_slot_id == slot_id);
+            draw_panel(br, rbg, is_sel ? color_f(0.99f, 0.86f, 0.32f) : rc, 2);
+            draw_icon(get_item_icon(item.icon_key, rc), make_rect(sx + 4, sy + 4, 44, 44));
+            if (item.upgrade_level > 0) {
+                draw_text(m_font_11, "+" + std::to_string(item.upgrade_level), make_rect(sx + 4, sy + 2, 24, 14), color_f(0.99f, 0.85f, 0.30f));
+            }
+            m_click_zones.push_back(ClickZone{
+                br,
+                [this, slot_id]() {
+                    m_selected_source = "equip";
+                    m_selected_slot_id = slot_id;
+                    m_selected_inv_idx = -1;
+                    m_selected_bag_idx = -1;
+                },
+                [this, slot_id]() { m_world->unequip_gear(slot_id); },
+                [this, item]() { set_item_tooltip(item, "equip"); }
+            });
+        } else {
+            draw_panel(br, color_f(0.05f, 0.07f, 0.11f, 0.90f), color_f(0.26f, 0.30f, 0.38f), 2);
+            draw_icon(get_item_icon(slot_id, color_f(0.32f, 0.36f, 0.44f)), make_rect(sx + 6, sy + 6, 40, 40),
+                      irr::video::SColor(95, 130, 140, 160));
+        }
+        draw_text(m_font_11, LootSystem::get_slot_label(slot_id), make_rect(sx - 6, sy + 53, 64, 14),
+                  (it != eq.end() && it->second.valid) ? color_f(0.84f, 0.80f, 0.66f) : color_f(0.55f, 0.60f, 0.68f), true, true);
+    };
+
+    const auto& lslots = LootSystem::left_paperdoll_slots();
+    for (size_t i = 0; i < lslots.size(); ++i) {
+        draw_eq_slot(lslots[i], lp_x + 14, lp_y + 42 + static_cast<int>(i) * 76);
+    }
+    const auto& rslots = LootSystem::right_paperdoll_slots();
+    for (size_t i = 0; i < rslots.size(); ++i) {
+        draw_eq_slot(rslots[i], lp_x + lp_w - 66, lp_y + 42 + static_cast<int>(i) * 76);
+    }
+
+    // Center 3D Paperdoll RTT
+    m_paperdoll_vp_rect = make_rect(lp_x + 84, lp_y + 40, 248, 300);
+    draw_panel(m_paperdoll_vp_rect, color_f(0.03f, 0.04f, 0.08f), color_f(0.42f, 0.36f, 0.24f), 2);
+    if (irr::video::ITexture* rtt = m_world->render_character_preview(m_paperdoll_spin_deg, m_frame_delta)) {
+        const irr::core::dimension2du tsz = rtt->getOriginalSize();
+        const irr::core::recti dst(m_paperdoll_vp_rect.UpperLeftCorner.X + 4, m_paperdoll_vp_rect.UpperLeftCorner.Y + 4,
+                                   m_paperdoll_vp_rect.LowerRightCorner.X - 4, m_paperdoll_vp_rect.LowerRightCorner.Y - 4);
+        const irr::core::recti src(0, 0, static_cast<irr::s32>(tsz.Width), static_cast<irr::s32>(tsz.Height));
+        m_driver->draw2DImage(rtt, dst, src);
+    }
+    make_button(make_rect(m_paperdoll_vp_rect.UpperLeftCorner.X + 6, m_paperdoll_vp_rect.UpperLeftCorner.Y + 6, 24, 24),
+                "0", color_f(0.76f, 0.62f, 0.28f), [this]() { m_paperdoll_spin_deg = 0.0f; });
+    draw_text(m_font_11, "ЛКМ — вращать 360°",
+              make_rect(m_paperdoll_vp_rect.UpperLeftCorner.X, m_paperdoll_vp_rect.LowerRightCorner.Y - 19, m_paperdoll_vp_rect.getWidth(), 16),
+              color_f(0.68f, 0.76f, 0.86f), true, true);
+
+    // Center Stats box
+    const irr::core::recti st_box(lp_x + 84, lp_y + 346, lp_x + 84 + 248, lp_y + 346 + 90);
+    draw_panel(st_box, color_f(0.06f, 0.08f, 0.12f, 0.96f), color_f(0.32f, 0.36f, 0.44f), 1);
+    const PlayerStatsSummary& st = m_world->get_stats_summary();
+    const SquadCaps caps = m_world->compute_squad_caps();
+    char sb1[64], sb2[64], sb3[64], sb4[64];
+    std::snprintf(sb1, sizeof(sb1), "Интеллект: %d  ·  Выносл.: %d", st.intellect, st.stamina);
+    std::snprintf(sb2, sizeof(sb2), "Сила закл.: %d  ·  Броня: %d", static_cast<int>(std::lround(st.spell_power)), st.armor);
+    std::snprintf(sb3, sizeof(sb3), "Крит: %d%%  ·  ОЗ: %d / МП: %d", st.crit_pct,
+                  static_cast<int>(std::lround(m_world->get_max_hp())), static_cast<int>(std::lround(m_world->get_max_mana())));
+    std::snprintf(sb4, sizeof(sb4), "Макс. армия: %d (вещи: +%d)", caps.total, st.max_minions_bonus);
+    draw_text(m_font_11, sb1, make_rect(st_box.UpperLeftCorner.X + 4, st_box.UpperLeftCorner.Y + 6, st_box.getWidth() - 8, 18), color_f(0.92f, 0.94f, 0.98f), true, true);
+    draw_text(m_font_11, sb2, make_rect(st_box.UpperLeftCorner.X + 4, st_box.UpperLeftCorner.Y + 26, st_box.getWidth() - 8, 18), color_f(0.92f, 0.94f, 0.98f), true, true);
+    draw_text(m_font_11, sb3, make_rect(st_box.UpperLeftCorner.X + 4, st_box.UpperLeftCorner.Y + 46, st_box.getWidth() - 8, 18), color_f(0.84f, 0.92f, 0.98f), true, true);
+    draw_text(m_font_11, sb4, make_rect(st_box.UpperLeftCorner.X + 4, st_box.UpperLeftCorner.Y + 66, st_box.getWidth() - 8, 18), color_f(0.32f, 0.90f, 0.75f), true, true);
+
+    // Bottom 2 weapon/offhand slots
+    const auto& bslots = LootSystem::bottom_paperdoll_slots();
+    if (bslots.size() >= 2) {
+        draw_eq_slot(bslots[0], lp_x + 144, lp_y + 448);
+        draw_eq_slot(bslots[1], lp_x + 220, lp_y + 448);
+    }
+
+    // Right Panel: 8 Bag Slots + Inventory Grid + Inspector
+    const int rp_x = lp_x + lp_w + 12, rp_y = lp_y, rp_w = w - 24 - lp_w - 12, rp_h = lp_h;
+    draw_panel(make_rect(rp_x, rp_y, rp_w, rp_h), color_f(0.04f, 0.05f, 0.09f, 0.96f), color_f(0.45f, 0.38f, 0.24f), 2);
+
+    const auto& inv = m_world->get_inventory();
+    int used_count = 0;
+    for (const auto& it : inv) if (it.valid) ++used_count;
+
+    draw_text(m_font_14, "Рюкзак · Дополнительные сумки (8 яч.)", make_rect(rp_x + 12, rp_y + 8, 360, 20), color_f(0.95f, 0.80f, 0.42f));
+    char cap_b[48];
+    std::snprintf(cap_b, sizeof(cap_b), "Занято: %d / %zu яч.", used_count, inv.size());
+    draw_text(m_font_14, cap_b, make_rect(rp_x + rp_w - 180, rp_y + 8, 168, 20), color_f(0.18f, 0.85f, 0.76f), true, true);
+
+    const auto& bags = m_world->get_bag_slots();
+    draw_panel(make_rect(rp_x + 10, rp_y + 32, rp_w - 20, 60), color_f(0.05f, 0.07f, 0.11f, 0.94f), color_f(0.30f, 0.34f, 0.42f), 1);
+    for (int i = 0; i < 8; ++i) {
+        const int bx = rp_x + 18 + i * 71;
+        const int by = rp_y + 38;
+        const irr::core::recti br(bx, by, bx + 62, by + 48);
+        const Item& b = bags[static_cast<size_t>(i)];
+        if (b.valid) {
+            const irr::video::SColor rc = LootSystem::get_rarity_color(b.rarity);
+            const irr::video::SColor rbg = LootSystem::get_rarity_bg(b.rarity);
+            draw_panel(br, rbg, rc, 2);
+            draw_icon(get_item_icon("bag", rc), make_rect(bx + 11, by + 4, 40, 36));
+            draw_text(m_font_11, "+" + std::to_string(b.bag_capacity), make_rect(bx + 26, by + 30, 32, 16), rc, true, true);
+            m_click_zones.push_back(ClickZone{
+                br,
+                [this, i]() { m_selected_source = "bag"; m_selected_bag_idx = i; m_selected_inv_idx = -1; m_selected_slot_id.clear(); },
+                [this, i]() { m_world->unequip_bag(i); },
+                [this, b]() { set_item_tooltip(b, "bag"); }
+            });
+        } else {
+            draw_panel(br, color_f(0.05f, 0.07f, 0.11f, 0.88f), color_f(0.24f, 0.28f, 0.34f), 1);
+            draw_icon(get_item_icon("bag", color_f(0.32f, 0.36f, 0.44f)), make_rect(bx + 15, by + 8, 32, 32), irr::video::SColor(75, 120, 130, 140));
+        }
+    }
+
+    // Bags toolbar
+    const int tb_y = rp_y + 100;
+    draw_text(m_font_11, "Сумки (ПКМ — надеть / использовать)", make_rect(rp_x + 12, tb_y + 4, 290, 20), color_f(0.90f, 0.84f, 0.64f));
+    const std::string al_txt = std::string(m_world->is_auto_loot() ? "[V] " : "[ ] ") + "Автолут";
+    make_button(make_rect(rp_x + 310, tb_y, 92, 26), al_txt,
+                m_world->is_auto_loot() ? color_f(0.28f, 0.88f, 0.56f) : color_f(0.45f, 0.50f, 0.58f),
+                [this]() { m_world->set_auto_loot(!m_world->is_auto_loot()); });
+    make_button(make_rect(rp_x + 408, tb_y, 88, 26), "Сбор [" + key_short(m_keybinds.loot_key) + "]", color_f(0.28f, 0.84f, 0.50f),
+                [this]() { m_world->collect_nearby_loot(); });
+    make_button(make_rect(rp_x + 502, tb_y, 86, 26), "Лавка [" + key_short(m_keybinds.shop_win) + "]", color_f(0.98f, 0.78f, 0.24f),
+                [this]() { m_modal = HudModal::Shop; });
+
+    // Inventory Grid (8 cols, 4 visible rows = 32 cells scrollable)
+    m_inv_scroll_rect = make_rect(rp_x + 10, rp_y + 132, rp_w - 20, 266);
+    draw_panel(m_inv_scroll_rect, color_f(0.03f, 0.05f, 0.08f, 0.94f), color_f(0.32f, 0.36f, 0.44f), 1);
+
+    const int total_rows = std::max(1, static_cast<int>((inv.size() + 7) / 8));
+    const int vis_rows = 4;
+    m_inv_scroll_row = clamp_i(m_inv_scroll_row, 0, std::max(0, total_rows - vis_rows));
+
+    for (int row = 0; row < vis_rows; ++row) {
+        const int r_idx = row + m_inv_scroll_row;
+        if (r_idx >= total_rows) break;
+        for (int col = 0; col < 8; ++col) {
+            const int idx = r_idx * 8 + col;
+            if (idx >= static_cast<int>(inv.size())) break;
+            const int cx = m_inv_scroll_rect.UpperLeftCorner.X + 10 + col * 68;
+            const int cy = m_inv_scroll_rect.UpperLeftCorner.Y + 10 + row * 62;
+            const irr::core::recti cr(cx, cy, cx + 60, cy + 54);
+            const Item& item = inv[static_cast<size_t>(idx)];
+            if (item.valid) {
+                const irr::video::SColor rc = LootSystem::get_rarity_color(item.rarity);
+                const irr::video::SColor rbg = LootSystem::get_rarity_bg(item.rarity);
+                const bool is_sel = (m_selected_source == "inv" && m_selected_inv_idx == idx);
+                draw_panel(cr, rbg, is_sel ? color_f(0.99f, 0.86f, 0.32f) : rc, 2);
+                draw_icon(get_item_icon(item.icon_key, rc), make_rect(cx + 8, cy + 5, 44, 44));
+
+                std::string badge;
+                irr::video::SColor bcol = color_f(0.96f, 0.94f, 0.88f);
+                if (item.kind == "consumable") badge = std::to_string(item.count);
+                else if (item.kind == "bag") { badge = "+" + std::to_string(item.bag_capacity); bcol = rc; }
+                else {
+                    auto eq_it = eq.find(item.slot);
+                    const float cur_sc = (eq_it != eq.end() && eq_it->second.valid) ? LootSystem::get_item_score(eq_it->second) : 0.0f;
+                    if (LootSystem::get_item_score(item) > cur_sc) {
+                        draw_text(m_font_11, "^", make_rect(cx + 4, cy + 2, 16, 14), color_f(0.28f, 0.96f, 0.52f));
+                    }
+                    if (item.upgrade_level > 0) {
+                        badge = "+" + std::to_string(item.upgrade_level);
+                        bcol = color_f(0.99f, 0.85f, 0.32f);
+                    }
+                }
+                if (!badge.empty()) {
+                    draw_text(m_font_11, badge, make_rect(cx + 28, cy + 36, 28, 16), bcol, true, true);
+                }
+
+                m_click_zones.push_back(ClickZone{
+                    cr,
+                    [this, idx]() { m_selected_source = "inv"; m_selected_inv_idx = idx; m_selected_slot_id.clear(); m_selected_bag_idx = -1; },
+                    [this, idx]() { m_world->equip_or_use_item(idx); },
+                    [this, item]() { set_item_tooltip(item, "inv"); }
+                });
+            } else {
+                draw_panel(cr, color_f(0.05f, 0.07f, 0.11f, 0.84f), color_f(0.20f, 0.24f, 0.30f), 1);
+            }
+        }
+    }
+
+    if (total_rows > vis_rows) {
+        make_button(make_rect(m_inv_scroll_rect.LowerRightCorner.X - 30, m_inv_scroll_rect.UpperLeftCorner.Y + 8, 22, 24),
+                    "^", color_f(0.55f, 0.65f, 0.78f), [this]() { m_inv_scroll_row = std::max(0, m_inv_scroll_row - 1); });
+        make_button(make_rect(m_inv_scroll_rect.LowerRightCorner.X - 30, m_inv_scroll_rect.LowerRightCorner.Y - 32, 22, 24),
+                    "v", color_f(0.55f, 0.65f, 0.78f), [this, total_rows, vis_rows]() {
+                        m_inv_scroll_row = std::min(total_rows - vis_rows, m_inv_scroll_row + 1);
+                    });
+    }
+
+    // Inspector Box
+    const irr::core::recti insp(rp_x + 10, rp_y + 406, rp_x + rp_w - 10, rp_y + 516);
+    draw_panel(insp, color_f(0.06f, 0.08f, 0.13f, 0.96f), color_f(0.45f, 0.38f, 0.24f), 1);
+
+    const Item* sel_item = nullptr;
+    if (m_selected_source == "inv" && m_selected_inv_idx >= 0 && m_selected_inv_idx < static_cast<int>(inv.size()) && inv[static_cast<size_t>(m_selected_inv_idx)].valid) {
+        sel_item = &inv[static_cast<size_t>(m_selected_inv_idx)];
+    } else if (m_selected_source == "equip" && !m_selected_slot_id.empty()) {
+        auto it = eq.find(m_selected_slot_id);
+        if (it != eq.end() && it->second.valid) sel_item = &it->second;
+    } else if (m_selected_source == "bag" && m_selected_bag_idx >= 0 && m_selected_bag_idx < 8 && bags[static_cast<size_t>(m_selected_bag_idx)].valid) {
+        sel_item = &bags[static_cast<size_t>(m_selected_bag_idx)];
+    }
+
+    if (sel_item) {
+        const irr::video::SColor rc = LootSystem::get_rarity_color(sel_item->rarity);
+        draw_text(m_font_14, sel_item->name, make_rect(insp.UpperLeftCorner.X + 10, insp.UpperLeftCorner.Y + 8, 420, 20), rc);
+        char sub[128];
+        std::snprintf(sub, sizeof(sub), "%s · %s · Ур. %d · Цена: %d зол.",
+                      LootSystem::get_rarity_label(sel_item->rarity).c_str(),
+                      LootSystem::get_slot_label(sel_item->slot).c_str(),
+                      sel_item->item_level, sel_item->gold_value);
+        draw_text(m_font_11, sub, make_rect(insp.UpperLeftCorner.X + 10, insp.UpperLeftCorner.Y + 32, 420, 18), color_f(0.70f, 0.76f, 0.84f));
+        draw_text(m_font_11, replace_newlines(LootSystem::format_item_stats(*sel_item), " · "),
+                  make_rect(insp.UpperLeftCorner.X + 10, insp.UpperLeftCorner.Y + 54, 420, 48), color_f(0.34f, 0.88f, 0.55f));
+
+        std::string eq_cap = "Снять в сумку";
+        if (m_selected_source == "inv") {
+            if (sel_item->kind == "consumable") eq_cap = "Использовать";
+            else if (sel_item->kind == "bag") eq_cap = "Надеть сумку";
+            else eq_cap = "Надеть";
+        }
+        make_button(make_rect(insp.LowerRightCorner.X - 150, insp.UpperLeftCorner.Y + 8, 140, 28), eq_cap, color_f(0.22f, 0.74f, 0.97f), [this]() {
+            if (m_selected_source == "inv" && m_selected_inv_idx >= 0) m_world->equip_or_use_item(m_selected_inv_idx);
+            else if (m_selected_source == "equip" && !m_selected_slot_id.empty()) m_world->unequip_gear(m_selected_slot_id);
+            else if (m_selected_source == "bag" && m_selected_bag_idx >= 0) m_world->unequip_bag(m_selected_bag_idx);
+        });
+        char sell_cap[48];
+        std::snprintf(sell_cap, sizeof(sell_cap), "Продать (+%d)", sel_item->gold_value);
+        make_button(make_rect(insp.LowerRightCorner.X - 150, insp.UpperLeftCorner.Y + 41, 140, 28), sell_cap, color_f(0.96f, 0.72f, 0.24f),
+                    [this]() { if (m_selected_source == "inv") m_world->sell_item(m_selected_inv_idx); },
+                    nullptr, m_selected_source != "inv");
+        make_button(make_rect(insp.LowerRightCorner.X - 150, insp.UpperLeftCorner.Y + 74, 140, 28), "Выбросить", color_f(0.94f, 0.30f, 0.30f),
+                    [this]() { if (m_selected_source == "inv") m_world->discard_item(m_selected_inv_idx); },
+                    nullptr, m_selected_source != "inv");
+    } else {
+        draw_text(m_font_14, "Выберите предмет (ЛКМ — осмотр, ПКМ — надеть)",
+                  make_rect(insp.UpperLeftCorner.X + 10, insp.UpperLeftCorner.Y + 12, 540, 20), color_f(0.86f, 0.88f, 0.92f));
+        draw_text(m_font_11, "Наведите курсор на предмет для подробной подсказки и сравнения.",
+                  make_rect(insp.UpperLeftCorner.X + 10, insp.UpperLeftCorner.Y + 40, 540, 20), color_f(0.68f, 0.74f, 0.82f));
+    }
+
+    // Gold footer
+    char gstr[48];
+    std::snprintf(gstr, sizeof(gstr), "%d зол.", m_world->get_gold());
+    const irr::core::recti gf(rp_x + rp_w - 130, rp_y + rp_h - 36, rp_x + rp_w - 10, rp_y + rp_h - 8);
+    draw_panel(gf, color_f(0.06f, 0.07f, 0.11f, 0.96f), color_f(0.76f, 0.58f, 0.22f), 1);
+    draw_text(m_font_14, gstr, gf, color_f(0.99f, 0.84f, 0.32f), true, true);
+}
+
+void GameHUD::render_modal_talents(int sw, int sh) {
+    const int w = 664, h = 640;
+    const int x0 = (sw - w) / 2;
+    const int y0 = (sh - h) / 2;
+    const irr::core::recti win(x0, y0, x0 + w, y0 + h);
+    draw_panel(win, color_f(0.055f, 0.068f, 0.105f, 0.97f), color_f(0.76f, 0.60f, 0.24f), 2);
+    m_blocking_rects.push_back(win);
+
+    const char* branch_keys[3] = {"army", "magic", "blood"};
+    const char* branch_titles[3] = {"Повелитель нежити", "Тёмная магия", "Кровь и Кость"};
+    const irr::video::SColor branch_cols[3] = {
+        color_f(0.18f, 0.85f, 0.72f), color_f(0.24f, 0.76f, 0.98f), color_f(0.92f, 0.30f, 0.38f)
+    };
+
+    // Header
+    draw_panel(make_rect(x0 + 12, y0 + 10, 44, 44), color_f(0.04f, 0.05f, 0.08f), color_f(0.86f, 0.68f, 0.26f), 2);
+    draw_icon(get_portrait_texture("lich"), make_rect(x0 + 15, y0 + 13, 38, 38));
+    draw_panel(make_rect(x0 + 64, y0 + 14, w - 120, 36), color_f(0.09f, 0.11f, 0.16f, 0.96f), color_f(0.55f, 0.44f, 0.22f), 1);
+    draw_text(m_font_18, std::string("Таланты - ") + branch_titles[m_talent_tab], make_rect(x0 + 64, y0 + 14, w - 120, 36),
+              color_f(0.98f, 0.84f, 0.42f), true, true);
+    make_button(make_rect(x0 + w - 48, y0 + 15, 34, 34), "X", color_f(0.86f, 0.24f, 0.24f),
+                [this]() { m_modal = HudModal::None; }, m_font_14);
+
+    const auto& defs = WorldData::get_talent_defs();
+    const auto& ranks = m_world->get_talent_ranks();
+    std::unordered_map<std::string, TalentDef> by_id;
+    int spent[3] = {0, 0, 0};
+    for (const auto& td : defs) {
+        by_id[td.id] = td;
+        const int r = (ranks.count(td.id) ? ranks.at(td.id) : 0);
+        for (int b = 0; b < 3; ++b) {
+            if (td.branch == branch_keys[b]) spent[b] += r;
+        }
+    }
+
+    // 3 Branch tabs
+    for (int b = 0; b < 3; ++b) {
+        char tb[64];
+        std::snprintf(tb, sizeof(tb), "%s (%d)", branch_titles[b], spent[b]);
+        const bool sel = (m_talent_tab == b);
+        make_button(make_rect(x0 + 14 + b * 214, y0 + 62, 208, 30), tb,
+                    sel ? color_f(0.86f, 0.68f, 0.26f) : color_f(0.36f, 0.32f, 0.24f),
+                    [this, b]() { m_talent_tab = b; }, m_font_11, false,
+                    sel ? color_f(0.16f, 0.14f, 0.08f, 0.98f) : color_f(0.08f, 0.10f, 0.15f, 0.94f));
+    }
+
+    // Talent Canvas
+    const irr::core::recti canvas(x0 + 14, y0 + 98, x0 + w - 14, y0 + h - 54);
+    draw_panel(canvas, color_f(0.03f, 0.05f, 0.09f, 0.96f), color_f(0.45f, 0.38f, 0.22f), 2);
+    draw_icon(get_talent_backdrop_texture(), make_rect(canvas.UpperLeftCorner.X + 2, canvas.UpperLeftCorner.Y + 2,
+                                                       canvas.getWidth() - 4, canvas.getHeight() - 4));
+
+    const std::string active_branch = branch_keys[m_talent_tab];
+    const irr::video::SColor bcol = branch_cols[m_talent_tab];
+    const int node_w = 58, node_h = 58;
+    const int base_x = canvas.UpperLeftCorner.X + 106;
+    const int base_y = canvas.UpperLeftCorner.Y + 18;
+
+    auto node_pos = [&](int col, int row) -> irr::core::position2di {
+        return irr::core::position2di(base_x + col * 184, base_y + row * 92);
+    };
+
+    // Connector arrows first
+    for (const auto& td : defs) {
+        if (td.branch != active_branch || td.req_id.empty()) continue;
+        auto pit = by_id.find(td.req_id);
+        if (pit == by_id.end()) continue;
+        const irr::core::position2di p0 = node_pos(pit->second.col, pit->second.row);
+        const irr::core::position2di p1 = node_pos(td.col, td.row);
+        const int x_start = p0.X + node_w / 2;
+        const int y_start = p0.Y + node_h;
+        const int x_end = p1.X + node_w / 2;
+        const int y_end = p1.Y - 2;
+        const int parent_rank = ranks.count(td.req_id) ? ranks.at(td.req_id) : 0;
+        const bool unlocked = (parent_rank >= td.req_rank);
+        const irr::video::SColor ecol = unlocked ? color_f(0.96f, 0.78f, 0.24f) : color_f(0.32f, 0.36f, 0.44f);
+
+        auto thick_line = [&](int ax, int ay, int bx, int by) {
+            for (int ox = -1; ox <= 1; ++ox) {
+                m_driver->draw2DLine(irr::core::position2di(ax + ox, ay), irr::core::position2di(bx + ox, by), ecol);
+            }
+            for (int oy = -1; oy <= 1; ++oy) {
+                m_driver->draw2DLine(irr::core::position2di(ax, ay + oy), irr::core::position2di(bx, by + oy), ecol);
+            }
+        };
+
+        if (std::abs(x_start - x_end) <= 2) {
+            thick_line(x_start, y_start, x_end, y_end);
+        } else {
+            const int mid_y = (y_start + y_end) / 2;
+            thick_line(x_start, y_start, x_start, mid_y);
+            thick_line(x_start, mid_y, x_end, mid_y);
+            thick_line(x_end, mid_y, x_end, y_end);
+        }
+        // Arrowhead
+        for (int dy = -6; dy <= 0; ++dy) {
+            const int hw = (-dy);
+            m_driver->draw2DLine(irr::core::position2di(x_end - hw, y_end + dy), irr::core::position2di(x_end + hw, y_end + dy), ecol);
+        }
+    }
+
+    // Talent Nodes
+    const int pts = m_world->get_talent_points();
+    const int plvl = m_world->get_level();
+    for (const auto& td : defs) {
+        if (td.branch != active_branch) continue;
+        const irr::core::position2di p = node_pos(td.col, td.row);
+        const int cur = ranks.count(td.id) ? ranks.at(td.id) : 0;
+        const bool req_met = td.req_id.empty() || ((ranks.count(td.req_id) ? ranks.at(td.req_id) : 0) >= td.req_rank);
+        const bool lvl_met = (plvl >= td.min_level);
+        const bool can_learn = (pts > 0 && cur < td.max_rank && lvl_met && req_met);
+
+        irr::video::SColor bd = color_f(0.34f, 0.38f, 0.46f);
+        irr::video::SColor bg = color_f(0.06f, 0.08f, 0.12f, 0.96f);
+        irr::video::SColor tint(255, 255, 255, 255);
+        if (cur >= td.max_rank) {
+            bd = color_f(0.99f, 0.78f, 0.22f);
+            bg = color_f(0.20f, 0.15f, 0.05f, 0.98f);
+        } else if (can_learn) {
+            bd = color_f(0.24f, 0.94f, 0.48f);
+            bg = color_f(0.07f, 0.20f, 0.12f, 0.98f);
+        } else if (cur > 0) {
+            bd = color_f(0.88f, 0.70f, 0.26f);
+            bg = color_f(0.11f, 0.14f, 0.20f, 0.98f);
+        } else {
+            tint = irr::video::SColor(220, 90, 96, 110);
+        }
+
+        const irr::core::recti nr(p.X, p.Y, p.X + node_w, p.Y + node_h);
+        draw_panel(nr, bg, bd, 2);
+        draw_icon(get_talent_icon(td.id, bcol), make_rect(p.X + 4, p.Y + 4, node_w - 8, node_h - 8), tint);
+
+        // Rank badge
+        char rb[16];
+        std::snprintf(rb, sizeof(rb), "%d/%d", cur, td.max_rank);
+        const irr::core::recti rbox(p.X + node_w - 30, p.Y + node_h - 16, p.X + node_w + 2, p.Y + node_h + 2);
+        draw_panel(rbox, color_f(0.03f, 0.04f, 0.07f, 0.96f), bd, 1);
+        draw_text(m_font_11, rb, rbox, (cur >= td.max_rank) ? color_f(0.99f, 0.85f, 0.35f) : (can_learn ? color_f(0.32f, 0.96f, 0.56f) : color_f(0.86f, 0.90f, 0.94f)), true, true);
+
+        // Caption below
+        const irr::video::SColor cap_c = (cur >= td.max_rank) ? color_f(0.98f, 0.86f, 0.44f)
+            : (can_learn ? color_f(0.38f, 0.96f, 0.58f) : ((cur > 0) ? color_f(0.88f, 0.92f, 0.96f) : color_f(0.62f, 0.68f, 0.76f)));
+        draw_text(m_font_11, td.name, make_rect(p.X - 36, p.Y + node_h + 3, node_w + 72, 18), cap_c, true, true);
+
+        const std::string tid = td.id;
+        m_click_zones.push_back(ClickZone{
+            nr,
+            [this, tid]() { m_world->allocate_talent(tid); },
+            nullptr,
+            [this, td, cur, can_learn, by_id]() { set_talent_tooltip(td, cur, can_learn, by_id); }
+        });
+    }
+
+    // Footer bar
+    const int fy = y0 + h - 44;
+    const int respec_c = m_world->get_respec_cost();
+    std::string rtxt = "Сбросить";
+    if (respec_c > 0) {
+        char rb[48];
+        std::snprintf(rb, sizeof(rb), "Сбросить (%d зол.)", respec_c);
+        rtxt = rb;
+    }
+    make_button(make_rect(x0 + 14, fy, 165, 30), rtxt, color_f(0.76f, 0.28f, 0.22f),
+                [this]() { m_world->respec_talents(); });
+
+    char pstr[96];
+    std::snprintf(pstr, sizeof(pstr), "Очков талантов: %d · Армия: %d/%d (Ур. %d)",
+                  pts, m_world->get_army_count(), m_world->compute_squad_caps().total, plvl);
+    draw_text(m_font_14, pstr, make_rect(x0 + 185, fy, w - 325, 30), color_f(0.99f, 0.85f, 0.36f), true, true);
+
+    make_button(make_rect(x0 + w - 134, fy, 120, 30), "Принять", color_f(0.86f, 0.66f, 0.24f),
+                [this]() { m_modal = HudModal::None; });
+}
+
+void GameHUD::render_modal_world_map(int sw, int sh) {
+    const int w = 760, h = 540;
+    const int x0 = (sw - w) / 2;
+    const int y0 = (sh - h) / 2;
+    const irr::core::recti win(x0, y0, x0 + w, y0 + h);
+    draw_panel(win, color_f(0.06f, 0.08f, 0.13f, 0.96f), color_f(0.18f, 0.83f, 0.75f), 2);
+    m_blocking_rects.push_back(win);
+
+    draw_text(m_font_18, "Карта острова (7 биомов и Святилище)", make_rect(x0 + 16, y0 + 12, 560, 28), color_f(0.18f, 0.83f, 0.75f));
+    make_button(make_rect(x0 + w - 130, y0 + 12, 114, 30), "Закрыть [" + key_short(m_keybinds.map_win) + "]",
+                color_f(0.94f, 0.27f, 0.27f), [this]() { m_modal = HudModal::None; });
+
+    const irr::core::recti map_box(x0 + 16, y0 + 54, x0 + 16 + 466, y0 + 54 + 466);
+    render_radar_contents(map_box, true, 1.0f);
+
+    const int tx = x0 + 498;
+    draw_text(m_font_14, "Быстрый переход:", make_rect(tx, y0 + 56, 240, 22), color_f(0.95f, 0.90f, 0.72f));
+    make_button(make_rect(tx, y0 + 88, 244, 36), "0. Святилище (Безопасно)", color_f(0.18f, 0.83f, 0.75f), [this]() {
+        m_world->teleport_to_zone(0);
+        m_modal = HudModal::None;
+    });
+    const auto& specs = WorldData::get_zone_specs();
+    for (size_t i = 0; i < specs.size(); ++i) {
+        const auto& sp = specs[i];
+        char lb[64];
+        std::snprintf(lb, sizeof(lb), "%d. %s", sp.level, sp.biome_name.c_str());
+        const int z_lvl = sp.level;
+        make_button(make_rect(tx, y0 + 132 + static_cast<int>(i) * 42, 244, 36), lb, sp.accent, [this, z_lvl]() {
+            m_world->teleport_to_zone(z_lvl);
+            m_modal = HudModal::None;
+        });
+    }
+    make_button(make_rect(tx, y0 + 132 + static_cast<int>(specs.size()) * 42, 244, 36),
+                "7. Плато Цитадели (Боссы)", color_f(0.96f, 0.62f, 0.04f), [this]() {
+                    m_world->teleport_to_zone(7);
+                    m_modal = HudModal::None;
+                });
+}
+
+void GameHUD::render_modal_shop(int sw, int sh) {
+    const int w = 870, h = 590;
+    const int x0 = (sw - w) / 2;
+    const int y0 = (sh - h) / 2;
+    const irr::core::recti win(x0, y0, x0 + w, y0 + h);
+    draw_panel(win, color_f(0.05f, 0.07f, 0.12f, 0.97f), color_f(0.96f, 0.74f, 0.22f), 2);
+    m_blocking_rects.push_back(win);
+
+    draw_text(m_font_18, "Лавка Интенданта Моргрейна", make_rect(x0 + 16, y0 + 12, 460, 28), color_f(0.99f, 0.85f, 0.42f));
+    const int gold = m_world->get_gold();
+    char gb[48];
+    std::snprintf(gb, sizeof(gb), "Золото: %d", gold);
+    draw_text(m_font_14, gb, make_rect(x0 + w - 280, y0 + 14, 140, 24), color_f(0.99f, 0.86f, 0.30f), true, true);
+    make_button(make_rect(x0 + w - 124, y0 + 12, 108, 30), "Закрыть [" + key_short(m_keybinds.shop_win) + "]",
+                color_f(0.94f, 0.27f, 0.27f), [this]() { m_modal = HudModal::None; });
+
+    const char* tab_names[3] = {"Товары и зелья", "Заточка (+1..+3)", "Продажа из сумок"};
+    for (int t = 0; t < 3; ++t) {
+        const bool sel = (m_shop_tab == t);
+        make_button(make_rect(x0 + 16 + t * 204, y0 + 50, 198, 30), tab_names[t],
+                    sel ? color_f(0.96f, 0.74f, 0.22f) : color_f(0.36f, 0.38f, 0.44f),
+                    [this, t]() { m_shop_tab = t; m_shop_scroll_row = 0; }, m_font_11, false,
+                    sel ? color_f(0.16f, 0.14f, 0.08f, 0.98f) : color_f(0.08f, 0.10f, 0.15f, 0.94f));
+    }
+
+    const irr::core::recti body(x0 + 16, y0 + 88, x0 + w - 16, y0 + h - 14);
+    draw_panel(body, color_f(0.04f, 0.05f, 0.09f, 0.94f), color_f(0.36f, 0.38f, 0.44f), 1);
+    m_shop_scroll_rect = body;
+
+    if (m_shop_tab == 0) {
+        draw_text(m_font_14, "Редкая и эпическая экипировка под ваш уровень:", make_rect(body.UpperLeftCorner.X + 12, body.UpperLeftCorner.Y + 8, 520, 22), color_f(0.76f, 0.88f, 0.98f));
+        make_button(make_rect(body.LowerRightCorner.X - 180, body.UpperLeftCorner.Y + 6, 168, 28), "Обновить (15 зол.)",
+                    color_f(0.22f, 0.74f, 0.97f), [this]() { m_world->refresh_merchant(); });
+
+        const auto& stock = m_world->get_merchant_stock();
+        for (size_t i = 0; i < stock.size() && i < 6; ++i) {
+            const int col = static_cast<int>(i % 2);
+            const int row = static_cast<int>(i / 2);
+            const int cx = body.UpperLeftCorner.X + 12 + col * 408;
+            const int cy = body.UpperLeftCorner.Y + 42 + row * 72;
+            const irr::core::recti card(cx, cy, cx + 398, cy + 64);
+            const Item& item = stock[i];
+            if (item.valid) {
+                const irr::video::SColor rc = LootSystem::get_rarity_color(item.rarity);
+                draw_panel(card, LootSystem::get_rarity_bg(item.rarity), rc, 2);
+                draw_icon(get_item_icon(item.icon_key, rc), make_rect(cx + 8, cy + 14, 36, 36));
+                draw_text(m_font_14, item.name, make_rect(cx + 52, cy + 8, 236, 20), rc);
+                draw_text(m_font_11, LootSystem::get_slot_label(item.slot) + " · " + replace_newlines(LootSystem::format_item_stats(item), ", "),
+                          make_rect(cx + 52, cy + 32, 236, 22), color_f(0.84f, 0.90f, 0.94f));
+                char pbuf[32];
+                std::snprintf(pbuf, sizeof(pbuf), "Купить\n%d зол.", item.buy_price);
+                const int sidx = static_cast<int>(i);
+                make_button(make_rect(cx + 296, cy + 12, 92, 40), pbuf, color_f(0.96f, 0.74f, 0.24f),
+                            [this, sidx]() { m_world->buy_merchant_item(sidx); }, m_font_11, gold < item.buy_price);
+                m_click_zones.push_back(ClickZone{card, nullptr, nullptr, [this, item]() { set_item_tooltip(item, "shop"); }});
+            } else {
+                draw_panel(card, color_f(0.05f, 0.06f, 0.09f, 0.8f), color_f(0.24f, 0.28f, 0.34f), 1);
+                draw_text(m_font_14, "Продано", card, color_f(0.50f, 0.55f, 0.62f), true, true);
+            }
+        }
+
+        draw_text(m_font_14, "Зелья и свитки (усиления на 60 сек):", make_rect(body.UpperLeftCorner.X + 12, body.UpperLeftCorner.Y + 266, 520, 22), color_f(0.32f, 0.90f, 0.56f));
+        const char* effs[4] = {"potion_hp", "potion_mana", "scroll_power", "scroll_armor"};
+        for (int i = 0; i < 4; ++i) {
+            const std::string eff = effs[i];
+            const Item sample = LootSystem::make_consumable(eff, 1);
+            const irr::video::SColor rc = LootSystem::get_rarity_color(sample.rarity);
+            const int col = i % 2;
+            const int row = i / 2;
+            const int cx = body.UpperLeftCorner.X + 12 + col * 408;
+            const int cy = body.UpperLeftCorner.Y + 296 + row * 72;
+            const irr::core::recti card(cx, cy, cx + 398, cy + 64);
+            draw_panel(card, LootSystem::get_rarity_bg(sample.rarity), rc, 2);
+            draw_icon(get_item_icon(sample.icon_key, rc), make_rect(cx + 8, cy + 14, 36, 36));
+            draw_text(m_font_14, sample.name, make_rect(cx + 52, cy + 8, 236, 20), rc);
+            draw_text(m_font_11, sample.desc, make_rect(cx + 52, cy + 32, 236, 22), color_f(0.84f, 0.90f, 0.94f));
+            char pbuf[32];
+            std::snprintf(pbuf, sizeof(pbuf), "Купить\n%d зол.", sample.buy_price);
+            make_button(make_rect(cx + 296, cy + 12, 92, 40), pbuf, rc,
+                        [this, eff]() { m_world->buy_consumable(eff); }, m_font_11, gold < sample.buy_price);
+        }
+    } else if (m_shop_tab == 1) {
+        draw_text(m_font_14, "Улучшение надетого снаряжения за золото (до +3, +26% характеристик):",
+                  make_rect(body.UpperLeftCorner.X + 12, body.UpperLeftCorner.Y + 10, 760, 22), color_f(0.98f, 0.82f, 0.36f));
+        const auto& eq = m_world->get_equipped_gear();
+        std::vector<std::string> slots;
+        for (const auto& s : LootSystem::equip_slots()) {
+            auto it = eq.find(s);
+            if (it != eq.end() && it->second.valid) slots.push_back(s);
+        }
+        const int vis = 7;
+        m_shop_scroll_row = clamp_i(m_shop_scroll_row, 0, std::max(0, static_cast<int>(slots.size()) - vis));
+        for (int i = 0; i < vis && (i + m_shop_scroll_row) < static_cast<int>(slots.size()); ++i) {
+            const std::string& sid = slots[static_cast<size_t>(i + m_shop_scroll_row)];
+            const Item& item = eq.at(sid);
+            const irr::video::SColor rc = LootSystem::get_rarity_color(item.rarity);
+            const int cy = body.UpperLeftCorner.Y + 42 + i * 60;
+            const irr::core::recti card(body.UpperLeftCorner.X + 12, cy, body.LowerRightCorner.X - 36, cy + 54);
+            draw_panel(card, color_f(0.06f, 0.09f, 0.14f, 0.94f), rc, 1);
+            draw_icon(get_item_icon(item.icon_key, rc), make_rect(card.UpperLeftCorner.X + 8, cy + 10, 34, 34));
+            draw_text(m_font_14, item.name + " (" + LootSystem::get_slot_label(sid) + ")",
+                      make_rect(card.UpperLeftCorner.X + 50, cy + 6, 510, 20), rc);
+            draw_text(m_font_11, replace_newlines(LootSystem::format_item_stats(item), " · "),
+                      make_rect(card.UpperLeftCorner.X + 50, cy + 28, 510, 18), color_f(0.75f, 0.88f, 0.78f));
+            const int cost = LootSystem::get_upgrade_cost(item);
+            char ub[48];
+            if (item.upgrade_level >= 3) std::snprintf(ub, sizeof(ub), "Макс. (+3)");
+            else std::snprintf(ub, sizeof(ub), "Заточить +%d (%d зол.)", item.upgrade_level + 1, cost);
+            make_button(make_rect(card.LowerRightCorner.X - 178, cy + 10, 168, 34), ub, color_f(0.98f, 0.76f, 0.24f),
+                        [this, sid]() { m_world->upgrade_equipped(sid); }, m_font_11, item.upgrade_level >= 3 || gold < cost);
+        }
+        if (static_cast<int>(slots.size()) > vis) {
+            make_button(make_rect(body.LowerRightCorner.X - 30, body.UpperLeftCorner.Y + 42, 22, 24), "^", color_f(0.6f, 0.7f, 0.8f),
+                        [this]() { m_shop_scroll_row = std::max(0, m_shop_scroll_row - 1); });
+            make_button(make_rect(body.LowerRightCorner.X - 30, body.LowerRightCorner.Y - 34, 22, 24), "v", color_f(0.6f, 0.7f, 0.8f),
+                        [this, &slots, vis]() { m_shop_scroll_row = std::min(static_cast<int>(slots.size()) - vis, m_shop_scroll_row + 1); });
+        }
+    } else {
+        draw_text(m_font_14, "Быстрая продажа предметов из сумок:", make_rect(body.UpperLeftCorner.X + 12, body.UpperLeftCorner.Y + 10, 520, 22), color_f(0.86f, 0.90f, 0.95f));
+        make_button(make_rect(body.LowerRightCorner.X - 230, body.UpperLeftCorner.Y + 6, 218, 30), "Продать всё серое/белое",
+                    color_f(0.96f, 0.72f, 0.24f), [this]() { m_world->sell_all_junk(); });
+
+        const auto& inv = m_world->get_inventory();
+        std::vector<int> valid_indices;
+        for (int i = 0; i < static_cast<int>(inv.size()); ++i) {
+            if (inv[static_cast<size_t>(i)].valid) valid_indices.push_back(i);
+        }
+        const int vis = 7;
+        m_shop_scroll_row = clamp_i(m_shop_scroll_row, 0, std::max(0, static_cast<int>(valid_indices.size()) - vis));
+        if (valid_indices.empty()) {
+            draw_text(m_font_14, "Сумки пусты — нечего продавать.", make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 60, 400, 24), color_f(0.65f, 0.70f, 0.78f));
+        }
+        for (int i = 0; i < vis && (i + m_shop_scroll_row) < static_cast<int>(valid_indices.size()); ++i) {
+            const int idx = valid_indices[static_cast<size_t>(i + m_shop_scroll_row)];
+            const Item& item = inv[static_cast<size_t>(idx)];
+            const irr::video::SColor rc = LootSystem::get_rarity_color(item.rarity);
+            const int cy = body.UpperLeftCorner.Y + 42 + i * 60;
+            const irr::core::recti card(body.UpperLeftCorner.X + 12, cy, body.LowerRightCorner.X - 36, cy + 54);
+            draw_panel(card, color_f(0.06f, 0.08f, 0.13f, 0.94f), rc, 1);
+            draw_icon(get_item_icon(item.icon_key, rc), make_rect(card.UpperLeftCorner.X + 8, cy + 10, 34, 34));
+            draw_text(m_font_14, item.name + " (" + LootSystem::get_rarity_label(item.rarity) + ")",
+                      make_rect(card.UpperLeftCorner.X + 50, cy + 6, 520, 20), rc);
+            draw_text(m_font_11, replace_newlines(LootSystem::format_item_stats(item), " · "),
+                      make_rect(card.UpperLeftCorner.X + 50, cy + 28, 520, 18), color_f(0.75f, 0.80f, 0.86f));
+            char sb[48];
+            std::snprintf(sb, sizeof(sb), "Продать (+%d зол.)", item.gold_value);
+            make_button(make_rect(card.LowerRightCorner.X - 160, cy + 10, 150, 34), sb, color_f(0.96f, 0.72f, 0.24f),
+                        [this, idx]() { m_world->sell_item(idx); });
+        }
+        if (static_cast<int>(valid_indices.size()) > vis) {
+            make_button(make_rect(body.LowerRightCorner.X - 30, body.UpperLeftCorner.Y + 42, 22, 24), "^", color_f(0.6f, 0.7f, 0.8f),
+                        [this]() { m_shop_scroll_row = std::max(0, m_shop_scroll_row - 1); });
+            make_button(make_rect(body.LowerRightCorner.X - 30, body.LowerRightCorner.Y - 34, 22, 24), "v", color_f(0.6f, 0.7f, 0.8f),
+                        [this, &valid_indices, vis]() { m_shop_scroll_row = std::min(static_cast<int>(valid_indices.size()) - vis, m_shop_scroll_row + 1); });
+        }
+    }
+}
+
+void GameHUD::render_modal_settings(int sw, int sh) {
+    const int w = 660, h = 510;
+    const int x0 = (sw - w) / 2;
+    const int y0 = (sh - h) / 2;
+    const irr::core::recti win(x0, y0, x0 + w, y0 + h);
+    draw_panel(win, color_f(0.05f, 0.07f, 0.12f, 0.97f), color_f(0.55f, 0.64f, 0.78f), 2);
+    m_blocking_rects.push_back(win);
+
+    draw_text(m_font_18, "Настройки игры", make_rect(x0 + 16, y0 + 12, 300, 28), color_f(0.95f, 0.90f, 0.72f));
+    make_button(make_rect(x0 + w - 134, y0 + 12, 118, 30), "Закрыть [Esc]", color_f(0.94f, 0.27f, 0.27f),
+                [this]() { m_rebinding_action.clear(); m_modal = HudModal::None; });
+
+    const char* tabs[3] = {"Графика", "Звук", "Назначение клавиш"};
+    for (int t = 0; t < 3; ++t) {
+        const bool sel = (m_settings_tab == t);
+        make_button(make_rect(x0 + 16 + t * 182, y0 + 50, 176, 30), tabs[t],
+                    sel ? color_f(0.86f, 0.68f, 0.26f) : color_f(0.36f, 0.42f, 0.50f),
+                    [this, t]() { m_settings_tab = t; }, m_font_11, false,
+                    sel ? color_f(0.16f, 0.14f, 0.08f, 0.98f) : color_f(0.08f, 0.10f, 0.15f, 0.94f));
+    }
+
+    const irr::core::recti body(x0 + 16, y0 + 88, x0 + w - 16, y0 + h - 16);
+    draw_panel(body, color_f(0.04f, 0.05f, 0.09f, 0.94f), color_f(0.32f, 0.36f, 0.44f), 1);
+
+    auto apply_gfx = [this](const std::string& p, float dist, bool shd, int fps) {
+        m_gfx_preset = p;
+        m_render_dist = dist;
+        m_shadows_on = shd;
+        m_fps_limit = fps;
+        m_world->apply_graphics_settings(dist, shd, fps);
+    };
+
+    if (m_settings_tab == 0) {
+        draw_text(m_font_14, "Пресет качества (для 60 FPS рекомендуется Среднее или Низкое):",
+                  make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 14, 590, 22), color_f(0.86f, 0.90f, 0.96f));
+        make_button(make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 46, 188, 34), "Низкое (Макс. FPS)", color_f(0.28f, 0.84f, 0.50f),
+                    [apply_gfx]() { apply_gfx("low", 52.0f, false, 30); });
+        make_button(make_rect(body.UpperLeftCorner.X + 216, body.UpperLeftCorner.Y + 46, 188, 34), "Среднее (Баланс)", color_f(0.22f, 0.74f, 0.97f),
+                    [apply_gfx]() { apply_gfx("medium", 68.0f, false, 60); });
+        make_button(make_rect(body.UpperLeftCorner.X + 416, body.UpperLeftCorner.Y + 46, 188, 34), "Высокое (Красота)", color_f(0.96f, 0.62f, 0.04f),
+                    [apply_gfx]() { apply_gfx("high", 110.0f, true, 120); });
+
+        draw_text(m_font_14, "Дальность прорисовки:", make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 106, 200, 24), color_f(0.88f, 0.92f, 0.96f));
+        m_dist_slider_rect = make_rect(body.UpperLeftCorner.X + 224, body.UpperLeftCorner.Y + 108, 310, 20);
+        draw_bar(m_dist_slider_rect, (m_render_dist - 55.0f) / (160.0f - 55.0f),
+                 color_f(0.22f, 0.74f, 0.97f), color_f(0.06f, 0.08f, 0.12f), color_f(0.42f, 0.48f, 0.58f), "", nullptr);
+        char db[24];
+        std::snprintf(db, sizeof(db), "%d м", static_cast<int>(std::lround(m_render_dist)));
+        draw_text(m_font_14, db, make_rect(body.UpperLeftCorner.X + 544, body.UpperLeftCorner.Y + 106, 60, 24), color_f(0.95f, 0.90f, 0.72f));
+
+        const std::string sh_txt = std::string(m_shadows_on ? "[V] " : "[ ] ") + "Включить динамические тени (снижает FPS)";
+        make_button(make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 156, 420, 32), sh_txt,
+                    m_shadows_on ? color_f(0.96f, 0.62f, 0.04f) : color_f(0.45f, 0.50f, 0.58f),
+                    [this, apply_gfx]() { apply_gfx("custom", m_render_dist, !m_shadows_on, m_fps_limit); }, m_font_14);
+
+        draw_text(m_font_14, "Ограничение FPS:", make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 214, 180, 28), color_f(0.88f, 0.92f, 0.96f));
+        const int fps_opts[4] = {30, 60, 120, 0};
+        const char* fps_lbls[4] = {"30 FPS", "60 FPS", "120 FPS", "Без лимита"};
+        for (int i = 0; i < 4; ++i) {
+            const int fl = fps_opts[i];
+            const bool sel = (m_fps_limit == fl);
+            make_button(make_rect(body.UpperLeftCorner.X + 206 + i * 100, body.UpperLeftCorner.Y + 212, 94, 30), fps_lbls[i],
+                        sel ? color_f(0.22f, 0.74f, 0.97f) : color_f(0.36f, 0.42f, 0.50f),
+                        [this, apply_gfx, fl]() { apply_gfx("custom", m_render_dist, m_shadows_on, fl); });
+        }
+    } else if (m_settings_tab == 1) {
+        const std::string m_txt = std::string(m_muted ? "[V] " : "[ ] ") + "Отключить весь звук (Mute)";
+        make_button(make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 20, 320, 32), m_txt,
+                    m_muted ? color_f(0.94f, 0.30f, 0.30f) : color_f(0.28f, 0.84f, 0.50f),
+                    [this]() {
+                        m_muted = !m_muted;
+                        if (m_audio) m_audio->set_muted(m_muted);
+                    }, m_font_14);
+
+        draw_text(m_font_14, "Громкость музыки:", make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 80, 190, 24), color_f(0.88f, 0.92f, 0.96f));
+        m_music_slider_rect = make_rect(body.UpperLeftCorner.X + 216, body.UpperLeftCorner.Y + 82, 320, 20);
+        draw_bar(m_music_slider_rect, m_music_vol, color_f(0.18f, 0.83f, 0.75f), color_f(0.06f, 0.08f, 0.12f), color_f(0.42f, 0.48f, 0.58f), "", nullptr);
+        char mb[24];
+        std::snprintf(mb, sizeof(mb), "%d%%", static_cast<int>(std::lround(m_music_vol * 100.0f)));
+        draw_text(m_font_14, mb, make_rect(body.UpperLeftCorner.X + 546, body.UpperLeftCorner.Y + 80, 60, 24), color_f(0.95f, 0.90f, 0.72f));
+
+        draw_text(m_font_14, "Громкость эффектов:", make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 132, 190, 24), color_f(0.88f, 0.92f, 0.96f));
+        m_sfx_slider_rect = make_rect(body.UpperLeftCorner.X + 216, body.UpperLeftCorner.Y + 134, 320, 20);
+        draw_bar(m_sfx_slider_rect, m_sfx_vol, color_f(0.96f, 0.72f, 0.24f), color_f(0.06f, 0.08f, 0.12f), color_f(0.42f, 0.48f, 0.58f), "", nullptr);
+        char sb[24];
+        std::snprintf(sb, sizeof(sb), "%d%%", static_cast<int>(std::lround(m_sfx_vol * 100.0f)));
+        draw_text(m_font_14, sb, make_rect(body.UpperLeftCorner.X + 546, body.UpperLeftCorner.Y + 132, 60, 24), color_f(0.95f, 0.90f, 0.72f));
+    } else {
+        struct KbRow { std::string act; std::string lbl; irr::EKEY_CODE* ptr; };
+        const auto& defs = action_defs();
+        std::vector<KbRow> rows;
+        for (int i = 0; i < 10; ++i) {
+            const std::string& aid = m_slot_abilities[static_cast<size_t>(i)];
+            const std::string full = defs.count(aid) ? defs.at(aid).full_name : aid;
+            char lb[96];
+            std::snprintf(lb, sizeof(lb), "Слот %d (%s)", i + 1, full.c_str());
+            rows.push_back({"slot_" + std::to_string(i), lb, &m_keybinds.bar_keys[static_cast<size_t>(i)]});
+        }
+        rows.push_back({"ui_inventory", "Окно персонажа", &m_keybinds.char_win});
+        rows.push_back({"ui_bags", "Сумки", &m_keybinds.bags_win});
+        rows.push_back({"ui_talents", "Окно талантов", &m_keybinds.talents_win});
+        rows.push_back({"ui_shop", "Лавка Интенданта", &m_keybinds.shop_win});
+        rows.push_back({"ui_map", "Карта мира", &m_keybinds.map_win});
+        rows.push_back({"ui_loot", "Сбор трофеев рядом", &m_keybinds.loot_key});
+
+        for (size_t i = 0; i < rows.size() && i < 16; ++i) {
+            const int col = static_cast<int>(i / 8);
+            const int row = static_cast<int>(i % 8);
+            const int rx = body.UpperLeftCorner.X + 12 + col * 304;
+            const int ry = body.UpperLeftCorner.Y + 12 + row * 40;
+            draw_text(m_font_11, rows[i].lbl, make_rect(rx, ry + 6, 186, 22), color_f(0.88f, 0.92f, 0.96f));
+            const std::string act = rows[i].act;
+            const bool is_reb = (m_rebinding_action == act);
+            const std::string cap = is_reb ? "Нажмите..." : key_name(*rows[i].ptr);
+            make_button(make_rect(rx + 190, ry + 2, 102, 28), cap,
+                        is_reb ? color_f(0.98f, 0.80f, 0.24f) : color_f(0.22f, 0.74f, 0.97f),
+                        [this, act]() { m_rebinding_action = act; });
+        }
+
+        make_button(make_rect(body.LowerRightCorner.X - 208, body.LowerRightCorner.Y - 40, 196, 30),
+                    "Сбросить по умолчанию", color_f(0.82f, 0.64f, 0.25f), [this]() {
+                        m_rebinding_action.clear();
+                        reset_default_keybinds();
+                        m_toast_text = "Клавиши сброшены по умолчанию";
+                        m_toast_timer = 2.6f;
+                    });
+    }
+}
+
+void GameHUD::render_tooltip(int sw, int sh) {
+    if (!m_tooltip.visible) return;
+    const auto stats_lines = split_lines(m_tooltip.stats);
+    const auto cmp_lines = m_tooltip.compare.empty() ? std::vector<std::string>{} : split_lines(m_tooltip.compare);
+    const auto hint_lines = m_tooltip.hint.empty() ? std::vector<std::string>{} : split_lines(m_tooltip.hint);
+
+    const int tw = 310;
+    const int th = 58 + static_cast<int>(stats_lines.size()) * 17
+                 + (cmp_lines.empty() ? 0 : 12 + static_cast<int>(cmp_lines.size()) * 16)
+                 + (hint_lines.empty() ? 0 : 8 + static_cast<int>(hint_lines.size()) * 15);
+    int tx = m_mouse_x + 18;
+    int ty = m_mouse_y + 18;
+    if (tx + tw > sw - 10) tx = std::max(10, m_mouse_x - tw - 14);
+    if (ty + th > sh - 10) ty = std::max(10, sh - th - 10);
+
+    const irr::core::recti tr(tx, ty, tx + tw, ty + th);
+    draw_panel(tr, color_f(0.03f, 0.05f, 0.09f, 0.98f), m_tooltip.border_col, 2);
+
+    int y = ty + 8;
+    draw_text(m_font_14, m_tooltip.title, make_rect(tx + 10, y, tw - 20, 20), m_tooltip.title_col);
+    y += 22;
+    draw_text(m_font_11, m_tooltip.sub, make_rect(tx + 10, y, tw - 20, 16), color_f(0.72f, 0.78f, 0.86f));
+    y += 20;
+    for (const auto& sl : stats_lines) {
+        draw_text(m_font_11, sl, make_rect(tx + 10, y, tw - 20, 16), color_f(0.32f, 0.90f, 0.54f));
+        y += 17;
+    }
+    if (!cmp_lines.empty()) {
+        m_driver->draw2DRectangle(color_f(0.36f, 0.42f, 0.52f, 0.55f), make_rect(tx + 10, y + 3, tw - 20, 1));
+        y += 8;
+        for (const auto& cl : cmp_lines) {
+            draw_text(m_font_11, cl, make_rect(tx + 10, y, tw - 20, 15), m_tooltip.compare_col);
+            y += 16;
+        }
+    }
+    if (!hint_lines.empty()) {
+        y += 4;
+        for (const auto& hl : hint_lines) {
+            draw_text(m_font_11, hl, make_rect(tx + 10, y, tw - 20, 15), color_f(0.95f, 0.82f, 0.40f));
+            y += 15;
+        }
+    }
+}
+
+void GameHUD::render_drag_preview() {
+    if (!m_drag_active || m_drag_slot < 0 || m_drag_slot >= 10) return;
+    const std::string& ab_id = m_slot_abilities[static_cast<size_t>(m_drag_slot)];
+    const auto& defs = action_defs();
+    if (!defs.count(ab_id)) return;
+    const ActionAbilityDef& def = defs.at(ab_id);
+    const irr::core::recti dr(m_mouse_x - 24, m_mouse_y - 24, m_mouse_x + 24, m_mouse_y + 24);
+    draw_panel(dr, color_f(0.08f, 0.11f, 0.18f, 0.90f), color_f(0.86f, 0.68f, 0.28f), 2);
+    draw_icon(get_ability_icon(ab_id, def.color), make_rect(m_mouse_x - 20, m_mouse_y - 20, 40, 40));
+}
+
+void GameHUD::set_item_tooltip(const Item& item, const std::string& source_kind) {
+    m_tooltip = TooltipData{};
+    m_tooltip.visible = true;
+    m_tooltip.border_col = LootSystem::get_rarity_color(item.rarity);
+    m_tooltip.title_col = m_tooltip.border_col;
+    m_tooltip.title = item.name;
+    char sub[128];
+    std::snprintf(sub, sizeof(sub), "%s · %s · Ур. %d · Цена: %d зол.",
+                  LootSystem::get_rarity_label(item.rarity).c_str(),
+                  LootSystem::get_slot_label(item.slot).c_str(),
+                  item.item_level, item.gold_value);
+    m_tooltip.sub = sub;
+    m_tooltip.stats = LootSystem::format_item_stats(item);
+
+    if (source_kind == "inv") {
+        m_tooltip.hint = (item.kind == "consumable") ? "ПКМ — использовать" : "ПКМ — надеть · ЛКМ — выбрать";
+    } else if (source_kind == "shop") {
+        char shb[64];
+        std::snprintf(shb, sizeof(shb), "Товар лавки · Цена покупки: %d зол.", item.buy_price);
+        m_tooltip.hint = shb;
+    } else {
+        m_tooltip.hint = "ПКМ — снять в сумку";
+    }
+
+    if ((source_kind == "inv" || source_kind == "shop") && item.kind == "equipment") {
+        const auto& eq = m_world->get_equipped_gear();
+        auto eq_it = eq.find(item.slot);
+        const Item* cur_eq = (eq_it != eq.end() && eq_it->second.valid) ? &eq_it->second : nullptr;
+        std::ostringstream os;
+        if (cur_eq) os << "При замене (" << cur_eq->name << "):\n";
+        else os << "Слот пуст — при надевании:\n";
+
+        auto diff_line = [&](int nv, int ov, const char* lbl) {
+            const int d = nv - ov;
+            if (d > 0) os << "  +" << d << " " << lbl << "\n";
+            else if (d < 0) os << "  " << d << " " << lbl << "\n";
+        };
+        const ItemStats& ns = item.stats;
+        const ItemStats es = cur_eq ? cur_eq->stats : ItemStats{};
+        diff_line(ns.intellect, es.intellect, "Интеллект");
+        diff_line(ns.stamina, es.stamina, "Выносливость");
+        diff_line(ns.spell_power, es.spell_power, "Сила магии");
+        diff_line(ns.armor, es.armor, "Броня");
+        diff_line(ns.max_minions, es.max_minions, "Макс. миньонов");
+
+        const float d_sc = LootSystem::get_item_score(item) - (cur_eq ? LootSystem::get_item_score(*cur_eq) : 0.0f);
+        m_tooltip.compare = os.str();
+        if (!m_tooltip.compare.empty() && m_tooltip.compare.back() == '\n') m_tooltip.compare.pop_back();
+        m_tooltip.compare_col = (d_sc > 0.5f) ? color_f(0.32f, 0.94f, 0.56f)
+                                              : ((d_sc < -0.5f) ? color_f(0.96f, 0.42f, 0.42f) : color_f(0.76f, 0.82f, 0.90f));
+    }
+}
+
+void GameHUD::set_talent_tooltip(const TalentDef& td, int cur_rank, bool can_learn, const std::unordered_map<std::string, TalentDef>& by_id) {
+    m_tooltip = TooltipData{};
+    m_tooltip.visible = true;
+    m_tooltip.border_col = (cur_rank >= td.max_rank) ? color_f(0.98f, 0.78f, 0.22f)
+                                                     : (can_learn ? color_f(0.22f, 0.92f, 0.50f) : color_f(0.45f, 0.55f, 0.68f));
+    m_tooltip.title_col = color_f(0.99f, 0.98f, 0.94f);
+
+    char tbuf[128], sbuf[96];
+    std::snprintf(tbuf, sizeof(tbuf), "%s - Ранг %d/%d", td.name.c_str(), cur_rank, td.max_rank);
+    std::snprintf(sbuf, sizeof(sbuf), "Пассивный талант · Треб. уровень: %d", td.min_level);
+    m_tooltip.title = tbuf;
+    m_tooltip.sub = sbuf;
+    m_tooltip.stats = td.desc;
+    if (cur_rank > 0 && !td.per_rank.empty()) {
+        m_tooltip.stats += "\nТекущий бонус: " + td.per_rank;
+    }
+
+    if (cur_rank >= td.max_rank) {
+        m_tooltip.compare = "Следующий ранг: Максимальный ранг достигнут.";
+        m_tooltip.compare_col = color_f(0.98f, 0.82f, 0.36f);
+    } else if (!td.per_rank.empty()) {
+        char cb[192];
+        std::snprintf(cb, sizeof(cb), "Следующий ранг (%d/%d):\n%s", cur_rank + 1, td.max_rank, td.per_rank.c_str());
+        m_tooltip.compare = cb;
+        m_tooltip.compare_col = color_f(0.32f, 0.94f, 0.56f);
+    }
+
+    if (!td.req_id.empty() && by_id.count(td.req_id)) {
+        char rq[96];
+        std::snprintf(rq, sizeof(rq), "Требуется: %s (%d ранг)\n", by_id.at(td.req_id).name.c_str(), td.req_rank);
+        m_tooltip.hint += rq;
+    }
+    if (cur_rank >= td.max_rank) m_tooltip.hint += "Изучен максимальный ранг";
+    else if (can_learn) m_tooltip.hint += "ЛКМ — изучить талант (+1 ранг)";
+    else m_tooltip.hint += "Недоступно для изучения";
+}
+
+void GameHUD::set_ability_tooltip(const ActionAbilityDef& def) {
+    m_tooltip = TooltipData{};
+    m_tooltip.visible = true;
+    m_tooltip.border_col = def.color;
+    m_tooltip.title_col = lighten_col(def.color, 0.25f);
+    m_tooltip.title = def.full_name;
+    m_tooltip.sub = (def.cost != "0") ? ("Стоимость: " + def.cost + " маны") : "Без затрат маны";
+    m_tooltip.stats = def.desc;
+    m_tooltip.hint = "Перетащите иконку мышкой для перестановки слотов.";
+}
+
+void GameHUD::toggle_modal(HudModal target) {
+    release_mouse_look();
+    m_rebinding_action.clear();
+    m_modal = (m_modal == target) ? HudModal::None : target;
+    if (m_audio) m_audio->play_ui_click();
+}
+
+void GameHUD::release_mouse_look() {
+    if (m_world && m_world->is_mouse_look()) {
+        m_world->set_mouse_look(false);
+    }
+    if (m_device) {
+        if (irr::gui::ICursorControl* cc = m_device->getCursorControl()) {
+            cc->setVisible(true);
+        }
+    }
+}
+
+void GameHUD::start_mouse_look() {
+    if (!m_world || is_ui_blocking_world()) return;
+    m_world->set_mouse_look(true);
+    if (m_device) {
+        if (irr::gui::ICursorControl* cc = m_device->getCursorControl()) {
+            cc->setVisible(false);
+        }
+    }
+    const irr::core::dimension2du ssz = m_driver ? m_driver->getScreenSize() : irr::core::dimension2du(1280, 720);
+    m_warp_x = static_cast<int>(ssz.Width / 2);
+    m_warp_y = static_cast<int>(ssz.Height / 2);
+    m_last_mouse_x = m_warp_x;
+    m_last_mouse_y = m_warp_y;
+    if (m_device && m_device->getCursorControl()) {
+        m_ignore_next_warp = true;
+        m_device->getCursorControl()->setPosition(m_warp_x, m_warp_y);
+    }
+}
+
+bool GameHUD::OnEvent(const irr::SEvent& event) {
+    if (event.EventType == irr::EET_KEY_INPUT_EVENT) {
+        const irr::EKEY_CODE kc = event.KeyInput.Key;
+        const bool down = event.KeyInput.PressedDown;
+        const bool was_down = (kc < irr::KEY_KEY_CODES_COUNT) ? m_key_down[kc] : false;
+        if (kc < irr::KEY_KEY_CODES_COUNT) {
+            m_key_down[kc] = down;
+        }
+        if (down && !was_down) {
+            return handle_key_press(kc);
+        }
+        return false;
+    }
+
+    if (event.EventType == irr::EET_MOUSE_INPUT_EVENT) {
+        const auto& m = event.MouseInput;
+        if (m.Event == irr::EMIE_MOUSE_MOVED) {
+            handle_mouse_move(m.X, m.Y);
+        } else if (m.Event == irr::EMIE_LMOUSE_PRESSED_DOWN) {
+            m_lmb_down = true;
+            return handle_mouse_press(m.X, m.Y, false);
+        } else if (m.Event == irr::EMIE_LMOUSE_LEFT_UP) {
+            m_lmb_down = false;
+            return handle_mouse_release(m.X, m.Y, false);
+        } else if (m.Event == irr::EMIE_RMOUSE_PRESSED_DOWN) {
+            m_rmb_down = true;
+            return handle_mouse_press(m.X, m.Y, true);
+        } else if (m.Event == irr::EMIE_RMOUSE_LEFT_UP) {
+            m_rmb_down = false;
+            return handle_mouse_release(m.X, m.Y, true);
+        } else if (m.Event == irr::EMIE_MOUSE_WHEEL) {
+            if (m_modal == HudModal::Inventory && pt_in_rect(m_mouse_x, m_mouse_y, m_inv_scroll_rect)) {
+                m_inv_scroll_row = std::max(0, m_inv_scroll_row + (m.Wheel < 0.0f ? 1 : -1));
+            } else if (m_modal == HudModal::Shop && pt_in_rect(m_mouse_x, m_mouse_y, m_shop_scroll_rect)) {
+                m_shop_scroll_row = std::max(0, m_shop_scroll_row + (m.Wheel < 0.0f ? 1 : -1));
+            } else if (m_world && !is_ui_blocking_world()) {
+                m_world->on_mouse_wheel(m.Wheel);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+void GameHUD::handle_mouse_move(int x, int y) {
+    m_mouse_x = x;
+    m_mouse_y = y;
+
+    if (m_world && m_world->is_mouse_look()) {
+        if (m_ignore_next_warp && x == m_warp_x && y == m_warp_y) {
+            m_ignore_next_warp = false;
+            m_last_mouse_x = x;
+            m_last_mouse_y = y;
+            return;
+        }
+        const float dx = static_cast<float>(x - m_last_mouse_x);
+        const float dy = static_cast<float>(y - m_last_mouse_y);
+        m_world->on_mouse_delta(dx, dy);
+        m_last_mouse_x = m_warp_x;
+        m_last_mouse_y = m_warp_y;
+        if (m_device && m_device->getCursorControl()) {
+            m_ignore_next_warp = true;
+            m_device->getCursorControl()->setPosition(m_warp_x, m_warp_y);
+        }
+        return;
+    }
+
+    if (m_lmb_down && m_paperdoll_dragging) {
+        m_paperdoll_spin_deg += static_cast<float>(x - m_last_mouse_x) * 0.85f;
+    }
+    if (m_lmb_down && m_drag_slot >= 0 && !m_drag_active) {
+        if (std::hypot(static_cast<float>(x - m_drag_start_x), static_cast<float>(y - m_drag_start_y)) > 8.0f) {
+            m_drag_active = true;
+        }
+    }
+    if (m_lmb_down && m_modal == HudModal::Settings) {
+        if (m_dragging_dist_slider && m_dist_slider_rect.getWidth() > 0) {
+            const float f = clampf(static_cast<float>(x - m_dist_slider_rect.UpperLeftCorner.X) / static_cast<float>(m_dist_slider_rect.getWidth()), 0.0f, 1.0f);
+            m_render_dist = std::round(lerpf(55.0f, 160.0f, f) / 5.0f) * 5.0f;
+            m_world->apply_graphics_settings(m_render_dist, m_shadows_on, m_fps_limit);
+        } else if (m_dragging_music_slider && m_music_slider_rect.getWidth() > 0) {
+            m_music_vol = clampf(static_cast<float>(x - m_music_slider_rect.UpperLeftCorner.X) / static_cast<float>(m_music_slider_rect.getWidth()), 0.0f, 1.0f);
+            if (m_audio) m_audio->set_music_volume(m_music_vol);
+        } else if (m_dragging_sfx_slider && m_sfx_slider_rect.getWidth() > 0) {
+            m_sfx_vol = clampf(static_cast<float>(x - m_sfx_slider_rect.UpperLeftCorner.X) / static_cast<float>(m_sfx_slider_rect.getWidth()), 0.0f, 1.0f);
+            if (m_audio) m_audio->set_sfx_volume(m_sfx_vol);
+        }
+    }
+
+    m_last_mouse_x = x;
+    m_last_mouse_y = y;
+
+    // Hover tooltips
+    for (auto it = m_click_zones.rbegin(); it != m_click_zones.rend(); ++it) {
+        if (pt_in_rect(x, y, it->rect) && it->on_hover) {
+            it->on_hover();
+            break;
+        }
+    }
+}
+
+bool GameHUD::handle_mouse_press(int x, int y, bool is_rmb) {
+    m_mouse_x = x;
+    m_mouse_y = y;
+    m_last_mouse_x = x;
+    m_last_mouse_y = y;
+
+    if (!is_rmb) {
+        if (m_modal == HudModal::Inventory && pt_in_rect(x, y, m_paperdoll_vp_rect)) {
+            m_paperdoll_dragging = true;
+            return true;
+        }
+        if (m_modal == HudModal::Settings) {
+            if (m_settings_tab == 0 && pt_in_rect(x, y, m_dist_slider_rect)) {
+                m_dragging_dist_slider = true;
+                handle_mouse_move(x, y);
+                return true;
+            }
+            if (m_settings_tab == 1 && pt_in_rect(x, y, m_music_slider_rect)) {
+                m_dragging_music_slider = true;
+                handle_mouse_move(x, y);
+                return true;
+            }
+            if (m_settings_tab == 1 && pt_in_rect(x, y, m_sfx_slider_rect)) {
+                m_dragging_sfx_slider = true;
+                handle_mouse_move(x, y);
+                return true;
+            }
+        }
+
+        // Check if pressing on action bar slot for drag/click
+        if (m_driver) {
+            const irr::core::dimension2du ssz = m_driver->getScreenSize();
+            const int sw = static_cast<int>(ssz.Width);
+            const int sh = static_cast<int>(ssz.Height);
+            const int slot_w = 54, slot_h = 56, gap = 4;
+            const int bar_x = sw / 2 - (10 * slot_w + 9 * gap + 16) / 2;
+            const int bar_y = sh - 100;
+            for (int i = 0; i < 10; ++i) {
+                const irr::core::recti sr(bar_x + 8 + i * (slot_w + gap), bar_y + 5,
+                                          bar_x + 8 + i * (slot_w + gap) + slot_w, bar_y + 5 + slot_h);
+                if (pt_in_rect(x, y, sr)) {
+                    m_drag_slot = i;
+                    m_drag_start_x = x;
+                    m_drag_start_y = y;
+                    m_drag_active = false;
+                    return true;
+                }
+            }
+        }
+
+        for (auto it = m_click_zones.rbegin(); it != m_click_zones.rend(); ++it) {
+            if (pt_in_rect(x, y, it->rect)) {
+                if (it->on_lmb) {
+                    it->on_lmb();
+                    if (m_audio) m_audio->play_ui_click();
+                }
+                return true;
+            }
+        }
+        for (const auto& br : m_blocking_rects) {
+            if (pt_in_rect(x, y, br)) return true;
+        }
+        if (!is_ui_blocking_world() && m_world) {
+            m_world->handle_world_left_click(x, y);
+            return true;
+        }
+        return false;
+    } else {
+        for (auto it = m_click_zones.rbegin(); it != m_click_zones.rend(); ++it) {
+            if (pt_in_rect(x, y, it->rect)) {
+                if (it->on_rmb) {
+                    it->on_rmb();
+                    if (m_audio) m_audio->play_ui_click();
+                }
+                return true;
+            }
+        }
+        for (const auto& br : m_blocking_rects) {
+            if (pt_in_rect(x, y, br)) return true;
+        }
+        if (!is_ui_blocking_world()) {
+            start_mouse_look();
+            return true;
+        }
+        return false;
+    }
+}
+
+bool GameHUD::handle_mouse_release(int x, int y, bool is_rmb) {
+    if (is_rmb) {
+        release_mouse_look();
+        return false;
+    }
+    m_paperdoll_dragging = false;
+    m_dragging_dist_slider = false;
+    m_dragging_music_slider = false;
+    m_dragging_sfx_slider = false;
+
+    if (m_drag_slot >= 0) {
+        const int from_slot = m_drag_slot;
+        const bool was_drag = m_drag_active;
+        m_drag_slot = -1;
+        m_drag_active = false;
+
+        int hit_slot = -1;
+        if (m_driver) {
+            const irr::core::dimension2du ssz = m_driver->getScreenSize();
+            const int sw = static_cast<int>(ssz.Width);
+            const int sh = static_cast<int>(ssz.Height);
+            const int slot_w = 54, slot_h = 56, gap = 4;
+            const int bar_x = sw / 2 - (10 * slot_w + 9 * gap + 16) / 2;
+            const int bar_y = sh - 100;
+            for (int i = 0; i < 10; ++i) {
+                const irr::core::recti sr(bar_x + 8 + i * (slot_w + gap), bar_y + 5,
+                                          bar_x + 8 + i * (slot_w + gap) + slot_w, bar_y + 5 + slot_h);
+                if (pt_in_rect(x, y, sr)) {
+                    hit_slot = i;
+                    break;
+                }
+            }
+        }
+
+        if (was_drag && hit_slot >= 0 && hit_slot != from_slot) {
+            std::swap(m_slot_abilities[static_cast<size_t>(from_slot)], m_slot_abilities[static_cast<size_t>(hit_slot)]);
+            if (m_audio) m_audio->play_ui_click();
+        } else if (!was_drag && m_world) {
+            m_world->trigger_ability(m_slot_abilities[static_cast<size_t>(from_slot)]);
+        }
+        return true;
+    }
+    return false;
+}
+
+bool GameHUD::handle_key_press(irr::EKEY_CODE kc) {
+    if (!m_rebinding_action.empty()) {
+        if (kc == irr::KEY_ESCAPE) {
+            m_rebinding_action.clear();
+            return true;
+        }
+        irr::EKEY_CODE* target_ptr = nullptr;
+        for (int i = 0; i < 10; ++i) {
+            if (m_rebinding_action == "slot_" + std::to_string(i)) {
+                target_ptr = &m_keybinds.bar_keys[static_cast<size_t>(i)];
+            }
+        }
+        if (m_rebinding_action == "ui_inventory") target_ptr = &m_keybinds.char_win;
+        else if (m_rebinding_action == "ui_bags") target_ptr = &m_keybinds.bags_win;
+        else if (m_rebinding_action == "ui_talents") target_ptr = &m_keybinds.talents_win;
+        else if (m_rebinding_action == "ui_shop") target_ptr = &m_keybinds.shop_win;
+        else if (m_rebinding_action == "ui_map") target_ptr = &m_keybinds.map_win;
+        else if (m_rebinding_action == "ui_loot") target_ptr = &m_keybinds.loot_key;
+
+        if (target_ptr) {
+            const irr::EKEY_CODE prev = *target_ptr;
+            std::vector<irr::EKEY_CODE*> all_ptrs = {
+                &m_keybinds.char_win, &m_keybinds.bags_win, &m_keybinds.talents_win,
+                &m_keybinds.shop_win, &m_keybinds.map_win, &m_keybinds.loot_key
+            };
+            for (auto& k : m_keybinds.bar_keys) all_ptrs.push_back(&k);
+            for (irr::EKEY_CODE* p : all_ptrs) {
+                if (p != target_ptr && *p == kc) {
+                    *p = prev;
+                    break;
+                }
+            }
+            *target_ptr = kc;
+            m_toast_text = "Клавиша назначена: " + key_name(kc);
+            m_toast_timer = 2.0f;
+        }
+        m_rebinding_action.clear();
+        return true;
+    }
+
+    if (kc == irr::KEY_ESCAPE) {
+        if (m_modal != HudModal::None) {
+            m_modal = HudModal::None;
+            release_mouse_look();
+            return true;
+        }
+        if (m_world && m_world->get_selected_target()) {
+            m_world->clear_target();
+            return true;
+        }
+        toggle_modal(HudModal::Settings);
+        return true;
+    }
+
+    for (int i = 0; i < 10; ++i) {
+        if (m_keybinds.bar_keys[static_cast<size_t>(i)] == kc) {
+            if (m_world) m_world->trigger_ability(m_slot_abilities[static_cast<size_t>(i)]);
+            return true;
+        }
+    }
+
+    if (kc == m_keybinds.char_win || kc == m_keybinds.bags_win || kc == irr::KEY_KEY_I) {
+        toggle_modal(HudModal::Inventory);
+        return true;
+    }
+    if (kc == m_keybinds.talents_win) {
+        toggle_modal(HudModal::Talents);
+        return true;
+    }
+    if (kc == m_keybinds.shop_win) {
+        toggle_modal(HudModal::Shop);
+        return true;
+    }
+    if (kc == m_keybinds.map_win) {
+        toggle_modal(HudModal::WorldMap);
+        return true;
+    }
+    if (kc == m_keybinds.loot_key) {
+        if (m_world) m_world->collect_nearby_loot();
+        return true;
+    }
+    return false;
+}
+
+std::string GameHUD::key_name(irr::EKEY_CODE kc) {
+    if (kc >= irr::KEY_KEY_0 && kc <= irr::KEY_KEY_9) {
+        return std::string(1, static_cast<char>('0' + (kc - irr::KEY_KEY_0)));
+    }
+    if (kc >= irr::KEY_KEY_A && kc <= irr::KEY_KEY_Z) {
+        return std::string(1, static_cast<char>('A' + (kc - irr::KEY_KEY_A)));
+    }
+    if (kc >= irr::KEY_F1 && kc <= irr::KEY_F12) {
+        return "F" + std::to_string(1 + (kc - irr::KEY_F1));
+    }
+    switch (kc) {
+        case irr::KEY_SPACE: return "Space";
+        case irr::KEY_SHIFT: case irr::KEY_LSHIFT: case irr::KEY_RSHIFT: return "Shift";
+        case irr::KEY_CONTROL: case irr::KEY_LCONTROL: case irr::KEY_RCONTROL: return "Ctrl";
+        case irr::KEY_TAB: return "Tab";
+        case irr::KEY_RETURN: return "Enter";
+        case irr::KEY_BACK: return "Bksp";
+        case irr::KEY_MINUS: return "-";
+        case irr::KEY_PLUS: return "=";
+        case irr::KEY_OEM_3: return "~";
+        default: return "K" + std::to_string(static_cast<int>(kc));
+    }
+}
+
+std::string GameHUD::key_short(irr::EKEY_CODE kc) {
+    std::string s = key_name(kc);
+    if (s.size() > 4) s.resize(4);
+    return s;
+}
+
+} // namespace necro
