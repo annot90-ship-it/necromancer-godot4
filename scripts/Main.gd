@@ -251,7 +251,7 @@ func _apply_display_settings(resolution_index: int, borderless_fullscreen: bool,
 		DisplayServer.window_set_min_size(Vector2i(800, 540))
 		DisplayServer.window_set_max_size(Vector2i(1920, 1080))
 		DisplayServer.window_set_size(actual_size)
-		DisplayServer.window_set_position(usable_rect.position + (usable_rect.size - actual_size) / 2)
+		DisplayServer.window_set_position(usable_rect.position + Vector2i(roundi(float((usable_rect.size - actual_size).x) / 2.0), roundi(float((usable_rect.size - actual_size).y) / 2.0)))
 
 	if save_choice:
 		var config: ConfigFile = ConfigFile.new()
@@ -1413,7 +1413,7 @@ func _spawn_all_zone_encounters() -> void:
 		var boss_variant: String = str(spec["boss_variant"])
 		var tiers: Array[String] = ["light", "medium", "heavy", "elite"]
 
-		var pack_count: int = maxi(10, mob_count / 18)
+		var pack_count: int = maxi(10, floori(float(mob_count) / 18.0))
 		var pack_total: int = 0
 		for p_idx: int in range(pack_count):
 			var band_idx: int = p_idx % 4

@@ -53,12 +53,12 @@ class ActionSlotBtn extends Button:
 		preview.add_child(vbox)
 
 		if icon_rect != null and icon_rect.texture != null:
-			var tr: TextureRect = TextureRect.new()
-			tr.texture = icon_rect.texture
-			tr.custom_minimum_size = Vector2(30, 30)
-			tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-			vbox.add_child(tr)
+			var icon_texture_rect: TextureRect = TextureRect.new()
+			icon_texture_rect.texture = icon_rect.texture
+			icon_texture_rect.custom_minimum_size = Vector2(30, 30)
+			icon_texture_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			icon_texture_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			vbox.add_child(icon_texture_rect)
 
 		var lbl: Label = Label.new()
 		lbl.text = name_label.text
@@ -2424,14 +2424,14 @@ func _build_paperdoll_slot_button(slot_id: String, eq: Dictionary) -> Control:
 	var item_raw: Variant = eq.get(slot_id, null)
 	var slot_title: String = LootSystem.get_slot_label(slot_id)
 
-	var wrap: VBoxContainer = VBoxContainer.new()
-	wrap.alignment = BoxContainer.ALIGNMENT_CENTER
-	wrap.add_theme_constant_override("separation", 1)
+	var slot_container: VBoxContainer = VBoxContainer.new()
+	slot_container.alignment = BoxContainer.ALIGNMENT_CENTER
+	slot_container.add_theme_constant_override("separation", 1)
 
 	var btn: Button = Button.new()
 	btn.custom_minimum_size = Vector2(52, 52)
 	btn.focus_mode = Control.FOCUS_NONE
-	wrap.add_child(btn)
+	slot_container.add_child(btn)
 
 	var icon_rect: TextureRect = TextureRect.new()
 	icon_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -2487,9 +2487,9 @@ func _build_paperdoll_slot_button(slot_id: String, eq: Dictionary) -> Control:
 	tag_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tag_lbl.add_theme_font_size_override("font_size", 9)
 	tag_lbl.add_theme_color_override("font_color", Color(0.84, 0.80, 0.66) if (item_raw is Dictionary) else Color(0.55, 0.60, 0.68))
-	wrap.add_child(tag_lbl)
+	slot_container.add_child(tag_lbl)
 
-	return wrap
+	return slot_container
 
 func _rebuild_inventory_ui(allow_equip_react: bool = false) -> void:
 	if inventory_panel == null or paperdoll_left_col == null or bag_row == null or inv_grid == null:
