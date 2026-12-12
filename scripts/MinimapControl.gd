@@ -3,7 +3,7 @@ class_name MinimapControl
 
 static var _shared_base_map_texture: ImageTexture = null
 
-const MAP_TEXTURE_SIZE: int = 768
+const MAP_TEXTURE_SIZE: int = 384
 const MAP_WORLD_MIN: float = -3360.0
 const MAP_WORLD_SIZE: float = 6720.0
 const OCEAN_COLOR: Color = Color(0.05, 0.17, 0.24)

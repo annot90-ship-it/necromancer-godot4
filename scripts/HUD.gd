@@ -355,14 +355,14 @@ var sfx_slider: HSlider
 var sfx_val_label: Label
 var keybind_list_box: VBoxContainer
 
-var current_gfx_preset: String = "medium"
-var current_render_dist: float = 45.0
-var current_render_scale: float = 0.70
-var current_spell_effects_enabled: bool = true
-var current_fog_enabled: bool = true
-var current_small_vegetation_enabled: bool = true
+var current_gfx_preset: String = "low"
+var current_render_dist: float = 25.0
+var current_render_scale: float = 0.50
+var current_spell_effects_enabled: bool = false
+var current_fog_enabled: bool = false
+var current_small_vegetation_enabled: bool = false
 var current_shadows_on: bool = false
-var current_fps_limit: int = 60
+var current_fps_limit: int = 30
 var current_resolution_index: int = 1
 var current_borderless_fullscreen: bool = false
 var current_music_vol: float = 0.45
@@ -3529,7 +3529,7 @@ func _build_settings_modal(root: Control) -> void:
 	fps_opt.add_item("60 FPS", 60)
 	fps_opt.add_item("120 FPS", 120)
 	fps_opt.add_item("Без лимита", 0)
-	fps_opt.selected = 1
+	fps_opt.selected = 0
 	fps_opt.item_selected.connect(_on_fps_limit_selected)
 	fps_row.add_child(fps_opt)
 

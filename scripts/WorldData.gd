@@ -17,12 +17,12 @@ const TERRAIN_RING_RADII: Array[float] = [
 	2248.0, 2308.0, 2368.0, 2428.0, 2488.0, 2548.0, 2608.0, 2668.0,
 	2714.0, 2760.0, 2806.0, 2852.0, 2896.0, 2936.0, 2996.0, 3120.0
 ]
-const TERRAIN_SEGMENTS: int = 224
+const TERRAIN_SEGMENTS: int = 112
 
-# 8m sampled height grid covering the complete island; bilinear reads are allocation-free.
+# 12m sampled height grid covering the playable island; bilinear reads are allocation-free.
 const HEIGHT_CACHE_MIN: float = -3136.0
-const HEIGHT_CACHE_CELL: float = 8.0
-const HEIGHT_CACHE_WIDTH: int = 785
+const HEIGHT_CACHE_CELL: float = 12.0
+const HEIGHT_CACHE_WIDTH: int = 523
 const HEIGHT_CACHE_COUNT: int = HEIGHT_CACHE_WIDTH * HEIGHT_CACHE_WIDTH
 static var _height_cache: PackedFloat32Array = PackedFloat32Array()
 static var _height_cache_ready: bool = false

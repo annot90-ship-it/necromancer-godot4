@@ -35,9 +35,10 @@ var next_enemy_spawn_id: int = 1
 var enemy_stream_timer: float = 0.0
 const ENEMY_CHUNK_SIZE: float = 60.0
 const NATURE_CHUNK_SIZE: float = 60.0
-const ENEMY_STREAM_SPAWN_DISTANCE: float = 60.0
-const ENEMY_STREAM_DESPAWN_DISTANCE: float = 90.0
-const ENEMY_STREAM_SPAWN_BUDGET: int = 28
+const ENEMY_STREAM_SPAWN_DISTANCE: float = 42.0
+const ENEMY_STREAM_DESPAWN_DISTANCE: float = 58.0
+const ENEMY_STREAM_INITIAL_SPAWN_BUDGET: int = 2
+const ENEMY_STREAM_SPAWN_BUDGET: int = 1
 var active_pickups: Array[LootPickup] = []
 var zone_nature_nodes: Dictionary = {}
 var nature_chunk_nodes: Dictionary = {}
@@ -48,11 +49,11 @@ var world_static_body: StaticBody3D
 var dais_ring: MeshInstance3D
 var current_resolution_index: int = 1
 var current_borderless_fullscreen: bool = false
-var current_render_scale: float = 0.70
+var current_render_scale: float = 0.50
 var applied_render_scale: float = -1.0
-var current_render_distance: float = 45.0
-var current_spell_effects_enabled: bool = true
-var current_fog_enabled: bool = true
+var current_render_distance: float = 25.0
+var current_spell_effects_enabled: bool = false
+var current_fog_enabled: bool = false
 var current_small_vegetation_enabled: bool = true
 var current_music_volume: float = 0.45
 var current_sfx_volume: float = 0.70
@@ -162,7 +163,7 @@ func _ready() -> void:
 	hud.sell_all_junk_requested.connect(_on_sell_all_junk)
 	_apply_performance_settings(false)
 
-	Engine.max_fps = 60
+	Engine.max_fps = 30
 	_apply_player_stats(true)
 	_summon_unit_type("minion", false)
 	_spawn_all_zone_encounters()
@@ -195,14 +196,29 @@ func _initialize_display_settings() -> void:
 			0,
 			DISPLAY_RESOLUTIONS.size() - 1
 		)
-	current_render_scale = clampf(float(config.get_value("graphics", "render_scale", 0.70)), 0.50, 1.0)
-	current_render_distance = clampf(float(config.get_value("graphics", "render_distance", 45.0)), 25.0, 45.0)
-	current_spell_effects_enabled = bool(config.get_value("graphics", "spell_effects_enabled", true))
-	current_fog_enabled = bool(config.get_value("graphics", "fog_enabled", true))
+	current_render_scale = clampf(float(config.get_value("graphics", "render_scale", 0.50)), 0.50, 1.0)
+	current_render_distance = clampf(float(config.get_value("graphics", "render_distance", 25.0)), 25.0, 45.0)
+	current_spell_effects_enabled = bool(config.get_value("graphics", "spell_effects_enabled", false))
+	current_fog_enabled = bool(config.get_value("graphics", "fog_enabled", false))
 	current_small_vegetation_enabled = false
 	current_music_volume = clampf(float(config.get_value("audio", "music_volume", 0.45)), 0.0, 1.0)
 	current_sfx_volume = clampf(float(config.get_value("audio", "sfx_volume", 0.70)), 0.0, 1.0)
 	current_audio_muted = bool(config.get_value("audio", "muted", false))
+
+	# Apply a one-time low-spec profile on dual-core systems, then preserve user changes.
+	if OS.get_processor_count() <= 2 and not bool(config.get_value("graphics", "low_end_profile_v1", false)):
+		current_render_scale = 0.50
+		current_render_distance = 25.0
+		current_spell_effects_enabled = false
+		current_fog_enabled = false
+		current_small_vegetation_enabled = false
+		config.set_value("graphics", "render_scale", current_render_scale)
+		config.set_value("graphics", "render_distance", current_render_distance)
+		config.set_value("graphics", "spell_effects_enabled", current_spell_effects_enabled)
+		config.set_value("graphics", "fog_enabled", current_fog_enabled)
+		config.set_value("graphics", "small_vegetation_enabled", false)
+		config.set_value("graphics", "low_end_profile_v1", true)
+		config.save(DISPLAY_CONFIG_PATH)
 
 	# Older configs did not record a safe first boot and may contain a saved fullscreen flag.
 	# First start after this fix always opens in a decorated, closeable window.
@@ -329,7 +345,7 @@ func _tile_value_noise(fx: float, fy: float, period: int) -> float:
 	return lerpf(lerpf(n00, n10, sx), lerpf(n01, n11, sx), sy)
 
 func _create_terrain_detail_texture() -> ImageTexture:
-	var tex_size: int = 256
+	var tex_size: int = 128
 	var img: Image = Image.create(tex_size, tex_size, false, Image.FORMAT_RGBA8)
 	for py: int in range(tex_size):
 		var fy: float = float(py) / float(tex_size)
@@ -474,7 +490,7 @@ func _add_cylinder_collider(pos: Vector3, radius: float, height: float) -> void:
 	world_static_body.add_child(col)
 
 func _create_water_ripple_texture() -> ImageTexture:
-	var tex_size: int = 256
+	var tex_size: int = 128
 	var img: Image = Image.create(tex_size, tex_size, false, Image.FORMAT_RGBA8)
 	for py: int in range(tex_size):
 		var fy: float = float(py) / float(tex_size)
@@ -1604,7 +1620,7 @@ func _update_enemy_streaming(force_initial: bool = false) -> void:
 	var player_z: float = player_pos.z
 	var spawn_sq: float = ENEMY_STREAM_SPAWN_DISTANCE * ENEMY_STREAM_SPAWN_DISTANCE
 	var despawn_sq: float = ENEMY_STREAM_DESPAWN_DISTANCE * ENEMY_STREAM_DESPAWN_DISTANCE
-	var spawn_budget: int = ENEMY_STREAM_SPAWN_BUDGET if force_initial else ENEMY_STREAM_SPAWN_BUDGET
+	var spawn_budget: int = ENEMY_STREAM_INITIAL_SPAWN_BUDGET if force_initial else ENEMY_STREAM_SPAWN_BUDGET
 	var center_chunk: Vector2i = _enemy_chunk_key(player_x, player_z)
 
 	# Only active instances are considered for saving/despawning. Dormant spawn
@@ -2535,17 +2551,17 @@ func _process(delta: float) -> void:
 		w_mat.uv1_offset.y = fmod(w_mat.uv1_offset.y + delta * 0.026, 1.0)
 
 	enemy_stream_timer += delta
-	if enemy_stream_timer >= 0.25:
+	if enemy_stream_timer >= 0.50:
 		enemy_stream_timer = 0.0
 		_update_enemy_streaming(false)
 
 	cull_timer += delta
-	if cull_timer >= 0.2:
+	if cull_timer >= 0.35:
 		cull_timer = 0.0
 		_update_distance_culling(float(Time.get_ticks_msec()) * 0.001)
 
 	hud_timer += delta
-	if hud_timer >= 0.10:
+	if hud_timer >= 0.25:
 		hud_timer = 0.0
 		_push_hud_snapshot()
 
