@@ -1407,7 +1407,7 @@ func _spawn_all_zone_encounters() -> void:
 		var pack_total: int = 0
 		for p_idx: int in range(pack_count):
 			var band_idx: int = p_idx % 4
-			var pack_size: int = 14 + ((p_idx * 3 + z_level * 2) % 9)
+			var pack_size: int = 3 + posmod(p_idx * 3 + z_level * 2, 3)
 			var r_center: float
 			var a_center: float
 			if p_idx == 0:
@@ -1445,7 +1445,10 @@ func _spawn_all_zone_encounters() -> void:
 				_spawn_enemy_at(spec, v_id, tier_id, z_level, mob_lvl, mx, mz, monster_defs, tier_specs, false, 0.0)
 			pack_total += pack_size
 
-		var patrol_count: int = maxi(24, mob_count - pack_total)
+		# Keep the total ordinary population near 28% of the previous zone target.
+		# This reduces background AI/instances while preserving small visible groups.
+		var target_regular_count: int = maxi(12, roundi(float(mob_count) * 0.28))
+		var patrol_count: int = maxi(8, target_regular_count - pack_total)
 		for pt_idx: int in range(patrol_count):
 			var band_idx: int = pt_idx % 4
 			var r0: float = min_r + span * (float(band_idx) * 0.22 + 0.05)
@@ -1468,6 +1471,18 @@ func _spawn_all_zone_encounters() -> void:
 			var dry_mb: Vector2 = _find_dry_spawn_xz(cos(ma) * mb_r, sin(ma) * mb_r, min_r, max_r)
 			var mob_lvl: int = _compute_mob_level_for_zone(spec, "miniboss", 1.0)
 			_spawn_enemy_at(spec, boss_variant, "miniboss", z_level, mob_lvl, dry_mb.x, dry_mb.y, monster_defs, tier_specs, false, 0.0)
+
+			# Each miniboss leads a compact squad: five light/medium guards.
+			for guard_idx: int in range(5):
+				var guard_angle: float = ma + float(guard_idx) * golden
+				var guard_radius: float = 3.2 + float(guard_idx % 2) * 1.2
+				var guard_x: float = dry_mb.x + cos(guard_angle) * guard_radius
+				var guard_z: float = dry_mb.y + sin(guard_angle) * guard_radius
+				var dry_guard: Vector2 = _find_dry_spawn_xz(guard_x, guard_z, min_r, max_r)
+				var guard_tier: String = "light" if guard_idx % 2 == 0 else "medium"
+				var guard_level: int = _compute_mob_level_for_zone(spec, guard_tier, 1.0)
+				var guard_variant: String = str(normal_variants[(j + guard_idx) % normal_variants.size()])
+				_spawn_enemy_at(spec, guard_variant, guard_tier, z_level, guard_level, dry_guard.x, dry_guard.y, monster_defs, tier_specs, false, 0.0)
 
 	# Zone 7: Boss Beach (4-5x bosses & elites: 96 Bosses lvl 31-32 + 128 Elite guards lvl 30-31)
 	var boss_mid_r: float = (WorldData.BOSS_ZONE_MIN_RADIUS + WorldData.BOSS_ZONE_MAX_RADIUS) * 0.5

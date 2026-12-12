@@ -165,7 +165,6 @@ func _normalize_fbx_model(root_node: Node3D) -> void:
 	var max_y: float = -999999.0
 	for mi: MeshInstance3D in meshes:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_brighten_mesh_materials(mi)
 		var xf: Transform3D = _relative_transform(root_node, mi)
 		var aabb: AABB = mi.get_aabb()
 		for corner_idx: int in range(8):
@@ -191,50 +190,6 @@ func _relative_transform(ancestor: Node3D, node: Node3D) -> Transform3D:
 			xf = (cur as Node3D).transform * xf
 		cur = cur.get_parent()
 	return xf
-
-func _brighten_mesh_materials(mi: MeshInstance3D) -> void:
-	if mi.mesh == null:
-		return
-	var surface_count: int = mi.mesh.get_surface_count()
-	# Use a subdued species base tint on every imported surface; white FBX materials
-	# and pale textures must not become white hotspots under strong directional light.
-	var model_name: String = model_path.get_file().get_basename().to_lower()
-	var species_tint: Color = fallback_color.darkened(0.10).lerp(tier_color, 0.035)
-	if model_name.contains("bunny") or model_name.contains("rabbit"):
-		species_tint = Color(0.66, 0.59, 0.48)
-	elif model_name.contains("wolf"):
-		species_tint = Color(0.44, 0.43, 0.41)
-
-	for surface_idx: int in range(surface_count):
-		var source_material: Material = mi.get_active_material(surface_idx)
-		var surface_arrays: Array = mi.mesh.surface_get_arrays(surface_idx)
-		var has_vertex_colors: bool = false
-		if surface_arrays.size() > Mesh.ARRAY_COLOR:
-			var color_data: Variant = surface_arrays[Mesh.ARRAY_COLOR]
-			if color_data is PackedColorArray:
-				has_vertex_colors = not (color_data as PackedColorArray).is_empty()
-
-		var mat: StandardMaterial3D = StandardMaterial3D.new()
-		mat.roughness = 0.86
-		mat.metallic_specular = 0.04
-		mat.metallic = 0.0
-		mat.vertex_color_use_as_albedo = has_vertex_colors
-		mat.albedo_color = species_tint
-		if source_material is BaseMaterial3D:
-			var base: BaseMaterial3D = source_material as BaseMaterial3D
-			if base.albedo_texture != null:
-				mat.albedo_texture = base.albedo_texture
-				# The species tint multiplies the pale texture as well.
-				mat.albedo_color = species_tint
-			else:
-				var source_color: Color = base.albedo_color
-				var source_brightness: float = source_color.r + source_color.g + source_color.b
-				var source_is_neutral: bool = source_brightness < 0.25 or (
-					source_color.r >= 0.88 and source_color.g >= 0.88 and source_color.b >= 0.88
-				)
-				mat.albedo_color = species_tint if source_is_neutral else source_color * species_tint
-		mat.emission_enabled = false
-		mi.set_surface_override_material(surface_idx, mat)
 
 func _build_fallback_mesh() -> void:
 	var body: MeshInstance3D = MeshInstance3D.new()
