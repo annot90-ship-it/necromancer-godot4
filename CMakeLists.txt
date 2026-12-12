@@ -83,7 +83,7 @@ target_link_libraries(Necromancer PRIVATE
 )
 
 if(WIN32)
-    target_link_libraries(Necromancer PRIVATE d3d9 dinput8 dxguid winmm)
+    target_link_libraries(Necromancer PRIVATE d3d9 dinput8 dxguid winmm comdlg32)
 endif()
 
 if(MSVC)

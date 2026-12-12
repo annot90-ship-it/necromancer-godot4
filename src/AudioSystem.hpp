@@ -22,6 +22,8 @@ public:
     void set_music_volume(float v);
     void set_sfx_volume(float v);
     void set_muted(bool muted);
+    bool choose_music_file();
+    const std::string& get_music_file_name() const { return m_music_file_name; }
 
     float get_music_volume() const { return m_music_volume.load(); }
     float get_sfx_volume() const { return m_sfx_volume.load(); }
@@ -45,13 +47,13 @@ private:
     };
 
     void synthesize_frames(int16_t* stereo_pcm, int num_frames);
+    void apply_music_volume();
 
     std::atomic<float> m_music_volume{0.45f};
     std::atomic<float> m_sfx_volume{0.70f};
     std::atomic<bool> m_muted{false};
 
-    double m_music_phase = 0.0;
-    double m_music_time = 0.0;
+    std::string m_music_file_name = "Файл не выбран";
 
     std::mutex m_sfx_mutex;
     std::vector<SfxVoice> m_active_sfx;

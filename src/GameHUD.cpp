@@ -5,6 +5,15 @@
 #include <cstdio>
 #include <ctime>
 #include <sstream>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace necro {
 
@@ -947,7 +956,7 @@ void GameHUD::render_player_and_target_frames(int, int) {
 }
 
 void GameHUD::render_minimap(int sw, int) {
-    const int x0 = sw - 222;
+    const int x0 = sw - 168;
     const irr::core::vector3df ppos = m_world->get_player_pos();
     const float r = std::hypot(ppos.X, ppos.Z);
     const ZoneRadiusInfo zinfo = WorldData::get_zone_info_by_radius(r);
@@ -959,7 +968,7 @@ void GameHUD::render_minimap(int sw, int) {
     m_blocking_rects.push_back(plaque);
 
     // Circular radar
-    const irr::core::recti radar_box(x0 + 18, 40, x0 + 18 + 172, 40 + 172);
+    const irr::core::recti radar_box(x0 + 12, 36, x0 + 132, 156);
     render_radar_contents(radar_box, false, m_minimap_zoom);
     m_blocking_rects.push_back(radar_box);
 
@@ -973,28 +982,28 @@ void GameHUD::render_minimap(int sw, int) {
 #endif
     char clk[16];
     snprintf(clk, sizeof(clk), "%02d:%02d", tm_now.tm_hour, tm_now.tm_min);
-    const irr::core::recti clk_box(x0 + 76, 199, x0 + 76 + 56, 199 + 20);
+    const irr::core::recti clk_box(x0 + 54, 158, x0 + 110, 174);
     draw_panel(clk_box, color_f(0.07f, 0.08f, 0.12f, 0.96f), color_f(0.78f, 0.62f, 0.28f), 1);
     draw_text(m_font_11, clk, clk_box, color_f(0.95f, 0.90f, 0.72f), true, true);
 
     // Zoom + Map + Settings row
-    const int zy = 225;
-    make_button(make_rect(x0 + 14, zy, 28, 24), "+", color_f(0.82f, 0.64f, 0.25f), [this]() {
+    const int zy = 178;
+    make_button(make_rect(x0 + 8, zy, 22, 18), "+", color_f(0.82f, 0.64f, 0.25f), [this]() {
         m_minimap_zoom = clampf(m_minimap_zoom + 0.5f, 0.8f, 4.5f);
     });
-    make_button(make_rect(x0 + 47, zy, 28, 24), "-", color_f(0.82f, 0.64f, 0.25f), [this]() {
+    make_button(make_rect(x0 + 34, zy, 22, 18), "-", color_f(0.82f, 0.64f, 0.25f), [this]() {
         m_minimap_zoom = clampf(m_minimap_zoom - 0.5f, 0.8f, 4.5f);
     });
-    make_button(make_rect(x0 + 80, zy, 86, 24), "Карта [" + key_short(m_keybinds.map_win) + "]", color_f(0.18f, 0.83f, 0.75f), [this]() {
+    make_button(make_rect(x0 + 60, zy, 62, 18), "Карта [" + key_short(m_keybinds.map_win) + "]", color_f(0.18f, 0.83f, 0.75f), [this]() {
         toggle_modal(HudModal::WorldMap);
     });
-    make_button(make_rect(x0 + 171, zy, 32, 24), "*", color_f(0.65f, 0.72f, 0.82f), [this]() {
+    make_button(make_rect(x0 + 126, zy, 24, 18), "*", color_f(0.65f, 0.72f, 0.82f), [this]() {
         toggle_modal(HudModal::Settings);
     });
-    m_blocking_rects.push_back(make_rect(x0, zy, 208, 26));
+    m_blocking_rects.push_back(make_rect(x0, zy, 154, 20));
 
     // Perf readout pill
-    const irr::core::recti perf_box(x0, 256, sw - 14, 278);
+    const irr::core::recti perf_box(x0, 202, sw - 14, 220);
     draw_panel(perf_box, color_f(0.04f, 0.06f, 0.10f, 0.78f), color_f(0.38f, 0.42f, 0.50f, 0.65f), 1);
     char pbuf[96];
     const irr::s32 fps_val = m_driver ? m_driver->getFPS() : 0;
@@ -1142,15 +1151,15 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
 
 void GameHUD::render_chat_log(int, int sh) {
     const int x0 = 14;
-    const int y0 = sh - 166;
-    make_button(make_rect(x0, y0, 72, 22), "Общий",
+    const int y0 = sh - 126;
+    make_button(make_rect(x0, y0, 51, 16), "Общий",
                 (m_chat_filter == "all") ? color_f(0.84f, 0.66f, 0.28f) : color_f(0.42f, 0.40f, 0.36f),
                 [this]() { m_chat_filter = "all"; });
-    make_button(make_rect(x0 + 76, y0, 60, 22), "Бой",
+    make_button(make_rect(x0 + 54, y0, 42, 16), "Бой",
                 (m_chat_filter == "combat") ? color_f(0.84f, 0.42f, 0.28f) : color_f(0.42f, 0.40f, 0.36f),
                 [this]() { m_chat_filter = "combat"; });
 
-    const irr::core::recti box(x0, y0 + 25, x0 + 370, sh - 14);
+    const irr::core::recti box(x0, y0 + 18, x0 + 260, sh - 14);
     draw_panel(box, color_f(0.03f, 0.04f, 0.07f, 0.66f), color_f(0.45f, 0.38f, 0.24f, 0.65f), 1);
 
     std::vector<const ChatLogEntry*> vis;
@@ -1158,7 +1167,7 @@ void GameHUD::render_chat_log(int, int sh) {
         if (m_chat_filter == "combat" && entry.category != "combat") continue;
         vis.push_back(&entry);
     }
-    const size_t start = (vis.size() > 6) ? (vis.size() - 6) : 0;
+    const size_t start = (vis.size() > 5) ? (vis.size() - 5) : 0;
     int ly = box.UpperLeftCorner.Y + 6;
     for (size_t i = start; i < vis.size(); ++i) {
         const ChatLogEntry* e = vis[i];
@@ -1166,24 +1175,24 @@ void GameHUD::render_chat_log(int, int sh) {
         if (e->category == "combat") lc = color_f(1.0f, 0.52f, 0.48f);
         else if (e->category == "loot") lc = color_f(0.43f, 0.91f, 0.60f);
         else if (e->category == "zone") lc = color_f(0.43f, 0.85f, 1.0f);
-        draw_text(m_font_11, e->text, make_rect(box.UpperLeftCorner.X + 8, ly, box.getWidth() - 16, 19), lc, false, true, true, &box);
-        ly += 19;
+        draw_text(m_font_11, e->text, make_rect(box.UpperLeftCorner.X + 6, ly, box.getWidth() - 12, 14), lc, false, true, true, &box);
+        ly += 14;
     }
 }
 
 void GameHUD::render_action_bar(int sw, int sh) {
-    const int slot_w = 54, slot_h = 56, gap = 4;
+    const int slot_w = 38, slot_h = 40, gap = 3;
     const int bar_inner_w = 10 * slot_w + 9 * gap;
     const int total_w = bar_inner_w + 16;
     const int cx = sw / 2;
     const int bar_x = cx - total_w / 2;
-    const int bar_y = sh - 100;
+    const int bar_y = sh - 78;
 
     // Gargoyle Endcaps
-    draw_icon(get_endcap_texture(false), make_rect(bar_x - 42, bar_y - 2, 44, 66));
-    draw_icon(get_endcap_texture(true), make_rect(bar_x + total_w - 2, bar_y - 2, 44, 66));
+    draw_icon(get_endcap_texture(false), make_rect(bar_x - 30, bar_y - 2, 32, 50));
+    draw_icon(get_endcap_texture(true), make_rect(bar_x + total_w - 2, bar_y - 2, 32, 50));
 
-    const irr::core::recti bar_panel(bar_x, bar_y, bar_x + total_w, bar_y + 66);
+    const irr::core::recti bar_panel(bar_x, bar_y, bar_x + total_w, bar_y + 48);
     draw_panel(bar_panel, color_f(0.055f, 0.065f, 0.095f, 0.96f), color_f(0.58f, 0.48f, 0.30f), 2);
     m_blocking_rects.push_back(bar_panel);
 
@@ -1198,13 +1207,13 @@ void GameHUD::render_action_bar(int sw, int sh) {
         const ActionAbilityDef& def = it->second;
 
         const int sx = bar_x + 8 + i * (slot_w + gap);
-        const int sy = bar_y + 5;
+        const int sy = bar_y + 4;
         const irr::core::recti sr(sx, sy, sx + slot_w, sy + slot_h);
         const bool hov = pt_in_rect(m_mouse_x, m_mouse_y, sr);
         const irr::video::SColor border_c = hov ? lighten_col(def.color, 0.25f) : darken_col(def.color, 0.25f);
         draw_panel(sr, color_f(0.07f, 0.10f, 0.16f, 0.95f), border_c, 2);
 
-        draw_icon(get_ability_icon(ab_id, def.color), make_rect(sx + 5, sy + 5, slot_w - 10, slot_h - 10));
+        draw_icon(get_ability_icon(ab_id, def.color), make_rect(sx + 4, sy + 4, slot_w - 8, slot_h - 8));
         m_driver->draw2DRectangle(def.color, make_rect(sx + 2, sy + 2, slot_w - 4, 3));
 
         // Keybind top-left & cost top-right
@@ -1242,7 +1251,7 @@ void GameHUD::render_action_bar(int sw, int sh) {
     }
 
     // Purple XP bar beneath action bar
-    const irr::core::recti xp_rect(cx - 328, sh - 28, cx + 328, sh - 10);
+    const irr::core::recti xp_rect(cx - 230, sh - 22, cx + 230, sh - 10);
     m_blocking_rects.push_back(xp_rect);
     if (m_world->get_level() >= m_world->get_max_level()) {
         char xb[64];
@@ -1950,6 +1959,45 @@ void GameHUD::render_modal_shop(int sw, int sh) {
     }
 }
 
+
+void GameHUD::apply_display_mode(int width, int height, bool fullscreen) {
+    if (!m_device || !m_driver || width < 1280 || height < 720 || width > 1920 || height > 1080) return;
+#ifdef _WIN32
+    HWND hwnd = GetForegroundWindow();
+    DWORD pid = 0;
+    if (hwnd) GetWindowThreadProcessId(hwnd, &pid);
+    if (!hwnd || pid != GetCurrentProcessId()) {
+        m_toast_text = "Не удалось определить окно игры"; m_toast_timer = 2.5f; return;
+    }
+    if (fullscreen) {
+        DEVMODEW dm{};
+        dm.dmSize = sizeof(dm); dm.dmPelsWidth = width; dm.dmPelsHeight = height; dm.dmBitsPerPel = 32;
+        dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
+        if (ChangeDisplaySettingsW(&dm, CDS_FULLSCREEN) != DISP_CHANGE_SUCCESSFUL) {
+            m_toast_text = "Монитор не поддерживает выбранный режим"; m_toast_timer = 2.8f; return;
+        }
+        SetWindowLongPtrW(hwnd, GWL_STYLE, static_cast<LONG_PTR>(WS_POPUP | WS_VISIBLE));
+        SetWindowPos(hwnd, HWND_TOP, 0, 0, width, height, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    } else {
+        ChangeDisplaySettingsW(nullptr, 0);
+        const DWORD style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, static_cast<LONG_PTR>(style));
+        RECT r{0, 0, width, height}; AdjustWindowRect(&r, style, FALSE);
+        const int ww = r.right-r.left, hh = r.bottom-r.top;
+        const int x = std::max(0, (GetSystemMetrics(SM_CXSCREEN)-ww)/2);
+        const int y = std::max(0, (GetSystemMetrics(SM_CYSCREEN)-hh)/2);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, x, y, ww, hh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    }
+    m_device->setResizable(!fullscreen);
+    m_resolution_width = width; m_resolution_height = height; m_fullscreen = fullscreen;
+    m_driver->OnResize(irr::core::dimension2du(static_cast<irr::u32>(width), static_cast<irr::u32>(height)));
+    char msg[96]; snprintf(msg, sizeof(msg), "%s: %d x %d", fullscreen ? "Полный экран" : "Оконный режим", width, height);
+    m_toast_text = msg; m_toast_timer = 2.8f;
+#else
+    (void)fullscreen; m_toast_text = "Смена режима экрана доступна в Windows-сборке"; m_toast_timer = 2.8f;
+#endif
+}
+
 void GameHUD::render_modal_settings(int sw, int sh) {
     const int w = 660, h = 510;
     const int x0 = (sw - w) / 2;
@@ -1983,39 +2031,44 @@ void GameHUD::render_modal_settings(int sw, int sh) {
     };
 
     if (m_settings_tab == 0) {
-        draw_text(m_font_14, "Пресет качества (для 60 FPS рекомендуется Среднее или Низкое):",
-                  make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 14, 590, 22), color_f(0.86f, 0.90f, 0.96f));
-        make_button(make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 46, 188, 34), "Низкое (Макс. FPS)", color_f(0.28f, 0.84f, 0.50f),
-                    [apply_gfx]() { apply_gfx("low", 52.0f, false, 120); });
-        make_button(make_rect(body.UpperLeftCorner.X + 216, body.UpperLeftCorner.Y + 46, 188, 34), "Среднее (Баланс)", color_f(0.22f, 0.74f, 0.97f),
-                    [apply_gfx]() { apply_gfx("medium", 68.0f, false, 60); });
-        make_button(make_rect(body.UpperLeftCorner.X + 416, body.UpperLeftCorner.Y + 46, 188, 34), "Высокое (Красота)", color_f(0.96f, 0.62f, 0.04f),
-                    [apply_gfx]() { apply_gfx("high", 88.0f, true, 60); });
-
-        draw_text(m_font_14, "Дальность прорисовки:", make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 106, 200, 24), color_f(0.88f, 0.92f, 0.96f));
-        m_dist_slider_rect = make_rect(body.UpperLeftCorner.X + 224, body.UpperLeftCorner.Y + 108, 310, 20);
-        draw_bar(m_dist_slider_rect, (m_render_dist - 55.0f) / (160.0f - 55.0f),
-                 color_f(0.22f, 0.74f, 0.97f), color_f(0.06f, 0.08f, 0.12f), color_f(0.42f, 0.48f, 0.58f), "", nullptr);
-        char db[24];
-        snprintf(db, sizeof(db), "%d м", static_cast<int>(std::lround(m_render_dist)));
-        draw_text(m_font_14, db, make_rect(body.UpperLeftCorner.X + 544, body.UpperLeftCorner.Y + 106, 60, 24), color_f(0.95f, 0.90f, 0.72f));
-
-        const std::string sh_txt = std::string(m_shadows_on ? "[V] " : "[ ] ") + "Включить динамические тени (снижает FPS)";
-        make_button(make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 156, 420, 32), sh_txt,
-                    m_shadows_on ? color_f(0.96f, 0.62f, 0.04f) : color_f(0.45f, 0.50f, 0.58f),
-                    [this, apply_gfx]() { apply_gfx("custom", m_render_dist, !m_shadows_on, m_fps_limit); }, m_font_14);
-
-        draw_text(m_font_14, "Ограничение FPS:", make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 214, 180, 28), color_f(0.88f, 0.92f, 0.96f));
-        const int fps_opts[4] = {30, 60, 120, 0};
-        const char* fps_lbls[4] = {"30 FPS", "60 FPS", "120 FPS", "Без лимита"};
-        for (int i = 0; i < 4; ++i) {
-            const int fl = fps_opts[i];
-            const bool sel = (m_fps_limit == fl);
-            make_button(make_rect(body.UpperLeftCorner.X + 206 + i * 100, body.UpperLeftCorner.Y + 212, 94, 30), fps_lbls[i],
-                        sel ? color_f(0.22f, 0.74f, 0.97f) : color_f(0.36f, 0.42f, 0.50f),
-                        [this, apply_gfx, fl]() { apply_gfx("custom", m_render_dist, m_shadows_on, fl); });
+        draw_text(m_font_14, "Разрешение (без растягивания):", make_rect(body.UpperLeftCorner.X+12, body.UpperLeftCorner.Y+8, 590, 20), color_f(0.86f,0.90f,0.96f));
+        const int rw[4]={1280,1366,1600,1920}, rh[4]={720,768,900,1080};
+        const char* rl[4]={"1280 x 720","1366 x 768","1600 x 900","1920 x 1080"};
+        for(int i=0;i<4;++i){
+            const bool sel=m_resolution_width==rw[i] && m_resolution_height==rh[i];
+            make_button(make_rect(body.UpperLeftCorner.X+12+i*150,body.UpperLeftCorner.Y+30,142,28),rl[i],
+                sel?color_f(0.22f,0.74f,0.97f):color_f(0.36f,0.42f,0.50f),
+                [this,w=rw[i],h=rh[i]](){apply_display_mode(w,h,m_fullscreen);},m_font_11);
         }
-    } else if (m_settings_tab == 1) {
+        draw_text(m_font_14,"Режим экрана:",make_rect(body.UpperLeftCorner.X+12,body.UpperLeftCorner.Y+66,210,20),color_f(0.86f,0.90f,0.96f));
+        make_button(make_rect(body.UpperLeftCorner.X+230,body.UpperLeftCorner.Y+64,164,28),"Оконный",
+            !m_fullscreen?color_f(0.22f,0.74f,0.97f):color_f(0.36f,0.42f,0.50f),
+            [this](){apply_display_mode(m_resolution_width,m_resolution_height,false);},m_font_11);
+        make_button(make_rect(body.UpperLeftCorner.X+402,body.UpperLeftCorner.Y+64,190,28),"Полный экран",
+            m_fullscreen?color_f(0.22f,0.74f,0.97f):color_f(0.36f,0.42f,0.50f),
+            [this](){apply_display_mode(m_resolution_width,m_resolution_height,true);},m_font_11);
+        draw_text(m_font_14,"Качество графики:",make_rect(body.UpperLeftCorner.X+12,body.UpperLeftCorner.Y+102,250,20),color_f(0.86f,0.90f,0.96f));
+        make_button(make_rect(body.UpperLeftCorner.X+12,body.UpperLeftCorner.Y+124,184,30),"Низкое (FPS)",color_f(0.28f,0.84f,0.50f),[apply_gfx](){apply_gfx("low",34.0f,false,120);},m_font_11);
+        make_button(make_rect(body.UpperLeftCorner.X+204,body.UpperLeftCorner.Y+124,184,30),"Среднее",color_f(0.22f,0.74f,0.97f),[apply_gfx](){apply_gfx("medium",48.0f,false,60);},m_font_11);
+        make_button(make_rect(body.UpperLeftCorner.X+396,body.UpperLeftCorner.Y+124,196,30),"Высокое",color_f(0.96f,0.62f,0.04f),[apply_gfx](){apply_gfx("high",64.0f,true,60);},m_font_11);
+        draw_text(m_font_14,"Дальность прорисовки:",make_rect(body.UpperLeftCorner.X+12,body.UpperLeftCorner.Y+164,190,20),color_f(0.88f,0.92f,0.96f));
+        m_dist_slider_rect=make_rect(body.UpperLeftCorner.X+204,body.UpperLeftCorner.Y+166,300,18);
+        draw_bar(m_dist_slider_rect,(m_render_dist-24.0f)/76.0f,color_f(0.22f,0.74f,0.97f),color_f(0.06f,0.08f,0.12f),color_f(0.42f,0.48f,0.58f),"",nullptr);
+        char db[24]; snprintf(db,sizeof(db),"%d м",static_cast<int>(std::lround(m_render_dist)));
+        draw_text(m_font_14,db,make_rect(body.UpperLeftCorner.X+514,body.UpperLeftCorner.Y+164,72,20),color_f(0.95f,0.90f,0.72f));
+        const std::string sh_txt=std::string(m_shadows_on?"[V] ":"[ ] ")+"Динамические тени";
+        make_button(make_rect(body.UpperLeftCorner.X+12,body.UpperLeftCorner.Y+198,260,28),sh_txt,
+            m_shadows_on?color_f(0.96f,0.62f,0.04f):color_f(0.45f,0.50f,0.58f),
+            [this,apply_gfx](){apply_gfx("custom",m_render_dist,!m_shadows_on,m_fps_limit);},m_font_11);
+        draw_text(m_font_14,"Ограничение FPS:",make_rect(body.UpperLeftCorner.X+12,body.UpperLeftCorner.Y+234,170,22),color_f(0.88f,0.92f,0.96f));
+        const int fps[4]={30,60,120,0}; const char* fl[4]={"30 FPS","60 FPS","120 FPS","Без лимита"};
+        for(int i=0;i<4;++i){const int v=fps[i];const bool sel=m_fps_limit==v;
+            make_button(make_rect(body.UpperLeftCorner.X+180+i*102,body.UpperLeftCorner.Y+232,96,28),fl[i],
+                sel?color_f(0.22f,0.74f,0.97f):color_f(0.36f,0.42f,0.50f),
+                [this,apply_gfx,v](){apply_gfx("custom",m_render_dist,m_shadows_on,v);},m_font_11);}
+        make_button(make_rect(body.UpperLeftCorner.X+12,body.LowerRightCorner.Y-42,176,30),"Выйти из игры",
+            color_f(0.88f,0.22f,0.22f),[this](){if(m_device)m_device->closeDevice();},m_font_11);
+    }    } else if (m_settings_tab == 1) {
         const std::string m_txt = std::string(m_muted ? "[V] " : "[ ] ") + "Отключить весь звук (Mute)";
         make_button(make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 20, 320, 32), m_txt,
                     m_muted ? color_f(0.94f, 0.30f, 0.30f) : color_f(0.28f, 0.84f, 0.50f),
@@ -2031,6 +2084,11 @@ void GameHUD::render_modal_settings(int sw, int sh) {
         snprintf(mb, sizeof(mb), "%d%%", static_cast<int>(std::lround(m_music_vol * 100.0f)));
         draw_text(m_font_14, mb, make_rect(body.UpperLeftCorner.X + 546, body.UpperLeftCorner.Y + 80, 60, 24), color_f(0.95f, 0.90f, 0.72f));
 
+        draw_text(m_font_14,"Музыка по кругу:",make_rect(body.UpperLeftCorner.X+16,body.UpperLeftCorner.Y+176,190,24),color_f(0.88f,0.92f,0.96f));
+        const std::string music_name=m_audio?m_audio->get_music_file_name():"Файл не выбран";
+        draw_text(m_font_11,music_name,make_rect(body.UpperLeftCorner.X+16,body.UpperLeftCorner.Y+198,360,20),color_f(0.72f,0.82f,0.92f));
+        make_button(make_rect(body.UpperLeftCorner.X+390,body.UpperLeftCorner.Y+194,200,30),"Выбрать мой файл...",color_f(0.22f,0.74f,0.97f),
+            [this](){if(m_audio&&m_audio->choose_music_file()){m_toast_text="Ваша музыка включена по кругу";m_toast_timer=2.8f;}},m_font_11);
         draw_text(m_font_14, "Громкость эффектов:", make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 132, 190, 24), color_f(0.88f, 0.92f, 0.96f));
         m_sfx_slider_rect = make_rect(body.UpperLeftCorner.X + 216, body.UpperLeftCorner.Y + 134, 320, 20);
         draw_bar(m_sfx_slider_rect, m_sfx_vol, color_f(0.96f, 0.72f, 0.24f), color_f(0.06f, 0.08f, 0.12f), color_f(0.42f, 0.48f, 0.58f), "", nullptr);
@@ -2350,7 +2408,7 @@ void GameHUD::handle_mouse_move(int x, int y) {
     if (m_lmb_down && m_modal == HudModal::Settings) {
         if (m_dragging_dist_slider && m_dist_slider_rect.getWidth() > 0) {
             const float f = clampf(static_cast<float>(x - m_dist_slider_rect.UpperLeftCorner.X) / static_cast<float>(m_dist_slider_rect.getWidth()), 0.0f, 1.0f);
-            m_render_dist = std::round(lerpf(55.0f, 160.0f, f) / 5.0f) * 5.0f;
+            m_render_dist = std::round(lerpf(24.0f, 100.0f, f) / 2.0f) * 2.0f;
             m_world->apply_graphics_settings(m_render_dist, m_shadows_on, m_fps_limit);
         } else if (m_dragging_music_slider && m_music_slider_rect.getWidth() > 0) {
             m_music_vol = clampf(static_cast<float>(x - m_music_slider_rect.UpperLeftCorner.X) / static_cast<float>(m_music_slider_rect.getWidth()), 0.0f, 1.0f);
@@ -2407,9 +2465,9 @@ bool GameHUD::handle_mouse_press(int x, int y, bool is_rmb) {
             const irr::core::dimension2du ssz = m_driver->getScreenSize();
             const int sw = static_cast<int>(ssz.Width);
             const int sh = static_cast<int>(ssz.Height);
-            const int slot_w = 54, slot_h = 56, gap = 4;
+            const int slot_w = 38, slot_h = 40, gap = 3;
             const int bar_x = sw / 2 - (10 * slot_w + 9 * gap + 16) / 2;
-            const int bar_y = sh - 100;
+            const int bar_y = sh - 78;
             for (int i = 0; i < 10; ++i) {
                 const irr::core::recti sr(bar_x + 8 + i * (slot_w + gap), bar_y + 5,
                                           bar_x + 8 + i * (slot_w + gap) + slot_w, bar_y + 5 + slot_h);
@@ -2482,9 +2540,9 @@ bool GameHUD::handle_mouse_release(int x, int y, bool is_rmb) {
             const irr::core::dimension2du ssz = m_driver->getScreenSize();
             const int sw = static_cast<int>(ssz.Width);
             const int sh = static_cast<int>(ssz.Height);
-            const int slot_w = 54, slot_h = 56, gap = 4;
+            const int slot_w = 38, slot_h = 40, gap = 3;
             const int bar_x = sw / 2 - (10 * slot_w + 9 * gap + 16) / 2;
-            const int bar_y = sh - 100;
+            const int bar_y = sh - 78;
             for (int i = 0; i < 10; ++i) {
                 const irr::core::recti sr(bar_x + 8 + i * (slot_w + gap), bar_y + 5,
                                           bar_x + 8 + i * (slot_w + gap) + slot_w, bar_y + 5 + slot_h);

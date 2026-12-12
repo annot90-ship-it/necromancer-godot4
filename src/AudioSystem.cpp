@@ -3,6 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <string>
+#include <cwchar>
+#ifdef _WIN32
+#include <commdlg.h>
+#endif
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -71,6 +76,10 @@ void AudioSystem::init() {
 }
 
 void AudioSystem::shutdown() {
+#ifdef _WIN32
+    mciSendStringW(L"stop necro_user_music",nullptr,0,nullptr);
+    mciSendStringW(L"close necro_user_music",nullptr,0,nullptr);
+#endif
     if (!m_platform) return;
 #ifdef _WIN32
     if (m_platform->h_wave) {
@@ -106,6 +115,7 @@ void AudioSystem::update(float delta) {
 
 void AudioSystem::set_music_volume(float v) {
     m_music_volume.store(clampf(v, 0.0f, 1.0f));
+    apply_music_volume();
 }
 
 void AudioSystem::set_sfx_volume(float v) {
@@ -113,7 +123,35 @@ void AudioSystem::set_sfx_volume(float v) {
 }
 
 void AudioSystem::set_muted(bool muted) {
-    m_muted.store(muted);
+    m_muted.store(muted); apply_music_volume();
+}
+void AudioSystem::apply_music_volume() {
+#ifdef _WIN32
+    const int volume=m_muted.load()?0:static_cast<int>(std::lround(m_music_volume.load()*1000.0f));
+    wchar_t cmd[96]; swprintf_s(cmd,L"setaudio necro_user_music volume to %d",volume);
+    mciSendStringW(cmd,nullptr,0,nullptr);
+#endif
+}
+bool AudioSystem::choose_music_file() {
+#ifdef _WIN32
+    wchar_t path[MAX_PATH*4]={}; OPENFILENAMEW ofn{};
+    ofn.lStructSize=sizeof(ofn); ofn.lpstrFile=path; ofn.nMaxFile=static_cast<DWORD>(sizeof(path)/sizeof(path[0]));
+    ofn.lpstrFilter=L"Музыка (*.mp3;*.wav;*.wma;*.mid)\0*.mp3;*.wav;*.wma;*.mid\0Все файлы (*.*)\0*.*\0";
+    ofn.nFilterIndex=1; ofn.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
+    if(!GetOpenFileNameW(&ofn)) return false;
+    mciSendStringW(L"stop necro_user_music",nullptr,0,nullptr);
+    mciSendStringW(L"close necro_user_music",nullptr,0,nullptr);
+    std::wstring cmd=L"open \""; cmd+=path; cmd+=L"\" alias necro_user_music";
+    if(mciSendStringW(cmd.c_str(),nullptr,0,nullptr)!=0){m_music_file_name="Не удалось открыть файл";return false;}
+    if(mciSendStringW(L"play necro_user_music repeat",nullptr,0,nullptr)!=0){
+        mciSendStringW(L"close necro_user_music",nullptr,0,nullptr);m_music_file_name="Формат файла не поддерживается";return false;}
+    const wchar_t* base=wcsrchr(path,L'\\'); if(!base)base=wcsrchr(path,L'/'); base=base?base+1:path;
+    const int n=WideCharToMultiByte(CP_UTF8,0,base,-1,nullptr,0,nullptr,nullptr);
+    if(n>1){std::string name(static_cast<size_t>(n),'\0');WideCharToMultiByte(CP_UTF8,0,base,-1,name.data(),n,nullptr,nullptr);name.resize(static_cast<size_t>(n-1));m_music_file_name=name;}
+    apply_music_volume(); return true;
+#else
+    return false;
+#endif
 }
 
 void AudioSystem::play_tone(float f0, float f1, float dur, float amp) {
@@ -147,18 +185,7 @@ void AudioSystem::synthesize_frames(int16_t* stereo_pcm, int num_frames) {
 
     std::lock_guard<std::mutex> lock(m_sfx_mutex);
     for (int i = 0; i < num_frames; ++i) {
-        double music_s = 0.0;
-        if (m_vol > 0.005f) {
-            const int chord_idx = static_cast<int>(m_music_time / 6.0) % 4;
-            const double root_hz = kRoots[chord_idx];
-            const double env = 0.65 + 0.35 * std::sin((m_music_time / 6.0) * static_cast<double>(PI_F));
-            const double s1 = std::sin(m_music_phase * root_hz * static_cast<double>(TAU_F)) * 0.14;
-            const double s2 = std::sin(m_music_phase * (root_hz * 1.5) * static_cast<double>(TAU_F)) * 0.08;
-            const double s3 = std::sin(m_music_phase * (root_hz * 1.189) * static_cast<double>(TAU_F)) * 0.06;
-            music_s = (s1 + s2 + s3) * env * 0.45 * static_cast<double>(m_vol);
-        }
-        m_music_phase += step;
-        m_music_time += step;
+        const double music_s = 0.0;
 
         float sfx_s = 0.0f;
         for (int j = static_cast<int>(m_active_sfx.size()) - 1; j >= 0; --j) {

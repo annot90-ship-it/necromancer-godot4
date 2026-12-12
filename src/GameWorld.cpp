@@ -14,9 +14,9 @@ constexpr int MAX_PLAYER_LEVEL = 30;
 constexpr float WALK_SPEED = 7.4f;
 constexpr float RUN_SPEED = 11.4f;
 constexpr float TURN_SPEED = 2.6f;
-constexpr float JUMP_VELOCITY = 9.4f;
-constexpr float GRAVITY = 24.0f;
-constexpr float CULL_DISTANCE_SQ = 2025.0f; // 45m
+constexpr float JUMP_VELOCITY = 8.2f;
+constexpr float GRAVITY = 28.0f;
+constexpr float CULL_DISTANCE_SQ = 1225.0f; // 35m
 
 float hash2_f(int ix, int iy) {
     uint32_t n = static_cast<uint32_t>(ix) * 374761393u + static_cast<uint32_t>(iy) * 668265263u;
@@ -746,7 +746,7 @@ void GameWorld::populate_nature() {
         np.rot_y_deg = std::fmod(a * 3.7f + r * 0.13f, TAU_F) * (180.0f / PI_F);
         np.scale = base_scale * sc;
         const bool is_small = (asset_id.rfind("Grass_", 0) == 0 || asset_id.rfind("Flower_", 0) == 0 || asset_id.rfind("Mushroom_", 0) == 0 || asset_id.rfind("Fern_", 0) == 0);
-        np.cull_dist_sq = is_small ? (28.0f * 28.0f) : (46.0f * 46.0f);
+        np.cull_dist_sq = is_small ? (14.0f * 14.0f) : (28.0f * 28.0f);
 
         const uint32_t idx = static_cast<uint32_t>(m_nature.size());
         m_nature.push_back(np);
@@ -1338,10 +1338,10 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
                         ? std::sin(attack_phase * PI_F) * 8.0f : 0.0f;
                     const float roll = std::sin(e.anim_phase) * (is_moving ? 2.4f : 0.45f);
                     e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y + bob, 0.0f));
-                    e.anim_node->setRotation(irr::core::vector3df(-attack_lean, yaw_deg, roll));
+                    e.anim_node->setRotation(irr::core::vector3df(180.0f - attack_lean, yaw_deg, roll));
                 } else {
                     e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y, 0.0f));
-                    e.anim_node->setRotation(irr::core::vector3df(0.0f, yaw_deg, 0.0f));
+                    e.anim_node->setRotation(irr::core::vector3df(180.0f, yaw_deg, 0.0f));
                 }
             }
             if (e.hit_flash_timer <= 0.0f && e.attack_anim_timer <= 0.0f) {
@@ -1894,7 +1894,7 @@ void GameWorld::update_enemies_and_culling(float delta) {
                     e.patrol_anchor = e.home_pos;
                     e.vel.set(0, 0, 0);
                     if (e.ring_node) e.ring_node->setVisible(true);
-                    if (e.anim_node) e.anim_node->setRotation(irr::core::vector3df(0, e.model_yaw * (180.0f / PI_F) + 180.0f, 0));
+                    if (e.anim_node) e.anim_node->setRotation(irr::core::vector3df(180.0f, e.model_yaw * (180.0f / PI_F) + 180.0f, 0));
                     play_enemy_clip(e, "idle", 1.0f, true);
                 }
 
@@ -1912,9 +1912,9 @@ void GameWorld::update_enemies_and_culling(float delta) {
                                 const float desired_h = e.target_height * e.tier_scale;
                                 const float sc = desired_h / std::max(0.05f, it_ma->second.height);
                                 e.anim_node->setScale(irr::core::vector3df(sc));
-                                e.model_base_y = (-it_ma->second.min_y * sc) + e.hover_offset;
+                                e.model_base_y = (it_ma->second.min_y + it_ma->second.height) * sc + e.hover_offset;
                                 e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y, 0.0f));
-                                e.anim_node->setRotation(irr::core::vector3df(0.0f, e.model_yaw * (180.0f / PI_F) + 180.0f, 0.0f));
+                                e.anim_node->setRotation(irr::core::vector3df(180.0f, e.model_yaw * (180.0f / PI_F) + 180.0f, 0.0f));
                                 e.anim_node->setTransitionTime(0.14f);
                                 play_enemy_clip(e, "idle", 1.0f, true);
                             }

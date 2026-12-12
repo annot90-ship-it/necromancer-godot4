@@ -223,7 +223,7 @@ const std::vector<ClipRequest>& ModelLoader::necromancer_clips() {
 
 const std::vector<ClipRequest>& ModelLoader::skeleton_clips() {
     static const std::vector<ClipRequest> clips = {
-        {"idle", {"Weapon_Ready", "General_Idle_A", "General_Idle_B"}, true},
+        {"idle", {"General_Idle_A", "General_Idle_B", "Weapon_Ready"}, true},
         {"walk", {"MovementBasic_Walking_A", "MovementBasic_Walking_B"}, true},
         {"walk_alt", {"MovementBasic_Walking_B", "MovementBasic_Walking_A"}, true},
         {"run", {"MovementBasic_Running_A", "MovementBasic_Running_B"}, true},
@@ -492,7 +492,7 @@ SkinnedModelAsset ModelLoader::load_skinned_gltf(const std::string& path, const 
                 if (to_lower_ascii(data->animations[a].name).find(lkw) != std::string::npos) return &data->animations[a];
             }
         }
-        return (data->animations_count > 0) ? &data->animations[0] : nullptr;
+        return nullptr;
     };
 
     for (const auto& req : clips) {
@@ -958,8 +958,8 @@ StaticModelAsset ModelLoader::load_static_fbx_nature(const std::string& path,
                 if (fm->vertex_normal.exists) {
                     vn = ufbx_transform_direction(&norm_mat, ufbx_get_vertex_vec3(&fm->vertex_normal, c_idx));
                 }
-                irr::core::vector3df pos(static_cast<float>(vp.x), static_cast<float>(vp.y), static_cast<float>(vp.z));
-                irr::core::vector3df nrm(static_cast<float>(vn.x), static_cast<float>(vn.y), static_cast<float>(vn.z));
+                irr::core::vector3df pos(static_cast<float>(vp.x), -static_cast<float>(vp.y), -static_cast<float>(vp.z));
+                irr::core::vector3df nrm(static_cast<float>(vn.x), -static_cast<float>(vn.y), -static_cast<float>(vn.z));
                 nrm.normalize();
 
                 if (pos.Y < min_y) min_y = pos.Y;
