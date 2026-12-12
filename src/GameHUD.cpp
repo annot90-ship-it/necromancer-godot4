@@ -854,15 +854,16 @@ void GameHUD::render_world_nameplates(int sw, int sh) {
 }
 
 void GameHUD::render_player_and_target_frames(int, int) {
+    auto R = [](int x, int y, int w, int h) { return R(static_cast<int>(std::lround(x * 0.7f)), static_cast<int>(std::lround(y * 0.7f)), static_cast<int>(std::lround(w * 0.7f)), static_cast<int>(std::lround(h * 0.7f))); };
     // Player Unit Frame (top-left)
-    const irr::core::recti pf(14, 14, 14 + 276, 14 + 78);
+    const irr::core::recti pf = R(14, 14, 276, 78);
     draw_panel(pf, color_f(0.06f, 0.07f, 0.11f, 0.92f), color_f(0.68f, 0.54f, 0.24f), 2);
     m_blocking_rects.push_back(pf);
 
-    draw_panel(make_rect(22, 22, 58, 58), color_f(0.04f, 0.05f, 0.08f), color_f(0.86f, 0.68f, 0.28f), 2);
-    draw_icon(get_portrait_texture("necro"), make_rect(24, 24, 54, 54));
+    draw_panel(R(22, 22, 58, 58), color_f(0.04f, 0.05f, 0.08f), color_f(0.86f, 0.68f, 0.28f), 2);
+    draw_icon(get_portrait_texture("necro"), R(24, 24, 54, 54));
 
-    const irr::core::recti lvl_box(18, 60, 18 + 24, 60 + 24);
+    const irr::core::recti lvl_box = R(18, 60, 24, 24);
     draw_panel(lvl_box, color_f(0.09f, 0.08f, 0.11f, 0.98f), color_f(0.92f, 0.72f, 0.26f), 2);
     draw_text(m_font_11, std::to_string(m_world->get_level()), lvl_box, color_f(0.99f, 0.88f, 0.42f), true, true);
 
@@ -872,26 +873,26 @@ void GameHUD::render_player_and_target_frames(int, int) {
     } else {
         snprintf(name_buf, sizeof(name_buf), "Некромант · Убито: %d", m_world->get_kills());
     }
-    draw_text(m_font_14, name_buf, make_rect(88, 20, 194, 18), color_f(0.98f, 0.86f, 0.44f), false, true);
+    draw_text(m_font_11, name_buf, R(88, 20, 194, 18), color_f(0.98f, 0.86f, 0.44f), false, true);
 
     char hp_buf[64], mp_buf[64];
     snprintf(hp_buf, sizeof(hp_buf), "%d / %d", static_cast<int>(std::lround(m_world->get_hp())), static_cast<int>(std::lround(m_world->get_max_hp())));
     snprintf(mp_buf, sizeof(mp_buf), "%d / %d", static_cast<int>(std::lround(m_world->get_mana())), static_cast<int>(std::lround(m_world->get_max_mana())));
 
-    draw_bar(make_rect(88, 41, 192, 19), m_world->get_hp() / std::max(1.0f, m_world->get_max_hp()),
+    draw_bar(R(88, 41, 192, 19), m_world->get_hp() / std::max(1.0f, m_world->get_max_hp()),
              color_f(0.14f, 0.72f, 0.24f), color_f(0.05f, 0.07f, 0.11f, 0.92f), color_f(0.32f, 0.46f, 0.34f), hp_buf, m_font_11);
-    draw_bar(make_rect(88, 63, 192, 16), m_world->get_mana() / std::max(1.0f, m_world->get_max_mana()),
+    draw_bar(R(88, 63, 192, 16), m_world->get_mana() / std::max(1.0f, m_world->get_max_mana()),
              color_f(0.12f, 0.45f, 0.90f), color_f(0.05f, 0.07f, 0.11f, 0.92f), color_f(0.26f, 0.38f, 0.56f), mp_buf, m_font_11);
 
     // Target Enemy Unit Frame
     if (const EnemyUnit* tgt = m_world->get_selected_target()) {
         const bool is_b = (tgt->is_boss || tgt->is_miniboss);
-        const irr::core::recti tf(304, 14, 304 + 272, 14 + 78);
+        const irr::core::recti tf = R(304, 14, 272, 78);
         draw_panel(tf, color_f(0.08f, 0.06f, 0.08f, 0.92f),
                    is_b ? color_f(0.96f, 0.72f, 0.22f) : color_f(0.76f, 0.34f, 0.24f), 2);
         m_blocking_rects.push_back(tf);
 
-        draw_text(m_font_14, tgt->enemy_name, make_rect(314, 21, 145, 18), color_f(0.99f, 0.72f, 0.62f), false, true);
+        draw_text(m_font_11, tgt->enemy_name, R(314, 21, 145, 18), color_f(0.99f, 0.72f, 0.62f), false, true);
         std::string tier_tag;
         irr::video::SColor tier_c = color_f(0.84f, 0.86f, 0.90f);
         if (tgt->tier == "boss") { tier_tag = "БОСС"; tier_c = color_f(0.99f, 0.78f, 0.24f); }
@@ -899,25 +900,26 @@ void GameHUD::render_player_and_target_frames(int, int) {
         else if (tgt->tier == "elite") { tier_tag = "Элита"; tier_c = color_f(0.84f, 0.68f, 0.98f); }
         else if (tgt->tier == "heavy") { tier_tag = "Боец"; }
         if (!tier_tag.empty()) {
-            draw_text(m_font_11, tier_tag, make_rect(448, 22, 60, 16), tier_c, true, true);
+            draw_text(m_font_11, tier_tag, R(448, 22, 60, 16), tier_c, true, true);
         }
 
         char thp_buf[64];
         snprintf(thp_buf, sizeof(thp_buf), "%d / %d", static_cast<int>(std::lround(std::max(0.0f, tgt->hp))),
                       static_cast<int>(std::lround(std::max(1.0f, tgt->max_hp))));
-        draw_bar(make_rect(314, 46, 190, 22), std::max(0.0f, tgt->hp) / std::max(1.0f, tgt->max_hp),
+        draw_bar(R(314, 46, 190, 22), std::max(0.0f, tgt->hp) / std::max(1.0f, tgt->max_hp),
                  color_f(0.80f, 0.16f, 0.18f), color_f(0.06f, 0.04f, 0.06f, 0.92f), color_f(0.50f, 0.24f, 0.24f), thp_buf, m_font_11);
 
-        draw_panel(make_rect(512, 22, 56, 56), color_f(0.05f, 0.04f, 0.06f),
+        draw_panel(R(512, 22, 56, 56), color_f(0.05f, 0.04f, 0.06f),
                    is_b ? color_f(0.96f, 0.72f, 0.22f) : color_f(0.82f, 0.34f, 0.28f), 2);
-        draw_icon(get_portrait_texture(is_b ? "boss" : "enemy"), make_rect(514, 24, 52, 52));
+        draw_icon(get_portrait_texture(is_b ? "boss" : "enemy"), R(514, 24, 52, 52));
 
-        const irr::core::recti t_lvl(546, 60, 546 + 24, 60 + 24);
+        const irr::core::recti t_lvl = R(546, 60, 24, 24);
         draw_panel(t_lvl, color_f(0.10f, 0.06f, 0.07f, 0.98f), color_f(0.92f, 0.72f, 0.26f), 2);
         draw_text(m_font_11, std::to_string(tgt->mob_level), t_lvl, color_f(0.99f, 0.86f, 0.42f), true, true);
     }
 
     // Army of Darkness Pet Frame
+    auto P = [](int x, int y, int w, int h) { return P(static_cast<int>(std::lround(x * 0.7f)), static_cast<int>(std::lround(y * 0.7f)), static_cast<int>(std::lround(w * 0.7f)), static_cast<int>(std::lround(h * 0.7f))); };
     const SquadCaps caps = m_world->compute_squad_caps();
     const PlayerStatsSummary& st = m_world->get_stats_summary();
     std::string buffs_str;
@@ -933,12 +935,12 @@ void GameHUD::render_player_and_target_frames(int, int) {
         buffs_str += b;
     }
     const int ap_h = buffs_str.empty() ? 58 : 74;
-    const irr::core::recti ap(28, 98, 28 + 332, 98 + ap_h);
+    const irr::core::recti ap = P(28, 98, 332, ap_h);
     draw_panel(ap, color_f(0.05f, 0.07f, 0.11f, 0.88f), color_f(0.36f, 0.56f, 0.48f), 2);
     m_blocking_rects.push_back(ap);
 
-    draw_panel(make_rect(36, 108, 36, 36), color_f(0.04f, 0.06f, 0.10f), color_f(0.45f, 0.78f, 0.68f), 2);
-    draw_icon(get_portrait_texture("lich"), make_rect(38, 110, 32, 32));
+    draw_panel(P(36, 108, 26, 26), color_f(0.04f, 0.06f, 0.10f), color_f(0.45f, 0.78f, 0.68f), 2);
+    draw_icon(get_portrait_texture("lich"), P(38, 110, 23, 23));
 
     char a1[80], a2[96], a3[96];
     snprintf(a1, sizeof(a1), "Армия тьмы: %d/%d (макс. 18)", m_world->get_army_count(), caps.total);
@@ -947,11 +949,11 @@ void GameHUD::render_player_and_target_frames(int, int) {
     snprintf(a3, sizeof(a3), "Инт: %d · Вын: %d · Магия: %d · Броня: %d · Крит: %d%%",
                   st.intellect, st.stamina, static_cast<int>(std::lround(st.spell_power)), st.armor, st.crit_pct);
 
-    draw_text(m_font_14, a1, make_rect(80, 103, 274, 16), color_f(0.28f, 0.88f, 0.68f));
-    draw_text(m_font_11, a2, make_rect(80, 121, 274, 14), color_f(0.84f, 0.88f, 0.94f));
-    draw_text(m_font_11, a3, make_rect(80, 136, 274, 14), color_f(0.68f, 0.82f, 0.94f));
+    draw_text(m_font_11, a1, P(80, 103, 274, 16), color_f(0.28f, 0.88f, 0.68f));
+    draw_text(m_font_11, a2, P(80, 121, 274, 14), color_f(0.84f, 0.88f, 0.94f));
+    draw_text(m_font_11, a3, P(80, 136, 274, 14), color_f(0.68f, 0.82f, 0.94f));
     if (!buffs_str.empty()) {
-        draw_text(m_font_11, "Эффекты: " + buffs_str, make_rect(80, 152, 274, 14), color_f(0.98f, 0.78f, 0.28f));
+        draw_text(m_font_11, "Эффекты: " + buffs_str, P(80, 152, 274, 14), color_f(0.98f, 0.78f, 0.28f));
     }
 }
 
@@ -1268,36 +1270,35 @@ void GameHUD::render_action_bar(int sw, int sh) {
 }
 
 void GameHUD::render_micro_menu(int sw, int sh) {
-    // Gold plaque above micro-menu
     char gbuf[48];
-    snprintf(gbuf, sizeof(gbuf), "%d золотых", m_world->get_gold());
-    const irr::core::recti gpill(sw - 168, sh - 86, sw - 14, sh - 60);
+    snprintf(gbuf, sizeof(gbuf), "%d зол.", m_world->get_gold());
+    const irr::core::recti gpill(sw - 122, sh - 60, sw - 14, sh - 42);
     draw_panel(gpill, color_f(0.05f, 0.06f, 0.09f, 0.92f), color_f(0.76f, 0.60f, 0.24f), 1);
     draw_text(m_font_11, gbuf, gpill, color_f(0.99f, 0.86f, 0.34f), true, true);
 
-    const int x0 = sw - 404;
-    const int y0 = sh - 54;
+    const int x0 = sw - 286;
+    const int y0 = sh - 40;
     const irr::core::recti mp(x0, y0, sw - 14, sh - 12);
     draw_panel(mp, color_f(0.055f, 0.065f, 0.095f, 0.95f), color_f(0.56f, 0.46f, 0.28f), 2);
     m_blocking_rects.push_back(mp);
 
-    const int bw = 51, bh = 34, bgap = 4;
-    int bx = x0 + 5;
-    const int by = y0 + 4;
-    make_button(make_rect(bx, by, bw, bh), "Герой\n[" + key_short(m_keybinds.char_win) + "]", color_f(0.84f, 0.66f, 0.26f),
-                [this]() { toggle_modal(HudModal::Inventory); }); bx += bw + bgap;
-    make_button(make_rect(bx, by, bw + 2, bh), "Талант\n[" + key_short(m_keybinds.talents_win) + "]", color_f(0.96f, 0.62f, 0.06f),
-                [this]() { toggle_modal(HudModal::Talents); }); bx += bw + 2 + bgap;
-    make_button(make_rect(bx, by, bw, bh), "Сумки\n[" + key_short(m_keybinds.bags_win) + "]", color_f(0.76f, 0.56f, 0.30f),
-                [this]() { toggle_modal(HudModal::Inventory); }); bx += bw + bgap;
-    make_button(make_rect(bx, by, bw, bh), "Лавка\n[" + key_short(m_keybinds.shop_win) + "]", color_f(0.98f, 0.78f, 0.24f),
-                [this]() { toggle_modal(HudModal::Shop); }); bx += bw + bgap;
-    make_button(make_rect(bx, by, bw, bh), "Сбор\n[" + key_short(m_keybinds.loot_key) + "]", color_f(0.28f, 0.84f, 0.50f),
-                [this]() { m_world->collect_nearby_loot(); }); bx += bw + bgap;
-    make_button(make_rect(bx, by, bw, bh), "Карта\n[" + key_short(m_keybinds.map_win) + "]", color_f(0.18f, 0.83f, 0.75f),
-                [this]() { toggle_modal(HudModal::WorldMap); }); bx += bw + bgap;
-    make_button(make_rect(bx, by, bw + 3, bh), "Опции\n[Esc]", color_f(0.58f, 0.66f, 0.80f),
-                [this]() { toggle_modal(HudModal::Settings); });
+    const int bw = 36, bh = 24, gap = 2;
+    int x = x0 + 4;
+    const int y = y0 + 3;
+    make_button(make_rect(x, y, bw, bh), "Герой\n[" + key_short(m_keybinds.char_win) + "]", color_f(0.84f, 0.66f, 0.26f),
+                [this]() { toggle_modal(HudModal::Inventory); }, m_font_11); x += bw + gap;
+    make_button(make_rect(x, y, bw, bh), "Тал.\n[" + key_short(m_keybinds.talents_win) + "]", color_f(0.96f, 0.62f, 0.06f),
+                [this]() { toggle_modal(HudModal::Talents); }, m_font_11); x += bw + gap;
+    make_button(make_rect(x, y, bw, bh), "Сум.\n[" + key_short(m_keybinds.bags_win) + "]", color_f(0.76f, 0.56f, 0.30f),
+                [this]() { toggle_modal(HudModal::Inventory); }, m_font_11); x += bw + gap;
+    make_button(make_rect(x, y, bw, bh), "Лав.\n[" + key_short(m_keybinds.shop_win) + "]", color_f(0.98f, 0.78f, 0.24f),
+                [this]() { toggle_modal(HudModal::Shop); }, m_font_11); x += bw + gap;
+    make_button(make_rect(x, y, bw, bh), "Сбор\n[" + key_short(m_keybinds.loot_key) + "]", color_f(0.28f, 0.84f, 0.50f),
+                [this]() { m_world->collect_nearby_loot(); }, m_font_11); x += bw + gap;
+    make_button(make_rect(x, y, bw, bh), "Карта\n[" + key_short(m_keybinds.map_win) + "]", color_f(0.18f, 0.83f, 0.75f),
+                [this]() { toggle_modal(HudModal::WorldMap); }, m_font_11); x += bw + gap;
+    make_button(make_rect(x, y, bw + 2, bh), "Опц.\n[Esc]", color_f(0.58f, 0.66f, 0.80f),
+                [this]() { toggle_modal(HudModal::Settings); }, m_font_11);
 }
 
 void GameHUD::render_toast(int sw, int) {
