@@ -3504,6 +3504,8 @@ func _build_settings_modal(root: Control) -> void:
 	vegetation_chk.text = "Трава и мелкая растительность"
 	vegetation_chk.button_pressed = current_small_vegetation_enabled
 	vegetation_chk.focus_mode = Control.FOCUS_NONE
+	vegetation_chk.disabled = true
+	vegetation_chk.text = "Растительность отключена для производительности"
 	vegetation_chk.toggled.connect(_on_vegetation_toggled)
 	gfx_content.add_child(vegetation_chk)
 
@@ -3764,35 +3766,29 @@ func _on_render_dist_changed(val: float) -> void:
 		render_dist_val_label.text = "%d м" % roundi(current_render_dist)
 	if not updating_settings_ui:
 		current_gfx_preset = "custom"
-		_emit_performance_settings()
 
 func _on_shadows_toggled(pressed: bool) -> void:
 	current_shadows_on = pressed
 	if not updating_settings_ui:
 		current_gfx_preset = "custom"
-		graphics_settings_changed.emit(current_gfx_preset, current_render_dist, current_shadows_on, current_fps_limit)
 
 func _on_fps_limit_selected(idx: int) -> void:
 	current_fps_limit = fps_opt.get_item_id(idx)
 	if not updating_settings_ui:
 		current_gfx_preset = "custom"
-		graphics_settings_changed.emit(current_gfx_preset, current_render_dist, current_shadows_on, current_fps_limit)
 
 func _on_mute_toggled(pressed: bool) -> void:
 	current_muted = pressed
-	audio_settings_changed.emit(current_music_vol, current_sfx_vol, current_muted)
 
 func _on_music_slider_changed(val: float) -> void:
 	current_music_vol = val
 	if music_val_label != null:
 		music_val_label.text = "%d%%" % roundi(val * 100.0)
-	audio_settings_changed.emit(current_music_vol, current_sfx_vol, current_muted)
 
 func _on_sfx_slider_changed(val: float) -> void:
 	current_sfx_vol = val
 	if sfx_val_label != null:
 		sfx_val_label.text = "%d%%" % roundi(val * 100.0)
-	audio_settings_changed.emit(current_music_vol, current_sfx_vol, current_muted)
 
 func _rebuild_keybinds_ui() -> void:
 	if keybind_list_box == null:

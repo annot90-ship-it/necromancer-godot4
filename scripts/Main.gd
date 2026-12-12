@@ -199,7 +199,7 @@ func _initialize_display_settings() -> void:
 	current_render_distance = clampf(float(config.get_value("graphics", "render_distance", 45.0)), 25.0, 45.0)
 	current_spell_effects_enabled = bool(config.get_value("graphics", "spell_effects_enabled", true))
 	current_fog_enabled = bool(config.get_value("graphics", "fog_enabled", true))
-	current_small_vegetation_enabled = bool(config.get_value("graphics", "small_vegetation_enabled", true))
+	current_small_vegetation_enabled = false
 	current_music_volume = clampf(float(config.get_value("audio", "music_volume", 0.45)), 0.0, 1.0)
 	current_sfx_volume = clampf(float(config.get_value("audio", "sfx_volume", 0.70)), 0.0, 1.0)
 	current_audio_muted = bool(config.get_value("audio", "muted", false))
