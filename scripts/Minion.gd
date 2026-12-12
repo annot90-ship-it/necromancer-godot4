@@ -57,6 +57,13 @@ var model_root: Node3D
 var anim_player: AnimationPlayer
 var hp_bar_fill: MeshInstance3D
 var hp_bar_holder: Node3D
+var terrain_sample_timer: float = 0.0
+var cached_ground_height: float = 0.0
+var has_ground_sample: bool = false
+var last_ground_sample_xz: Vector2 = Vector2.ZERO
+
+static var _shared_enemy_snapshot: Array[Node3D] = []
+static var _shared_enemy_snapshot_msec: int = -1
 
 func setup(kind: String, player_node: NecromancerPlayer, local_x: float, local_z: float, hp_mult: float, dmg_mult: float) -> void:
 	unit_type = kind
@@ -300,7 +307,8 @@ func _physics_process(delta: float) -> void:
 	if in_safe:
 		cached_target = null
 	elif ai_timer <= 0.0:
-		ai_timer = 0.22
+		# Stagger target searches; all minions reuse the same short-lived enemy snapshot.
+		ai_timer = 0.30 + randf_range(0.0, 0.035)
 		cached_target = _nearest_enemy(search_lim)
 	elif cached_target != null and (not is_instance_valid(cached_target) or cached_target.dead or not cached_target.visible):
 		cached_target = null
@@ -363,7 +371,14 @@ func _physics_process(delta: float) -> void:
 
 	global_position.x += velocity.x * delta
 	global_position.z += velocity.z * delta
-	global_position.y = WorldData.get_terrain_height(global_position.x, global_position.z) + 0.02
+	terrain_sample_timer -= delta
+	var current_xz: Vector2 = Vector2(global_position.x, global_position.z)
+	if not has_ground_sample or terrain_sample_timer <= 0.0 or current_xz.distance_squared_to(last_ground_sample_xz) >= 0.64:
+		cached_ground_height = WorldData.get_terrain_height(global_position.x, global_position.z)
+		last_ground_sample_xz = current_xz
+		terrain_sample_timer = 0.08
+		has_ground_sample = true
+	global_position.y = cached_ground_height + 0.08
 
 	var horiz_spd: float = Vector2(velocity.x, velocity.z).length()
 	_update_animation(horiz_spd, want_run)
@@ -456,8 +471,11 @@ func _nearest_enemy(limit: float) -> ZoneEnemy:
 		return null
 	var best: ZoneEnemy = null
 	var best_d_sq: float = limit * limit
-	var enemies: Array[Node3D] = WorldData.get_active_enemies()
-	for node: Node3D in enemies:
+	var now_msec: int = Time.get_ticks_msec()
+	if _shared_enemy_snapshot_msec < 0 or now_msec - _shared_enemy_snapshot_msec >= 180:
+		_shared_enemy_snapshot = WorldData.get_active_enemies()
+		_shared_enemy_snapshot_msec = now_msec
+	for node: Node3D in _shared_enemy_snapshot:
 		var enemy: ZoneEnemy = node as ZoneEnemy
 		if enemy != null and is_instance_valid(enemy) and not enemy.dead and enemy.visible:
 			var d_sq: float = global_position.distance_squared_to(enemy.global_position)

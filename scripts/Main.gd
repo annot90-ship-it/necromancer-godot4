@@ -35,10 +35,10 @@ var next_enemy_spawn_id: int = 1
 var enemy_stream_timer: float = 0.0
 const ENEMY_CHUNK_SIZE: float = 60.0
 const NATURE_CHUNK_SIZE: float = 60.0
-const ENEMY_STREAM_SPAWN_DISTANCE: float = 42.0
-const ENEMY_STREAM_DESPAWN_DISTANCE: float = 58.0
-const ENEMY_STREAM_INITIAL_SPAWN_BUDGET: int = 2
-const ENEMY_STREAM_SPAWN_BUDGET: int = 1
+const ENEMY_STREAM_SPAWN_DISTANCE: float = 50.0
+const ENEMY_STREAM_DESPAWN_DISTANCE: float = 68.0
+const ENEMY_STREAM_INITIAL_SPAWN_BUDGET: int = 4
+const ENEMY_STREAM_SPAWN_BUDGET: int = 2
 var active_pickups: Array[LootPickup] = []
 var zone_nature_nodes: Dictionary = {}
 var nature_chunk_nodes: Dictionary = {}
@@ -1477,8 +1477,11 @@ func _spawn_all_zone_encounters() -> void:
 
 		# Keep the total ordinary population near 28% of the previous zone target.
 		# This reduces background AI/instances while preserving small visible groups.
-		var target_regular_count: int = maxi(12, roundi(float(mob_count) * 0.28))
-		var patrol_count: int = maxi(8, target_regular_count - pack_total)
+		# Keep encounter groups distributed across the whole biome. Spawn records
+		# remain dormant until the player approaches, so this does not instantiate
+		# the full population or run AI for distant enemies.
+		var target_regular_count: int = maxi(24, roundi(float(mob_count) * 0.70))
+		var patrol_count: int = maxi(16, target_regular_count - pack_total)
 		for pt_idx: int in range(patrol_count):
 			var band_idx: int = pt_idx % 4
 			var r0: float = min_r + span * (float(band_idx) * 0.22 + 0.05)
@@ -2555,7 +2558,7 @@ func _process(delta: float) -> void:
 		w_mat.uv1_offset.y = fmod(w_mat.uv1_offset.y + delta * 0.026, 1.0)
 
 	enemy_stream_timer += delta
-	if enemy_stream_timer >= 0.50:
+	if enemy_stream_timer >= 0.35:
 		enemy_stream_timer = 0.0
 		_update_enemy_streaming(false)
 
