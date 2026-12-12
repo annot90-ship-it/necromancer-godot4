@@ -533,7 +533,7 @@ func _physics_process(delta: float) -> void:
 
 	global_position.x += velocity.x * delta
 	global_position.z += velocity.z * delta
-	global_position.y = WorldData.ground_height_at(global_position.x, global_position.z) + 0.02
+	global_position.y = WorldData.ground_height_at(global_position.x, global_position.z) + 0.08
 
 	if hit_flash_timer <= 0.0 and attack_anim_timer <= 0.0:
 		_play_mob_anim(clip_move if is_moving else clip_idle)
