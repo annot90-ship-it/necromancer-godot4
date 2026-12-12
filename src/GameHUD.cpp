@@ -854,7 +854,7 @@ void GameHUD::render_world_nameplates(int sw, int sh) {
 }
 
 void GameHUD::render_player_and_target_frames(int, int) {
-    auto R = [](int x, int y, int w, int h) { return R(static_cast<int>(std::lround(x * 0.7f)), static_cast<int>(std::lround(y * 0.7f)), static_cast<int>(std::lround(w * 0.7f)), static_cast<int>(std::lround(h * 0.7f))); };
+    auto R = [](int x, int y, int w, int h) { return make_rect(static_cast<int>(std::lround(x * 0.7f)), static_cast<int>(std::lround(y * 0.7f)), static_cast<int>(std::lround(w * 0.7f)), static_cast<int>(std::lround(h * 0.7f))); };
     // Player Unit Frame (top-left)
     const irr::core::recti pf = R(14, 14, 276, 78);
     draw_panel(pf, color_f(0.06f, 0.07f, 0.11f, 0.92f), color_f(0.68f, 0.54f, 0.24f), 2);
@@ -919,7 +919,7 @@ void GameHUD::render_player_and_target_frames(int, int) {
     }
 
     // Army of Darkness Pet Frame
-    auto P = [](int x, int y, int w, int h) { return P(static_cast<int>(std::lround(x * 0.7f)), static_cast<int>(std::lround(y * 0.7f)), static_cast<int>(std::lround(w * 0.7f)), static_cast<int>(std::lround(h * 0.7f))); };
+    auto P = [](int x, int y, int w, int h) { return make_rect(static_cast<int>(std::lround(x * 0.7f)), static_cast<int>(std::lround(y * 0.7f)), static_cast<int>(std::lround(w * 0.7f)), static_cast<int>(std::lround(h * 0.7f))); };
     const SquadCaps caps = m_world->compute_squad_caps();
     const PlayerStatsSummary& st = m_world->get_stats_summary();
     std::string buffs_str;
