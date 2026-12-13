@@ -1036,7 +1036,9 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
     float ox = static_cast<float>(cx);
     float oy = static_cast<float>(cy);
     if (is_world_map) {
-        scale_px = (static_cast<float>(std::min(w, h)) * 0.46f) / ISLAND_SHORE_RADIUS;
+        scale_px = (static_cast<float>(std::min(w, h)) * 0.46f * m_world_map_zoom) / ISLAND_SHORE_RADIUS;
+        ox += m_world_map_pan.X;
+        oy += m_world_map_pan.Y;
     } else {
         const float view_r = 190.0f / std::max(0.4f, zoom_factor);
         scale_px = (static_cast<float>(std::min(w, h)) * 0.5f) / view_r;
@@ -1323,8 +1325,8 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
     draw_icon(get_portrait_texture("necro"), make_rect(x0 + 15, y0 + 13, 38, 38));
     draw_panel(make_rect(x0 + 64, y0 + 14, w - 120, 36), color_f(0.09f, 0.11f, 0.16f, 0.96f), color_f(0.55f, 0.44f, 0.22f), 1);
     draw_text(m_font_18, "Персонаж и Инвентарь", make_rect(x0 + 64, y0 + 14, w - 120, 36), color_f(0.98f, 0.84f, 0.42f), true, true);
-    make_button(make_rect(x0 + w - 48, y0 + 15, 34, 34), "X", color_f(0.86f, 0.24f, 0.24f),
-                [this]() { m_modal = HudModal::None; }, m_font_14);
+    make_button(make_rect(x0 + w - 58, y0 + 12, 44, 40), "X", color_f(0.94f, 0.18f, 0.18f),
+                [this]() { m_modal = HudModal::None; }, m_font_18);
 
     // Left Paperdoll Panel
     const int lp_x = x0 + 12, lp_y = y0 + 64, lp_w = 416, lp_h = h - 76;
@@ -1801,7 +1803,11 @@ void GameHUD::render_modal_world_map(int sw, int sh) {
                 color_f(0.94f, 0.27f, 0.27f), [this]() { m_modal = HudModal::None; });
 
     const irr::core::recti map_box(x0 + 16, y0 + 54, x0 + 16 + 466, y0 + 54 + 466);
+    m_world_map_rect = map_box;
     render_radar_contents(map_box, true, 1.0f);
+    draw_text(m_font_11, "Колесо: масштаб  ·  ЛКМ: перемещение",
+              make_rect(map_box.UpperLeftCorner.X + 8, map_box.LowerRightCorner.Y - 20, map_box.getWidth() - 16, 16),
+              color_f(0.90f, 0.94f, 0.98f), true, true);
 
     const int tx = x0 + 498;
     draw_text(m_font_14, "Обозначения зон:", make_rect(tx, y0 + 56, 240, 22), color_f(0.95f, 0.90f, 0.72f));
@@ -2469,7 +2475,9 @@ bool GameHUD::OnEvent(const irr::SEvent& event) {
             m_rmb_down = false;
             return handle_mouse_release(m.X, m.Y, true);
         } else if (m.Event == irr::EMIE_MOUSE_WHEEL) {
-            if (m_modal == HudModal::Inventory && pt_in_rect(m_mouse_x, m_mouse_y, m_inv_scroll_rect)) {
+            if (m_modal == HudModal::WorldMap && pt_in_rect(m_mouse_x, m_mouse_y, m_world_map_rect)) {
+                m_world_map_zoom = clampf(m_world_map_zoom * (m.Wheel > 0.0f ? 1.18f : (1.0f / 1.18f)), 0.55f, 4.5f);
+            } else if (m_modal == HudModal::Inventory && pt_in_rect(m_mouse_x, m_mouse_y, m_inv_scroll_rect)) {
                 m_inv_scroll_row = std::max(0, m_inv_scroll_row + (m.Wheel < 0.0f ? 1 : -1));
             } else if (m_modal == HudModal::Shop && pt_in_rect(m_mouse_x, m_mouse_y, m_shop_scroll_rect)) {
                 m_shop_scroll_row = std::max(0, m_shop_scroll_row + (m.Wheel < 0.0f ? 1 : -1));
@@ -2516,6 +2524,11 @@ void GameHUD::handle_mouse_move(int x, int y) {
         return;
     }
 
+    if (m_lmb_down && m_modal == HudModal::WorldMap && m_world_map_dragging) {
+        m_world_map_pan.X += static_cast<float>(x - m_world_map_drag_last.X);
+        m_world_map_pan.Y += static_cast<float>(y - m_world_map_drag_last.Y);
+        m_world_map_drag_last.set(x, y);
+    }
     if (m_lmb_down && m_paperdoll_dragging) {
         m_paperdoll_spin_deg += static_cast<float>(x - m_last_mouse_x) * 0.85f;
     }
@@ -2557,6 +2570,11 @@ bool GameHUD::handle_mouse_press(int x, int y, bool is_rmb) {
     m_last_mouse_y = y;
 
     if (!is_rmb) {
+        if (m_modal == HudModal::WorldMap && pt_in_rect(x, y, m_world_map_rect)) {
+            m_world_map_dragging = true;
+            m_world_map_drag_last.set(x, y);
+            return true;
+        }
         if (m_modal == HudModal::Inventory && pt_in_rect(x, y, m_paperdoll_vp_rect)) {
             m_paperdoll_dragging = true;
             return true;
@@ -2645,6 +2663,10 @@ bool GameHUD::handle_mouse_release(int x, int y, bool is_rmb) {
     if (is_rmb) {
         release_mouse_look();
         return false;
+    }
+    if (m_world_map_dragging) {
+        m_world_map_dragging = false;
+        return true;
     }
     if (m_left_drag_look) {
         m_left_drag_look = false;

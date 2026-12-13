@@ -1072,7 +1072,7 @@ void GameWorld::spawn_all_zone_encounters() {
         e.xp_reward = static_cast<int>(std::lround(static_cast<float>(td.xp) * (1.0f + static_cast<float>(mob_lvl - 1) * 0.10f)));
         e.max_hp = std::round(spec.base_hp * td.hp_mult * lvl_stat_mult);
         e.hp = e.max_hp;
-        e.damage = std::round(spec.damage * td.dmg_mult * (1.0f + static_cast<float>(lvl_offset) * 0.06f));
+        e.damage = std::max(1.0f, std::round(spec.damage * td.dmg_mult * (1.0f + static_cast<float>(lvl_offset) * 0.06f) * 0.5f));
         e.move_speed = spec.speed * ((e.is_boss || e.is_miniboss) ? 0.94f : 1.0f);
         e.attack_range = spec.attack_range * ((e.is_boss || e.is_miniboss) ? 1.25f : 1.0f);
         e.attack_interval = spec.attack_cooldown;
@@ -1099,30 +1099,26 @@ void GameWorld::spawn_all_zone_encounters() {
 
     for (const auto& spec : zone_specs) {
         const float span = spec.max_radius - spec.min_radius;
-        const int pack_count = std::max(4, std::min(12, spec.mob_count / 90));
+        const float zone_area = PI_F * (spec.max_radius * spec.max_radius - spec.min_radius * spec.min_radius);
+        const int target_mob_count = std::max(40, static_cast<int>(std::lround(zone_area / 2100.0f)));
+        const int pack_count = std::max(8, (target_mob_count + 4) / 5);
         int pack_total = 0;
 
         for (int p_idx = 0; p_idx < pack_count; ++p_idx) {
             const int band_idx = p_idx % 4;
-            const int pack_size = 4 + ((p_idx + spec.level) % 2);
+            const int pack_size = std::min(5, target_mob_count - pack_total);
             float r_center = 0.0f;
             float a_center = 0.0f;
-            if (p_idx == 0) {
-                r_center = spec.min_radius + std::min(14.0f, span * 0.12f);
-                a_center = PI_F * 0.5f;
-            } else {
-                const float r0 = spec.min_radius + span * (static_cast<float>(band_idx) * 0.21f + 0.08f);
-                const float r1 = spec.min_radius + span * (static_cast<float>(band_idx + 1) * 0.21f + 0.04f);
-                r_center = lerpf(r0, r1, std::fmod(static_cast<float>(p_idx) * 0.37f, 1.0f));
-                a_center = (static_cast<float>(p_idx) / static_cast<float>(pack_count)) * TAU_F + static_cast<float>(spec.level) * 0.42f;
-            }
+            const float area_t = (static_cast<float>(p_idx) + 0.5f) / static_cast<float>(pack_count);
+            r_center = std::sqrt(spec.min_radius * spec.min_radius + area_t * (spec.max_radius * spec.max_radius - spec.min_radius * spec.min_radius));
+            a_center = static_cast<float>(p_idx) * golden + static_cast<float>(spec.level) * 0.37f;
             const float pack_cx = std::cos(a_center) * r_center;
             const float pack_cz = std::sin(a_center) * r_center;
             const std::string& pack_variant = spec.normal_variants[static_cast<size_t>(p_idx) % spec.normal_variants.size()];
 
             for (int m_idx = 0; m_idx < pack_size; ++m_idx) {
                 const float local_a = static_cast<float>(m_idx) * golden + static_cast<float>(p_idx) * 0.7f;
-                const float local_r = 2.0f + std::sqrt(static_cast<float>(m_idx + 1)) * 2.4f;
+                const float local_r = 1.6f + std::sqrt(static_cast<float>(m_idx + 1)) * 1.7f;
                 float mx = pack_cx + std::cos(local_a) * local_r;
                 float mz = pack_cz + std::sin(local_a) * local_r;
                 const float cur_r = std::sqrt(mx * mx + mz * mz);
@@ -1138,7 +1134,7 @@ void GameWorld::spawn_all_zone_encounters() {
                 const std::string tier_id = (m_idx == 0 && band_idx >= 2) ? std::string("elite") : std::string(kTiers[std::min(3, band_idx + ((m_idx % 5 == 0) ? 1 : 0))]);
                 const int mob_lvl = compute_mob_level_for_zone(spec, tier_id, radial_t);
                 const std::string& v_id = (m_idx % 3 != 0) ? pack_variant : spec.normal_variants[static_cast<size_t>(p_idx + m_idx) % spec.normal_variants.size()];
-                spawn_enemy(spec, v_id, tier_id, spec.level, mob_lvl, mx, mz, false, 0.0f);
+                spawn_enemy(spec, v_id, tier_id, spec.level, mob_lvl, mx, mz, true, static_cast<float>(m_idx) * 1.1f);
             }
             pack_total += pack_size;
         }
@@ -1269,8 +1265,8 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
 
                 if (e.is_patrol && e.cached_target_kind == 0) {
                     e.patrol_phase += 0.38f;
-                    const float px = e.home_pos.X + std::cos(e.patrol_phase) * 6.5f;
-                    const float pz = e.home_pos.Z + std::sin(e.patrol_phase) * 6.5f;
+                    const float px = e.home_pos.X + std::cos(e.patrol_phase) * 2.5f;
+                    const float pz = e.home_pos.Z + std::sin(e.patrol_phase) * 2.5f;
                     if (px * px + pz * pz > (SAFE_ZONE_RADIUS + 2.0f) * (SAFE_ZONE_RADIUS + 2.0f) &&
                         WorldData::get_water_level_at(px, pz) < -500.0f) {
                         e.patrol_anchor.set(px, e.home_pos.Y, pz);
@@ -1353,6 +1349,23 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
 
             e.pos.X += e.vel.X * delta;
             e.pos.Z += e.vel.Z * delta;
+            // Separate nearby enemies so their paths do not overlap.
+            for (int other_idx : m_active_enemy_indices) {
+                if (other_idx == idx || other_idx < 0 || other_idx >= static_cast<int>(m_enemies.size())) continue;
+                const EnemyUnit& other = m_enemies[static_cast<size_t>(other_idx)];
+                if (other.dead) continue;
+                float sx = e.pos.X - other.pos.X;
+                float sz = e.pos.Z - other.pos.Z;
+                float d2 = sx * sx + sz * sz;
+                const float min_sep = 2.65f;
+                if (d2 < min_sep * min_sep) {
+                    if (d2 < 0.0001f) { sx = ((e.id + other.id) % 2 == 0) ? 1.0f : -1.0f; sz = 0.25f; d2 = sx * sx + sz * sz; }
+                    const float d = std::sqrt(d2);
+                    const float push = (min_sep - d) * 0.52f;
+                    e.pos.X += (sx / d) * push;
+                    e.pos.Z += (sz / d) * push;
+                }
+            }
             e.pos.Y = WorldData::get_terrain_height(e.pos.X, e.pos.Z) + 0.02f;
             if (e.root) e.root->setPosition(e.pos);
             if (e.anim_node) {
@@ -2223,7 +2236,7 @@ void GameWorld::cast_skull() {
     }
 
     const bool is_crit = (m_spell_crit_chance > 0.0f && randf01() < m_spell_crit_chance);
-    const float dmg = m_spell_power * 1.15f * (is_crit ? 1.75f : 1.0f);
+    const float dmg = m_spell_power * 0.575f * (is_crit ? 1.75f : 1.0f);
     if (is_crit && target_idx >= 0) {
         char buf[96];
         snprintf(buf, sizeof(buf), "Крит! Синий череп (%d)", static_cast<int>(std::lround(dmg)));
@@ -2243,7 +2256,7 @@ void GameWorld::cast_bone_blast() {
     spawn_pulse_ring(m_player_pos, color_f(0.51f, 0.55f, 0.97f), 7.5f);
 
     const bool is_crit = (m_spell_crit_chance > 0.0f && randf01() < m_spell_crit_chance);
-    const float dmg = m_spell_power * 1.45f * m_nova_power_mult * (is_crit ? 1.75f : 1.0f);
+    const float dmg = m_spell_power * 0.725f * m_nova_power_mult * (is_crit ? 1.75f : 1.0f);
     float hit_total = 0.0f;
     for (int idx : m_active_enemy_indices) {
         EnemyUnit& e = m_enemies[static_cast<size_t>(idx)];
@@ -2684,7 +2697,7 @@ void GameWorld::apply_player_stats(bool restore_full) {
     const float hp_mult = (1.0f + static_cast<float>(armor_rank) * 0.08f) * ((m_scroll_armor_timer > 0.0f) ? 1.20f : 1.0f);
     const float hp_flat = (pact_rank > 0) ? 120.0f : 0.0f;
 
-    m_max_hp = std::round((160.0f + static_cast<float>(stamina) * 14.0f + hp_flat) * hp_mult);
+    m_max_hp = std::round((50.0f + static_cast<float>(stamina) * 4.0f + hp_flat) * hp_mult);
     m_max_mana = 40.0f + static_cast<float>(intellect) * 12.0f + static_cast<float>(mana_rank) * 45.0f;
     m_mana_regen = (4.5f + static_cast<float>(intellect) * 0.12f + static_cast<float>(lvl_bonus) * 0.25f) * (1.0f + static_cast<float>(mana_rank) * 0.30f);
 
@@ -2845,11 +2858,11 @@ void GameWorld::spawn_loot_pickup(const irr::core::vector3df& pos, int gold, con
         pk.root = m_smgr->addEmptySceneNode();
         pk.root->setPosition(pk.pos);
         irr::scene::IMesh* bm = items.empty()
-            ? create_cylinder_mesh(0.22f, 0.24f, 0.14f, 12, pk.color, true)
+            ? create_cylinder_mesh(0.044f, 0.048f, 0.028f, 12, pk.color, true)
             : create_box_mesh(has_bag ? irr::core::vector3df(0.52f, 0.38f, 0.42f) : irr::core::vector3df(0.46f, 0.34f, 0.36f), pk.color, true);
         pk.bob_node = m_smgr->addMeshSceneNode(bm, pk.root);
         bm->drop();
-        if (pk.bob_node) pk.bob_node->setPosition(irr::core::vector3df(0.0f, 0.34f, 0.0f));
+        if (pk.bob_node) pk.bob_node->setPosition(irr::core::vector3df(0.0f, items.empty() ? 0.10f : 0.34f, 0.0f));
 
         if (!items.empty()) {
             irr::video::SColor bc = pk.color;
@@ -2948,6 +2961,10 @@ void GameWorld::equip_or_use_item(int inv_idx) {
         return;
     }
 
+    if (item.item_level > m_player_level) {
+        push_toast("Нельзя надеть предмет выше вашего уровня!");
+        return;
+    }
     auto it_eq = m_equipped_gear.find(item.slot);
     if (it_eq == m_equipped_gear.end()) return;
     Item prev = it_eq->second;

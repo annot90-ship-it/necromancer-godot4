@@ -173,6 +173,11 @@ private:
     bool m_paperdoll_dragging = false;
     float m_paperdoll_spin_deg = 0.0f;
     irr::core::recti m_paperdoll_vp_rect;
+    irr::core::recti m_world_map_rect;
+    bool m_world_map_dragging = false;
+    irr::core::position2di m_world_map_drag_last{0, 0};
+    float m_world_map_zoom = 1.0f;
+    irr::core::position2df m_world_map_pan{0.0f, 0.0f};
 
     // Scroll & tab states
     int m_inv_scroll_row = 0;
