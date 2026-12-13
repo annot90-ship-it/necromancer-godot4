@@ -157,6 +157,10 @@ private:
     int m_last_mouse_y = 0;
     bool m_lmb_down = false;
     bool m_rmb_down = false;
+    bool m_left_drag_pending = false;
+    bool m_left_drag_look = false;
+    int m_left_press_x = 0;
+    int m_left_press_y = 0;
     bool m_ignore_next_warp = false;
     int m_warp_x = 0;
     int m_warp_y = 0;
@@ -180,6 +184,8 @@ private:
     int m_shop_tab = 0;   // 0=buy, 1=upgrade, 2=sell
     int m_settings_tab = 0; // 0=gfx, 1=audio, 2=keys, 3=3D models
     int m_model_setting_index = 0;
+    int m_model_scroll_row = 0;
+    irr::core::recti m_model_list_rect;
     std::string m_selected_talent_id = "minion_ranks";
 
     // Selection in inventory/character window

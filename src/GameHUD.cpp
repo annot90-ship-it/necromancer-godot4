@@ -1804,27 +1804,19 @@ void GameHUD::render_modal_world_map(int sw, int sh) {
     render_radar_contents(map_box, true, 1.0f);
 
     const int tx = x0 + 498;
-    draw_text(m_font_14, "Быстрый переход:", make_rect(tx, y0 + 56, 240, 22), color_f(0.95f, 0.90f, 0.72f));
-    make_button(make_rect(tx, y0 + 88, 244, 36), "0. Святилище (Безопасно)", color_f(0.18f, 0.83f, 0.75f), [this]() {
-        m_world->teleport_to_zone(0);
-        m_modal = HudModal::None;
-    });
+    draw_text(m_font_14, "Обозначения зон:", make_rect(tx, y0 + 56, 240, 22), color_f(0.95f, 0.90f, 0.72f));
+    draw_text(m_font_11, "Карта служит для осмотра мира.\nНажатие на область карты не\nперемещает персонажа.", make_rect(tx, y0 + 88, 244, 66), color_f(0.82f, 0.88f, 0.94f));
     const auto& specs = WorldData::get_zone_specs();
-    for (size_t i = 0; i < specs.size(); ++i) {
-        const auto& sp = specs[i];
-        char lb[64];
-        snprintf(lb, sizeof(lb), "%d. %s", sp.level, sp.biome_name.c_str());
-        const int z_lvl = sp.level;
-        make_button(make_rect(tx, y0 + 132 + static_cast<int>(i) * 42, 244, 36), lb, sp.accent, [this, z_lvl]() {
-            m_world->teleport_to_zone(z_lvl);
-            m_modal = HudModal::None;
-        });
+    int legend_y = y0 + 170;
+    for (const auto& sp : specs) {
+        draw_panel(make_rect(tx, legend_y + 3, 12, 12), sp.accent, sp.accent, 1);
+        draw_text(m_font_11, std::to_string(sp.level) + ". " + sp.biome_name,
+                  make_rect(tx + 20, legend_y, 218, 20), color_f(0.86f, 0.90f, 0.96f));
+        legend_y += 34;
     }
-    make_button(make_rect(tx, y0 + 132 + static_cast<int>(specs.size()) * 42, 244, 36),
-                "7. Плато Цитадели (Боссы)", color_f(0.96f, 0.62f, 0.04f), [this]() {
-                    m_world->teleport_to_zone(7);
-                    m_modal = HudModal::None;
-                });
+    draw_panel(make_rect(tx, legend_y + 3, 12, 12), color_f(0.96f, 0.62f, 0.04f), color_f(0.96f, 0.62f, 0.04f), 1);
+    draw_text(m_font_11, "7. Плато Цитадели · боссы",
+              make_rect(tx + 20, legend_y, 218, 20), color_f(0.98f, 0.78f, 0.32f));
 }
 
 void GameHUD::render_modal_shop(int sw, int sh) {
@@ -2184,35 +2176,48 @@ void GameHUD::render_modal_settings(int sw, int sh) {
             {"boss_blue_demon", "Босс 5 · Синий демон"}, {"boss_orc", "Босс 6 · Орк"}
         };
         m_model_setting_index = clamp_i(m_model_setting_index, 0, static_cast<int>(model_entries.size()) - 1);
+        const int list_x = body.UpperLeftCorner.X + 10;
+        const int list_y = body.UpperLeftCorner.Y + 12;
+        const int list_w = 190;
+        const int row_h = 34;
+        const int visible_rows = 8;
+        m_model_scroll_row = clamp_i(m_model_scroll_row, 0, std::max(0, static_cast<int>(model_entries.size()) - visible_rows));
+        if (m_model_setting_index < m_model_scroll_row) m_model_scroll_row = m_model_setting_index;
+        if (m_model_setting_index >= m_model_scroll_row + visible_rows) m_model_scroll_row = m_model_setting_index - visible_rows + 1;
+        m_model_list_rect = make_rect(list_x, list_y, list_w, visible_rows * row_h);
+        draw_panel(m_model_list_rect, color_f(0.025f, 0.04f, 0.07f, 0.98f), color_f(0.42f, 0.50f, 0.62f), 1);
+        for (int row = 0; row < visible_rows; ++row) {
+            const int idx = m_model_scroll_row + row;
+            if (idx >= static_cast<int>(model_entries.size())) break;
+            const auto& entry = model_entries[static_cast<size_t>(idx)];
+            const irr::core::recti rr(list_x + 3, list_y + row * row_h + 2, list_x + list_w - 3, list_y + (row + 1) * row_h - 1);
+            const bool selected_row = idx == m_model_setting_index;
+            if (selected_row) draw_panel(rr, color_f(0.18f, 0.34f, 0.48f), color_f(0.22f, 0.74f, 0.97f), 1);
+            draw_text(m_font_11, entry.second, make_rect(rr.UpperLeftCorner.X + 5, rr.UpperLeftCorner.Y, rr.getWidth() - 10, rr.getHeight()),
+                      selected_row ? color_f(0.99f, 0.90f, 0.56f) : color_f(0.82f, 0.88f, 0.94f), false, true);
+            m_click_zones.push_back(ClickZone{rr, [this, idx]() { m_model_setting_index = idx; }, nullptr, nullptr});
+        }
+        const int control_x = body.UpperLeftCorner.X + 214;
+        const int control_w = body.LowerRightCorner.X - control_x - 12;
         const auto& selected = model_entries[static_cast<size_t>(m_model_setting_index)];
         const ModelAdjustment adj = m_world->get_model_adjustment(selected.first);
-        draw_text(m_font_14, "Настройка выбранной 3D-модели", make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 12, 540, 22), color_f(0.92f, 0.84f, 0.54f));
-        make_button(make_rect(body.UpperLeftCorner.X + 18, body.UpperLeftCorner.Y + 54, 42, 34), "<", color_f(0.30f, 0.42f, 0.58f),
-                    [this, count = static_cast<int>(model_entries.size())]() { m_model_setting_index = (m_model_setting_index + count - 1) % count; }, m_font_14);
-        draw_panel(make_rect(body.UpperLeftCorner.X + 68, body.UpperLeftCorner.Y + 54, 470, 34), color_f(0.07f, 0.10f, 0.16f), color_f(0.45f, 0.52f, 0.64f), 1);
-        draw_text(m_font_14, selected.second, make_rect(body.UpperLeftCorner.X + 76, body.UpperLeftCorner.Y + 54, 454, 34), color_f(0.96f, 0.92f, 0.82f), true, true);
-        make_button(make_rect(body.UpperLeftCorner.X + 546, body.UpperLeftCorner.Y + 54, 42, 34), ">", color_f(0.30f, 0.42f, 0.58f),
-                    [this, count = static_cast<int>(model_entries.size())]() { m_model_setting_index = (m_model_setting_index + 1) % count; }, m_font_14);
-
-        char scale_text[96];
-        snprintf(scale_text, sizeof(scale_text), "Размер модели: %.2f x", adj.scale);
-        draw_text(m_font_14, scale_text, make_rect(body.UpperLeftCorner.X + 20, body.UpperLeftCorner.Y + 116, 300, 24), color_f(0.86f, 0.90f, 0.96f));
-        make_button(make_rect(body.UpperLeftCorner.X + 330, body.UpperLeftCorner.Y + 110, 88, 34), "− 0.10", color_f(0.36f, 0.48f, 0.62f),
+        draw_text(m_font_14, "Выбрано: " + selected.second, make_rect(control_x, body.UpperLeftCorner.Y + 12, control_w, 28), color_f(0.92f, 0.84f, 0.54f));
+        draw_text(m_font_11, "Размер модели: " + std::to_string(static_cast<int>(std::lround(adj.scale * 100.0f))) + "%",
+                  make_rect(control_x, body.UpperLeftCorner.Y + 60, control_w, 22), color_f(0.86f, 0.90f, 0.96f));
+        make_button(make_rect(control_x, body.UpperLeftCorner.Y + 88, 82, 32), "− 0.10", color_f(0.36f, 0.48f, 0.62f),
                     [this, id = selected.first, adj]() { m_world->set_model_adjustment(id, adj.scale - 0.10f, adj.ground_offset); }, m_font_11);
-        make_button(make_rect(body.UpperLeftCorner.X + 426, body.UpperLeftCorner.Y + 110, 88, 34), "+ 0.10", color_f(0.22f, 0.74f, 0.97f),
+        make_button(make_rect(control_x + 90, body.UpperLeftCorner.Y + 88, 82, 32), "+ 0.10", color_f(0.22f, 0.74f, 0.97f),
                     [this, id = selected.first, adj]() { m_world->set_model_adjustment(id, adj.scale + 0.10f, adj.ground_offset); }, m_font_11);
-
-        char ground_text[96];
-        snprintf(ground_text, sizeof(ground_text), "Привязка к земле: %+.2f м", adj.ground_offset);
-        draw_text(m_font_14, ground_text, make_rect(body.UpperLeftCorner.X + 20, body.UpperLeftCorner.Y + 174, 310, 24), color_f(0.86f, 0.90f, 0.96f));
-        make_button(make_rect(body.UpperLeftCorner.X + 330, body.UpperLeftCorner.Y + 168, 88, 34), "− 0.05", color_f(0.36f, 0.48f, 0.62f),
+        draw_text(m_font_11, "Привязка к земле: " + std::to_string(adj.ground_offset) + " м",
+                  make_rect(control_x, body.UpperLeftCorner.Y + 140, control_w, 22), color_f(0.86f, 0.90f, 0.96f));
+        make_button(make_rect(control_x, body.UpperLeftCorner.Y + 168, 82, 32), "− 0.05", color_f(0.36f, 0.48f, 0.62f),
                     [this, id = selected.first, adj]() { m_world->set_model_adjustment(id, adj.scale, adj.ground_offset - 0.05f); }, m_font_11);
-        make_button(make_rect(body.UpperLeftCorner.X + 426, body.UpperLeftCorner.Y + 168, 88, 34), "+ 0.05", color_f(0.22f, 0.74f, 0.97f),
+        make_button(make_rect(control_x + 90, body.UpperLeftCorner.Y + 168, 82, 32), "+ 0.05", color_f(0.22f, 0.74f, 0.97f),
                     [this, id = selected.first, adj]() { m_world->set_model_adjustment(id, adj.scale, adj.ground_offset + 0.05f); }, m_font_11);
-        make_button(make_rect(body.UpperLeftCorner.X + 20, body.LowerRightCorner.Y - 48, 176, 32), "Сбросить настройки", color_f(0.82f, 0.64f, 0.25f),
+        make_button(make_rect(body.UpperLeftCorner.X + 214, body.LowerRightCorner.Y - 48, 164, 32), "Сбросить настройки", color_f(0.82f, 0.64f, 0.25f),
                     [this, id = selected.first]() { m_world->set_model_adjustment(id, 1.0f, 0.0f); }, m_font_11);
 #ifdef _WIN32
-        make_button(make_rect(body.UpperLeftCorner.X + 210, body.LowerRightCorner.Y - 48, 250, 32), "Выбрать свой файл модели…", color_f(0.22f, 0.74f, 0.97f),
+        make_button(make_rect(body.UpperLeftCorner.X + 386, body.LowerRightCorner.Y - 48, 186, 32), "Выбрать файл модели…", color_f(0.22f, 0.74f, 0.97f),
                     [this, id = selected.first]() {
                         wchar_t file_name[MAX_PATH] = {};
                         OPENFILENAMEW ofn{};
@@ -2236,7 +2241,7 @@ void GameHUD::render_modal_settings(int sw, int sh) {
                     }, m_font_11);
 #endif
         draw_text(m_font_11, "Масштаб и привязка сохраняются в model_settings.ini. Свои FBX/GLTF/GLB — в model_paths.ini.\nНовый файл заменяет выбранный тип модели во всех местах, где он используется.",
-                  make_rect(body.UpperLeftCorner.X + 20, body.LowerRightCorner.Y - 96, 560, 42), color_f(0.70f, 0.78f, 0.88f));
+                  make_rect(body.UpperLeftCorner.X + 214, body.LowerRightCorner.Y - 100, 356, 48), color_f(0.70f, 0.78f, 0.88f));
     }
 }
 
