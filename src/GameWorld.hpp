@@ -47,6 +47,8 @@ struct MinionUnit {
     float max_hp = 155.0f;
     float hp = 155.0f;
     float damage = 22.0f;
+    float base_max_hp = 155.0f;
+    float base_damage = 22.0f;
     float attack_range = 2.1f;
     float attack_interval = 1.25f;
     float move_speed = 7.6f;
@@ -80,6 +82,8 @@ struct EnemyUnit {
     float max_hp = 80.0f;
     float hp = 80.0f;
     float damage = 10.0f;
+    float base_max_hp = 80.0f;
+    float base_damage = 10.0f;
     float move_speed = 4.4f;
     float attack_range = 2.0f;
     float attack_interval = 1.3f;
@@ -242,6 +246,7 @@ public:
     void sell_all_junk();
     void set_auto_loot(bool enabled);
     void set_xp_multiplier(int multiplier);
+    void set_admin_balance(float ability_damage, float enemy_damage, float enemy_hp, float player_hp, float minion_hp, float minion_damage);
     void collect_nearby_loot();
 
     void apply_graphics_settings(float render_dist, bool shadows_on, int fps_limit);
@@ -262,6 +267,12 @@ public:
     int get_xp() const { return m_player_xp; }
     int get_xp_next() const { return m_player_xp_next; }
     int get_xp_multiplier() const { return m_xp_multiplier; }
+    float get_admin_ability_damage() const { return m_admin_ability_damage; }
+    float get_admin_enemy_damage() const { return m_admin_enemy_damage; }
+    float get_admin_enemy_hp() const { return m_admin_enemy_hp; }
+    float get_admin_player_hp() const { return m_admin_player_hp; }
+    float get_admin_minion_hp() const { return m_admin_minion_hp; }
+    float get_admin_minion_damage() const { return m_admin_minion_damage; }
     int get_kills() const { return m_kills_count; }
     int get_gold() const { return m_player_gold; }
     int get_talent_points() const { return m_talent_points; }
@@ -475,6 +486,12 @@ private:
     int m_player_xp = 0;
     int m_player_xp_next = 150;
     int m_xp_multiplier = 1;
+    float m_admin_ability_damage = 1.0f;
+    float m_admin_enemy_damage = 1.0f;
+    float m_admin_enemy_hp = 1.0f;
+    float m_admin_player_hp = 1.0f;
+    float m_admin_minion_hp = 1.0f;
+    float m_admin_minion_damage = 1.0f;
     int m_talent_points = 1;
     int m_kills_count = 0;
     int m_player_gold = 25;

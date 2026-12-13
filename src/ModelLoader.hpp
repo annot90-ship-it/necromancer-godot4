@@ -26,6 +26,7 @@ struct SkinnedModelAsset {
     std::unordered_map<std::string, AnimClipRange> clips;
     float min_y = 0.0f;
     float height = 1.6f;
+    bool flip_x_180 = false;
     bool valid = false;
 };
 

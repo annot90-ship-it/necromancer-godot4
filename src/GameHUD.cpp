@@ -1100,8 +1100,8 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
     for (const auto& b : m_world->get_minimap_blips()) {
         int bx, by;
         if (is_world_map) {
-            bx = cx + static_cast<int>(std::lround(b.x * scale_px));
-            by = cy + static_cast<int>(std::lround(b.z * scale_px));
+            bx = static_cast<int>(std::lround(ox + b.x * scale_px));
+            by = static_cast<int>(std::lround(oy + b.z * scale_px));
             if (!pt_in_rect(bx, by, box)) continue;
         } else {
             const float dx = (b.x - ppos.X) * scale_px;
@@ -1130,8 +1130,8 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
     }
 
     // Player arrow
-    const int px_s = is_world_map ? (cx + static_cast<int>(std::lround(ppos.X * scale_px))) : cx;
-    const int py_s = is_world_map ? (cy + static_cast<int>(std::lround(ppos.Z * scale_px))) : cy;
+    const int px_s = is_world_map ? static_cast<int>(std::lround(ox + ppos.X * scale_px)) : cx;
+    const int py_s = is_world_map ? static_cast<int>(std::lround(oy + ppos.Z * scale_px)) : cy;
     const float yaw = m_world->get_player_yaw();
     const float fx = std::sin(yaw);
     const float fz = std::cos(yaw);
@@ -1399,7 +1399,7 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
         const irr::core::recti dst(m_paperdoll_vp_rect.UpperLeftCorner.X + 4, m_paperdoll_vp_rect.UpperLeftCorner.Y + 4,
                                    m_paperdoll_vp_rect.LowerRightCorner.X - 4, m_paperdoll_vp_rect.LowerRightCorner.Y - 4);
         const irr::core::recti src(0, 0, static_cast<irr::s32>(tsz.Width), static_cast<irr::s32>(tsz.Height));
-        m_driver->draw2DImage(rtt, dst, src);
+        m_driver->draw2DImage(rtt, dst, src, nullptr, irr::video::SColor(255, 255, 255, 255), true);
     }
     make_button(make_rect(m_paperdoll_vp_rect.UpperLeftCorner.X + 6, m_paperdoll_vp_rect.UpperLeftCorner.Y + 6, 24, 24),
                 "0", color_f(0.76f, 0.62f, 0.28f), [this]() { m_paperdoll_spin_deg = 0.0f; });
@@ -2247,7 +2247,7 @@ void GameHUD::render_modal_settings(int sw, int sh) {
                         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
                         if (GetOpenFileNameW(&ofn)) {
                             char path[MAX_PATH * 4] = {};
-                            WideCharToMultiByte(CP_UTF8, 0, file_name, -1, path, static_cast<int>(sizeof(path)), nullptr, nullptr);
+                            WideCharToMultiByte(CP_ACP, 0, file_name, -1, path, static_cast<int>(sizeof(path)), nullptr, nullptr);
                             if (m_world->replace_model_file(id, path)) {
                                 m_toast_text = "Модель загружена: " + id;
                                 m_toast_timer = 3.0f;
@@ -2261,32 +2261,54 @@ void GameHUD::render_modal_settings(int sw, int sh) {
         draw_text(m_font_11, "Масштаб и привязка сохраняются в model_settings.ini. Свои FBX/GLTF/GLB — в model_paths.ini.\nНовый файл заменяет выбранный тип модели во всех местах, где он используется.",
                   make_rect(body.UpperLeftCorner.X + 214, body.LowerRightCorner.Y - 100, 356, 48), color_f(0.70f, 0.78f, 0.88f));
     } else {
-        draw_text(m_font_18, "Администрирование прокачки", make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 18, 560, 28), color_f(0.96f, 0.82f, 0.42f));
+        const int bx = body.UpperLeftCorner.X + 12;
+        const int by = body.UpperLeftCorner.Y;
+        draw_text(m_font_18, "Администрирование баланса", make_rect(bx + 4, by + 10, 560, 28), color_f(0.96f, 0.82f, 0.42f));
         const int current_xp_mult = m_world->get_xp_multiplier();
-        draw_text(m_font_14, "Текущий множитель опыта: x" + std::to_string(current_xp_mult),
-                  make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 64, 420, 28), color_f(0.30f, 0.90f, 0.72f));
-        const int ctrl_y = body.UpperLeftCorner.Y + 112;
+        draw_text(m_font_14, "Опыт: x" + std::to_string(current_xp_mult),
+                  make_rect(bx + 4, by + 48, 220, 24), color_f(0.30f, 0.90f, 0.72f));
+        draw_text(m_font_11, "Множитель опыта:", make_rect(bx + 4, by + 82, 160, 20), color_f(0.88f, 0.90f, 0.96f));
         auto set_xp = [this](int value) { m_world->set_xp_multiplier(value); };
-        make_button(make_rect(body.UpperLeftCorner.X + 16, ctrl_y, 86, 34), "−10", color_f(0.40f, 0.52f, 0.68f),
-                    [set_xp, current_xp_mult]() { set_xp(current_xp_mult - 10); }, m_font_14);
-        make_button(make_rect(body.UpperLeftCorner.X + 110, ctrl_y, 86, 34), "−1", color_f(0.40f, 0.52f, 0.68f),
-                    [set_xp, current_xp_mult]() { set_xp(current_xp_mult - 1); }, m_font_14);
-        make_button(make_rect(body.UpperLeftCorner.X + 204, ctrl_y, 86, 34), "+1", color_f(0.22f, 0.74f, 0.97f),
-                    [set_xp, current_xp_mult]() { set_xp(current_xp_mult + 1); }, m_font_14);
-        make_button(make_rect(body.UpperLeftCorner.X + 298, ctrl_y, 86, 34), "+10", color_f(0.22f, 0.74f, 0.97f),
-                    [set_xp, current_xp_mult]() { set_xp(current_xp_mult + 10); }, m_font_14);
-        draw_text(m_font_14, "Быстрый выбор:", make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 176, 200, 24), color_f(0.88f, 0.90f, 0.96f));
         const int presets[9] = {1, 2, 3, 4, 5, 10, 20, 50, 100};
         for (int i = 0; i < 9; ++i) {
             const int value = presets[i];
-            const int bx = body.UpperLeftCorner.X + 12 + i * 66;
+            const int x = bx + 4 + i * 66;
             const bool selected = current_xp_mult == value;
-            make_button(make_rect(bx, body.UpperLeftCorner.Y + 208, 60, 34), "x" + std::to_string(value),
+            make_button(make_rect(x, by + 104, 60, 30), "x" + std::to_string(value),
                         selected ? color_f(0.28f, 0.84f, 0.56f) : color_f(0.36f, 0.46f, 0.60f),
                         [set_xp, value]() { set_xp(value); }, m_font_11);
         }
-        draw_text(m_font_11, "x1 — обычная скорость. Множитель сохраняется в admin_settings.ini и действует на весь получаемый опыт.",
-                  make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 270, 570, 42), color_f(0.72f, 0.80f, 0.90f));
+        draw_text(m_font_11, "Боевые параметры (шаг 10%; диапазон 25–300%):",
+                  make_rect(bx + 4, by + 142, 590, 18), color_f(0.95f, 0.82f, 0.46f));
+        const float ability = m_world->get_admin_ability_damage();
+        const float enemy_dmg = m_world->get_admin_enemy_damage();
+        const float enemy_hp = m_world->get_admin_enemy_hp();
+        const float player_hp = m_world->get_admin_player_hp();
+        const float minion_hp = m_world->get_admin_minion_hp();
+        const float minion_dmg = m_world->get_admin_minion_damage();
+        auto change_balance = [this, ability, enemy_dmg, enemy_hp, player_hp, minion_hp, minion_dmg](int which, float value) {
+            float a = ability, ed = enemy_dmg, eh = enemy_hp, ph = player_hp, mh = minion_hp, md = minion_dmg;
+            if (which == 0) a = value;
+            else if (which == 1) ed = value;
+            else if (which == 2) eh = value;
+            else if (which == 3) ph = value;
+            else if (which == 4) mh = value;
+            else if (which == 5) md = value;
+            m_world->set_admin_balance(a, ed, eh, ph, mh, md);
+        };
+        const char* labels[6] = {"Урон способностей некроманта", "Урон всех мобов", "Здоровье всех мобов",
+                                 "Здоровье некроманта", "Здоровье миньонов", "Урон миньонов"};
+        const float values[6] = {ability, enemy_dmg, enemy_hp, player_hp, minion_hp, minion_dmg};
+        for (int i = 0; i < 6; ++i) {
+            const int y = by + 164 + i * 34;
+            draw_text(m_font_11, labels[i], make_rect(bx + 4, y + 3, 274, 22), color_f(0.86f, 0.90f, 0.96f));
+            make_button(make_rect(bx + 282, y, 56, 26), "−10%", color_f(0.38f, 0.48f, 0.62f),
+                        [change_balance, i, v = values[i]]() { change_balance(i, v - 0.10f); }, m_font_11);
+            draw_text(m_font_11, std::to_string(static_cast<int>(std::lround(values[i] * 100.0f))) + "%",
+                      make_rect(bx + 342, y + 2, 64, 22), color_f(0.32f, 0.90f, 0.72f), true, true);
+            make_button(make_rect(bx + 412, y, 56, 26), "+10%", color_f(0.22f, 0.68f, 0.88f),
+                        [change_balance, i, v = values[i]]() { change_balance(i, v + 0.10f); }, m_font_11);
+        }
     }
 }
 

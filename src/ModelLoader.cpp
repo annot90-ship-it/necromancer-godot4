@@ -51,6 +51,26 @@ std::string dir_of_path(const std::string& p) {
     return (pos == std::string::npos) ? std::string() : p.substr(0, pos + 1);
 }
 
+bool decode_base64_uri(const char* uri, std::vector<uint8_t>& out) {
+    if (!uri) return false;
+    const char* comma = std::strchr(uri, ',');
+    if (!comma || std::strncmp(uri, "data:", 5) != 0) return false;
+    const std::string header(uri, static_cast<size_t>(comma - uri));
+    if (header.find(";base64") == std::string::npos) return false;
+    static const char* alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    int val = 0, bits = -8;
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(comma + 1); *p; ++p) {
+        if (*p == '=') break;
+        if (std::isspace(*p)) continue;
+        const char* found = std::strchr(alphabet, *p);
+        if (!found) return false;
+        val = (val << 6) | static_cast<int>(found - alphabet);
+        bits += 6;
+        if (bits >= 0) { out.push_back(static_cast<uint8_t>((val >> bits) & 0xff)); bits -= 8; }
+    }
+    return !out.empty();
+}
+
 bool read_file_bytes(const std::string& path, std::vector<uint8_t>& out) {
     std::ifstream f(path, std::ios::binary | std::ios::ate);
     if (!f) return false;
@@ -141,16 +161,16 @@ bool name_has_trunk_keyword(const std::string& raw) {
 bool is_left_upper_arm(const std::string& raw) {
     const std::string s = to_lower_ascii(raw);
     return s.find("leftarm") != std::string::npos || s.find("left_arm") != std::string::npos ||
-           s.find("upperarm_l") != std::string::npos || s.find("l_upperarm") != std::string::npos ||
-           s.find("shoulder_l") != std::string::npos || s.find("lshoulder") != std::string::npos ||
+           s.find("upperarm_l") != std::string::npos || s.find("upperarm.l") != std::string::npos || s.find("arm.l") != std::string::npos ||
+           s.find("l_upperarm") != std::string::npos || s.find("shoulder_l") != std::string::npos || s.find("shoulder.l") != std::string::npos || s.find("lshoulder") != std::string::npos ||
            s.find("bip01 l upperarm") != std::string::npos;
 }
 
 bool is_right_upper_arm(const std::string& raw) {
     const std::string s = to_lower_ascii(raw);
     return s.find("rightarm") != std::string::npos || s.find("right_arm") != std::string::npos ||
-           s.find("upperarm_r") != std::string::npos || s.find("r_upperarm") != std::string::npos ||
-           s.find("shoulder_r") != std::string::npos || s.find("rshoulder") != std::string::npos ||
+           s.find("upperarm_r") != std::string::npos || s.find("upperarm.r") != std::string::npos || s.find("arm.r") != std::string::npos ||
+           s.find("r_upperarm") != std::string::npos || s.find("shoulder_r") != std::string::npos || s.find("shoulder.r") != std::string::npos || s.find("rshoulder") != std::string::npos ||
            s.find("bip01 r upperarm") != std::string::npos;
 }
 
@@ -239,14 +259,15 @@ const std::vector<ClipRequest>& ModelLoader::necromancer_clips() {
 
 const std::vector<ClipRequest>& ModelLoader::skeleton_clips() {
     static const std::vector<ClipRequest> clips = {
-        {"idle", {"General_Idle_A", "General_Idle_B", "Weapon_Ready"}, true},
-        {"walk", {"MovementBasic_Walking_A", "MovementBasic_Walking_B"}, true},
-        {"walk_alt", {"MovementBasic_Walking_B", "MovementBasic_Walking_A"}, true},
-        {"run", {"MovementBasic_Running_A", "MovementBasic_Running_B"}, true},
-        {"attack", {"Weapon_Attack_Slash", "Weapon_Attack_Overhead"}, false},
-        {"attack_ranged", {"Weapon_Attack_Ranged", "Weapon_Attack_Slash"}, false},
-        {"spawn", {"General_Spawn_Ground", "Weapon_Ready"}, false},
-        {"death", {"General_Death_A"}, false}
+        {"idle", {"General_Idle_A", "General_Idle_B", "Weapon_Ready", "Idle", "idle", "Stand", "Breathing"}, true},
+        {"walk", {"MovementBasic_Walking_A", "MovementBasic_Walking_B", "Walk", "Walking", "Locomotion", "Move"}, true},
+        {"walk_alt", {"MovementBasic_Walking_B", "MovementBasic_Walking_A", "Walk", "Walking"}, true},
+        {"run", {"MovementBasic_Running_A", "MovementBasic_Running_B", "Run", "Running"}, true},
+        {"attack", {"Weapon_Attack_Slash", "Weapon_Attack_Overhead", "Attack", "Attack1", "Melee", "Strike", "Slash", "Swing", "Bite", "Punch"}, false},
+        {"attack_ranged", {"Weapon_Attack_Ranged", "RangedAttack", "Shoot", "Bow", "Projectile"}, false},
+        {"hit", {"General_Hit_A", "General_Hit_B", "Hit", "Hurt", "Damage"}, false},
+        {"spawn", {"General_Spawn_Ground", "General_Spawn_Air", "Spawn", "Weapon_Ready"}, false},
+        {"death", {"General_Death_A", "General_Death_B", "Death", "Die"}, false}
     };
     return clips;
 }
@@ -286,7 +307,10 @@ SkinnedModelAsset ModelLoader::load_skinned_gltf(const std::string& path, const 
         if (img.buffer_view && img.buffer_view->buffer && img.buffer_view->buffer->data) {
             const uint8_t* ptr = static_cast<const uint8_t*>(img.buffer_view->buffer->data) + img.buffer_view->offset;
             gltf_images[i] = load_texture_memory(ptr, static_cast<size_t>(img.buffer_view->size), key);
-        } else if (img.uri && std::strncmp(img.uri, "data:", 5) != 0) {
+        } else if (img.uri && std::strncmp(img.uri, "data:", 5) == 0) {
+            std::vector<uint8_t> embedded;
+            if (decode_base64_uri(img.uri, embedded)) gltf_images[i] = load_texture_memory(embedded.data(), embedded.size(), key);
+        } else if (img.uri) {
             gltf_images[i] = load_texture_file(base_dir + img.uri);
         }
     }
@@ -625,6 +649,7 @@ SkinnedModelAsset ModelLoader::load_skinned_gltf(const std::string& path, const 
 
 SkinnedModelAsset ModelLoader::load_skinned_fbx(const std::string& path, irr::video::SColor tint, const std::vector<ClipRequest>& clips) {
     SkinnedModelAsset asset;
+    asset.flip_x_180 = true;
     if (!m_smgr || !m_driver) return asset;
 
     ufbx_load_opts opts{};
