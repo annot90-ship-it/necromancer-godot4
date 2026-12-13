@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <functional>
 
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
@@ -321,13 +322,29 @@ SkinnedModelAsset ModelLoader::load_skinned_gltf(const std::string& path, const 
         return asset;
     }
 
-    // Create one SJoint per cgltf_node in exact array index order
+    // Build the Irrlicht joint hierarchy recursively. SJoint has no public
+    // Parent member in Irrlicht 1.8.5; addJoint(parent) establishes Children.
     std::vector<irr::scene::ISkinnedMesh::SJoint*> node_joints(data->nodes_count, nullptr);
+    std::function<void(cgltf_size, irr::scene::ISkinnedMesh::SJoint*)> add_gltf_joint =
+        [&](cgltf_size index, irr::scene::ISkinnedMesh::SJoint* parent) {
+            if (index >= data->nodes_count || node_joints[index]) return;
+            auto* jnt = mesh->addJoint(parent);
+            node_joints[index] = jnt;
+            const cgltf_node& node = data->nodes[index];
+            jnt->Name = node.name ? node.name : ("node_" + std::to_string(index)).c_str();
+            for (cgltf_size child = 0; child < node.children_count; ++child) {
+                const cgltf_size child_index = static_cast<cgltf_size>(node.children[child] - data->nodes);
+                add_gltf_joint(child_index, jnt);
+            }
+        };
     for (cgltf_size i = 0; i < data->nodes_count; ++i) {
-        node_joints[i] = mesh->addJoint(nullptr);
+        if (!data->nodes[i].parent) add_gltf_joint(i, nullptr);
+    }
+    for (cgltf_size i = 0; i < data->nodes_count; ++i) {
+        if (!node_joints[i]) add_gltf_joint(i, nullptr);
     }
 
-    // Reparent and assign LocalMatrix
+    // Assign local bind transforms
     struct BindTRS {
         irr::core::vector3df pos{0, 0, 0};
         irr::core::quaternion rot_lh{0, 0, 0, 1};
@@ -339,16 +356,6 @@ SkinnedModelAsset ModelLoader::load_skinned_gltf(const std::string& path, const 
     for (cgltf_size i = 0; i < data->nodes_count; ++i) {
         const cgltf_node& node = data->nodes[i];
         irr::scene::ISkinnedMesh::SJoint* jnt = node_joints[i];
-        jnt->Name = node.name ? node.name : ("node_" + std::to_string(i)).c_str();
-        if (node.parent) {
-            const cgltf_size p_idx = static_cast<cgltf_size>(node.parent - data->nodes);
-            if (p_idx < data->nodes_count) {
-                // Irrlicht traverses the skeleton through both links. Children-only
-                // parenting leaves every joint as a root and breaks animated limbs.
-                jnt->Parent = node_joints[p_idx];
-                node_joints[p_idx]->Children.push_back(jnt);
-            }
-        }
         BindTRS trs;
         if (node.has_translation) {
             trs.pos.set(node.translation[0], node.translation[1], -node.translation[2]);
@@ -671,22 +678,30 @@ SkinnedModelAsset ModelLoader::load_skinned_fbx(const std::string& path, irr::vi
         return asset;
     }
 
-    // Create one SJoint per ufbx_node
+    // Build the FBX hierarchy through addJoint(parent), which is the supported
+    // Irrlicht 1.8.5 API for linking child joints.
     std::vector<irr::scene::ISkinnedMesh::SJoint*> node_joints(scene->nodes.count, nullptr);
+    std::function<void(const ufbx_node*, irr::scene::ISkinnedMesh::SJoint*)> add_fbx_joint =
+        [&](const ufbx_node* node, irr::scene::ISkinnedMesh::SJoint* parent) {
+            if (!node || node->typed_id >= scene->nodes.count || node_joints[node->typed_id]) return;
+            auto* jnt = mesh->addJoint(parent);
+            node_joints[node->typed_id] = jnt;
+            jnt->Name = node->name.data ? node->name.data : ("fbx_node_" + std::to_string(node->typed_id)).c_str();
+            for (size_t child = 0; child < node->children.count; ++child) {
+                add_fbx_joint(node->children.data[child], jnt);
+            }
+        };
     for (size_t i = 0; i < scene->nodes.count; ++i) {
-        node_joints[i] = mesh->addJoint(nullptr);
+        const ufbx_node* node = scene->nodes.data[i];
+        if (node && !node->parent) add_fbx_joint(node, nullptr);
+    }
+    for (size_t i = 0; i < scene->nodes.count; ++i) {
+        if (!node_joints[i]) add_fbx_joint(scene->nodes.data[i], nullptr);
     }
 
     for (size_t i = 0; i < scene->nodes.count; ++i) {
         const ufbx_node* node = scene->nodes.data[i];
-        irr::scene::ISkinnedMesh::SJoint* jnt = node_joints[i];
-        jnt->Name = node->name.data ? node->name.data : ("fbx_node_" + std::to_string(i)).c_str();
-        if (node->parent && node->parent->typed_id < scene->nodes.count) {
-            // Keep the reverse parent pointer in sync with Children for Irrlicht's
-            // joint-space and animation matrix evaluation.
-            jnt->Parent = node_joints[node->parent->typed_id];
-            node_joints[node->parent->typed_id]->Children.push_back(jnt);
-        }
+        irr::scene::ISkinnedMesh::SJoint* jnt = node_joints[node->typed_id];
         const ufbx_transform& lt = node->local_transform;
         const irr::core::vector3df pos(static_cast<float>(lt.translation.x), static_cast<float>(lt.translation.y), static_cast<float>(lt.translation.z));
         irr::core::quaternion rot_lh(static_cast<float>(lt.rotation.x), static_cast<float>(lt.rotation.y), static_cast<float>(lt.rotation.z), static_cast<float>(lt.rotation.w));
