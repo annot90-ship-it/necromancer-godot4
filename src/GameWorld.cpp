@@ -1937,7 +1937,8 @@ void GameWorld::update_enemies_and_culling(float delta) {
                             e.anim_node = m_smgr->addAnimatedMeshSceneNode(it_ma->second.mesh, e.root);
                             if (e.anim_node) {
                                 const float desired_h = e.target_height * e.tier_scale;
-                                const ModelAdjustment adj = get_model_adjustment(e.variant_id);
+                                const std::string adjustment_id = e.is_boss ? ("boss_" + e.variant_id) : e.variant_id;
+                                const ModelAdjustment adj = get_model_adjustment(adjustment_id);
                                 const float sc = (desired_h / std::max(0.05f, it_ma->second.height)) * adj.scale;
                                 e.anim_node->setScale(irr::core::vector3df(sc));
                                 e.model_base_y = (it_ma->second.min_y + it_ma->second.height) * sc + e.hover_offset + adj.ground_offset;
@@ -3123,10 +3124,12 @@ void GameWorld::set_model_adjustment(const std::string& model_id, float scale, f
         return;
     }
 
-    auto asset_it = m_monster_assets.find(model_id);
+    const bool boss_only = model_id.rfind("boss_", 0) == 0;
+    const std::string variant_id = boss_only ? model_id.substr(5) : model_id;
+    auto asset_it = m_monster_assets.find(variant_id);
     if (asset_it == m_monster_assets.end() || !asset_it->second.valid) return;
     for (auto& e : m_enemies) {
-        if (e.variant_id != model_id || !e.anim_node) continue;
+        if (e.variant_id != variant_id || (boss_only && !e.is_boss) || !e.anim_node) continue;
         const float desired_h = e.target_height * e.tier_scale;
         const float sc = (desired_h / std::max(0.05f, asset_it->second.height)) * adj.scale;
         e.model_base_y = (asset_it->second.min_y + asset_it->second.height) * sc + e.hover_offset + adj.ground_offset;

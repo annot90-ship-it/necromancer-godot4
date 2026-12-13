@@ -2014,8 +2014,12 @@ void GameHUD::apply_display_mode(int width, int height, bool fullscreen) {
         SetWindowPos(hwnd, HWND_NOTOPMOST, x, y, ww, hh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     }
     m_device->setResizable(!fullscreen);
-    m_resolution_width = width; m_resolution_height = height; m_fullscreen = fullscreen;
-    m_driver->OnResize(irr::core::dimension2du(static_cast<irr::u32>(width), static_cast<irr::u32>(height)));
+    RECT client_rect{};
+    GetClientRect(hwnd, &client_rect);
+    const int client_width = std::max(1, static_cast<int>(client_rect.right - client_rect.left));
+    const int client_height = std::max(1, static_cast<int>(client_rect.bottom - client_rect.top));
+    m_resolution_width = client_width; m_resolution_height = client_height; m_fullscreen = fullscreen;
+    m_driver->OnResize(irr::core::dimension2du(static_cast<irr::u32>(client_width), static_cast<irr::u32>(client_height)));
     char msg[96]; snprintf(msg, sizeof(msg), "%s: %d x %d", fullscreen ? "Полный экран" : "Оконный режим", width, height);
     m_toast_text = msg; m_toast_timer = 2.8f;
 #else
@@ -2167,13 +2171,16 @@ void GameHUD::render_modal_settings(int sw, int sh) {
             {"skeleton_mage", "Скелет-маг"},
             {"skeleton_crossbow", "Скелет-арбалетчик"},
             {"bunny", "Зона 1 · Кролик"}, {"frog", "Зоны 1–2 · Лягушка"},
-            {"birb", "Зона 1 · Птица"}, {"mushroom_king", "Босс · Король грибов"},
+            {"birb", "Зона 1 · Птица"}, {"mushroom_king", "Зона 1 · Король грибов"},
             {"cactoro", "Зона 2 · Какторо"}, {"tribal", "Зоны 2–3 · Племенной воин"},
             {"dino", "Зона 3 · Динозавр"}, {"orc", "Зоны 3–4 · Орк"},
             {"orc_skull", "Зона 3 · Орк-череп"}, {"yeti", "Зоны 5–6 · Йети"},
             {"blue_demon", "Зоны 5–6 · Синий демон"}, {"ninja", "Зоны 4–5 · Ниндзя"},
             {"alien", "Зона 4 · Пришелец"}, {"demon", "Зоны 4–5 · Демон"},
-            {"fish", "Зоны 2–6 · Рыба"}
+            {"fish", "Зоны 2–6 · Рыба"},
+            {"boss_mushroom_king", "Босс 1 · Король грибов"}, {"boss_orc_skull", "Босс 2 · Орк-череп"},
+            {"boss_demon", "Босс 3 · Демон"}, {"boss_yeti", "Босс 4 · Йети"},
+            {"boss_blue_demon", "Босс 5 · Синий демон"}, {"boss_orc", "Босс 6 · Орк"}
         };
         m_model_setting_index = clamp_i(m_model_setting_index, 0, static_cast<int>(model_entries.size()) - 1);
         const auto& selected = model_entries[static_cast<size_t>(m_model_setting_index)];
