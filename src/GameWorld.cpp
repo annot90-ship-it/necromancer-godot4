@@ -518,7 +518,7 @@ void GameWorld::create_sanctuary() {
         if (m_detail_tex) fm->getMeshBuffer(0)->getMaterial().setTexture(0, m_detail_tex);
         auto* fn = m_smgr->addMeshSceneNode(fm);
         fm->drop();
-        if (fn) fn->setPosition(irr::core::vector3df(0.0f, sanctuary_ground - 0.03f, 0.0f));
+        if (fn) fn->setPosition(irr::core::vector3df(0.0f, sanctuary_ground - 0.015f, 0.0f)); // top sits just above terrain to prevent Z-fighting
     }
 
     // Safe perimeter glowing cyan ring
@@ -537,7 +537,7 @@ void GameWorld::create_sanctuary() {
         irr::scene::IMesh* dm = create_cylinder_mesh(4.4f, 4.9f, 0.04f, 28, color_f(0.58f, 0.64f, 0.72f), false);
         auto* dn = m_smgr->addMeshSceneNode(dm);
         dm->drop();
-        if (dn) dn->setPosition(irr::core::vector3df(0.0f, sanctuary_ground - 0.02f, 0.0f));
+        if (dn) dn->setPosition(irr::core::vector3df(0.0f, sanctuary_ground - 0.005f, 0.0f)); // flush dais with a small depth-buffer separation
 
         irr::scene::IMesh* drm = create_torus_mesh(4.25f, 4.45f, 36, 6, color_f(0.18f, 0.83f, 0.75f, 0.86f), true);
         m_dais_ring = m_smgr->addMeshSceneNode(drm);
