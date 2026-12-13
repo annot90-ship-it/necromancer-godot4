@@ -1055,7 +1055,9 @@ irr::video::ITexture* GameWorld::render_character_preview(float spin_yaw_deg, fl
     m_rtt_necro->setRotation(irr::core::vector3df(m_necro_asset.flip_x_180 ? 180.0f : 0.0f, 180.0f + spin_yaw_deg, 0.0f));
     m_driver->setRenderTarget(m_rtt_tex, true, true, irr::video::SColor(0, 0, 0, 0));
     m_rtt_smgr->drawAll();
-    m_driver->setRenderTarget(nullptr, true, true);
+    // Restore the main framebuffer without clearing it: HUD rendering happens
+    // after the 3D scene, so clearing here turns the entire inventory screen black.
+    m_driver->setRenderTarget(nullptr, false, false);
     return m_rtt_tex;
 }
 
@@ -1217,21 +1219,8 @@ void GameWorld::spawn_all_zone_encounters() {
 void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_down, bool ui_blocks_world) {
     m_elapsed_sec += static_cast<double>(delta);
 
-    if (m_dais_ring) {
-        irr::core::vector3df r = m_dais_ring->getRotation();
-        r.Y += delta * 20.0f;
-        m_dais_ring->setRotation(r);
-    }
-
-    for (auto* wn : m_water_nodes) {
-        if (!wn || wn->getMaterialCount() == 0) continue;
-        irr::core::matrix4& tm = wn->getMaterial(0).getTextureMatrix(0);
-        irr::core::vector3df tr = tm.getTranslation();
-        tr.X = std::fmod(tr.X + delta * 0.042f, 1.0f);
-        tr.Y = std::fmod(tr.Y + delta * 0.026f, 1.0f);
-        tm.setTextureTranslate(tr.X, tr.Y);
-    }
-
+    // Keep sanctuary markings and surface patterns stationary; moving texture
+    // coordinates made the safe-zone lines appear to slide across the ground.
     update_player(delta, keys, key_down, ui_blocks_world);
     update_portals(delta);
     update_camera(delta);
@@ -1400,7 +1389,10 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
             e.pos.Y = WorldData::get_terrain_height(e.pos.X, e.pos.Z) + 0.02f;
             if (e.root) e.root->setPosition(e.pos);
             if (e.anim_node) {
-                play_enemy_clip(e, is_moving ? "move" : "idle");
+                // Do not replace an attack/hit clip with locomotion on the same
+                // frame it starts. The old unconditional call cancelled every attack.
+                if (e.attack_anim_timer <= 0.0f && e.hit_flash_timer <= 0.0f)
+                    play_enemy_clip(e, is_moving ? "move" : "idle");
                 const auto asset_it = m_monster_assets.find(e.variant_id);
                 const std::string locomotion_clip = is_moving ? "move" : "idle";
                 const bool has_locomotion_clip = asset_it != m_monster_assets.end() &&
