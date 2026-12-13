@@ -793,7 +793,9 @@ void GameWorld::populate_nature() {
         np.rot_y_deg = std::fmod(a * 3.7f + r * 0.13f, TAU_F) * (180.0f / PI_F);
         np.scale = base_scale * sc;
         const bool is_small = (asset_id.rfind("Grass_", 0) == 0 || asset_id.rfind("Flower_", 0) == 0 || asset_id.rfind("Mushroom_", 0) == 0 || asset_id.rfind("Fern_", 0) == 0);
-        np.cull_dist_sq = is_small ? (14.0f * 14.0f) : (28.0f * 28.0f);
+        // Keep distant high-poly vegetation out of the draw list; the previous
+        // 28m/14m radii produced ~85k visible primitives and severe FPS drops.
+        np.cull_dist_sq = is_small ? (9.0f * 9.0f) : (18.0f * 18.0f);
 
         const uint32_t idx = static_cast<uint32_t>(m_nature.size());
         m_nature.push_back(np);
@@ -1219,8 +1221,16 @@ void GameWorld::spawn_all_zone_encounters() {
 void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_down, bool ui_blocks_world) {
     m_elapsed_sec += static_cast<double>(delta);
 
-    // Keep sanctuary markings and surface patterns stationary; moving texture
-    // coordinates made the safe-zone lines appear to slide across the ground.
+    // Keep the sanctuary's boundary and dais markings stationary.
+    // Water surface texture animation remains enabled below for lakes/ocean.
+    for (auto* wn : m_water_nodes) {
+        if (!wn || wn->getMaterialCount() == 0) continue;
+        irr::core::matrix4& tm = wn->getMaterial(0).getTextureMatrix(0);
+        irr::core::vector3df tr = tm.getTranslation();
+        tr.X = std::fmod(tr.X + delta * 0.042f, 1.0f);
+        tr.Y = std::fmod(tr.Y + delta * 0.026f, 1.0f);
+        tm.setTextureTranslate(tr.X, tr.Y);
+    }
     update_player(delta, keys, key_down, ui_blocks_world);
     update_portals(delta);
     update_camera(delta);
