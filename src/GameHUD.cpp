@@ -194,7 +194,7 @@ const std::unordered_map<std::string, ActionAbilityDef>& GameHUD::action_defs() 
         {"dark_heal", {"dark_heal", "Лечение", "Тёмное лечение", "22", "dark_heal", color_f(0.29f, 0.87f, 0.50f),
             "Исцеляет некроманта и всю армию нежити."}},
         {"recall_sanctuary", {"recall_sanctuary", "Портал", "Возврат в Святилище", "0", "recall_sanctuary", color_f(0.96f, 0.72f, 0.24f),
-            "Переносит некроманта и армию обратно в Святилище."}}
+            "Создаёт парные порталы на 5 минут: один здесь, второй в Святилище. Войдите в портал для перехода."}}
     };
     return defs;
 }
