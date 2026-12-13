@@ -14,6 +14,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <commdlg.h>
 #endif
 
 namespace necro {
@@ -2210,7 +2211,31 @@ void GameHUD::render_modal_settings(int sw, int sh) {
                     [this, id = selected.first, adj]() { m_world->set_model_adjustment(id, adj.scale, adj.ground_offset + 0.05f); }, m_font_11);
         make_button(make_rect(body.UpperLeftCorner.X + 20, body.LowerRightCorner.Y - 48, 176, 32), "Сбросить настройки", color_f(0.82f, 0.64f, 0.25f),
                     [this, id = selected.first]() { m_world->set_model_adjustment(id, 1.0f, 0.0f); }, m_font_11);
-        draw_text(m_font_11, "Масштаб и высота применяются сразу и сохраняются в model_settings.ini.\nНастройки независимы для некроманта, каждого скелета и каждого вида монстров.",
+#ifdef _WIN32
+        make_button(make_rect(body.UpperLeftCorner.X + 210, body.LowerRightCorner.Y - 48, 250, 32), "Выбрать свой файл модели…", color_f(0.22f, 0.74f, 0.97f),
+                    [this, id = selected.first]() {
+                        wchar_t file_name[MAX_PATH] = {};
+                        OPENFILENAMEW ofn{};
+                        ofn.lStructSize = sizeof(ofn);
+                        ofn.hwndOwner = GetForegroundWindow();
+                        ofn.lpstrFilter = L"3D-модели (*.fbx;*.gltf;*.glb)\0*.fbx;*.gltf;*.glb\0Все файлы (*.*)\0*.*\0";
+                        ofn.lpstrFile = file_name;
+                        ofn.nMaxFile = MAX_PATH;
+                        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+                        if (GetOpenFileNameW(&ofn)) {
+                            char path[MAX_PATH * 4] = {};
+                            WideCharToMultiByte(CP_ACP, 0, file_name, -1, path, static_cast<int>(sizeof(path)), nullptr, nullptr);
+                            if (m_world->replace_model_file(id, path)) {
+                                m_toast_text = "Модель загружена: " + id;
+                                m_toast_timer = 3.0f;
+                            } else {
+                                m_toast_text = "Не удалось загрузить модель. Проверьте формат и файл.";
+                                m_toast_timer = 3.4f;
+                            }
+                        }
+                    }, m_font_11);
+#endif
+        draw_text(m_font_11, "Масштаб и привязка сохраняются в model_settings.ini. Свои FBX/GLTF/GLB — в model_paths.ini.\nНовый файл заменяет выбранный тип модели во всех местах, где он используется.",
                   make_rect(body.UpperLeftCorner.X + 20, body.LowerRightCorner.Y - 96, 560, 42), color_f(0.70f, 0.78f, 0.88f));
     }
 }

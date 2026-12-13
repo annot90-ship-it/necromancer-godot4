@@ -246,6 +246,7 @@ public:
     void apply_graphics_settings(float render_dist, bool shadows_on, int fps_limit);
     ModelAdjustment get_model_adjustment(const std::string& model_id) const;
     void set_model_adjustment(const std::string& model_id, float scale, float ground_offset);
+    bool replace_model_file(const std::string& model_id, const std::string& path);
 
     // Separate RTT render for Character Paperdoll (only drawn when Character window is open)
     irr::video::ITexture* render_character_preview(float spin_yaw_deg, float delta);
@@ -473,6 +474,7 @@ private:
     bool m_auto_loot_enabled = false;
     std::unordered_map<std::string, int> m_talent_ranks;
     std::unordered_map<std::string, ModelAdjustment> m_model_adjustments;
+    std::unordered_map<std::string, std::string> m_model_paths;
     std::unordered_map<std::string, Item> m_equipped_gear;
     std::array<Item, 8> m_bag_slots;
     std::vector<Item> m_inventory;

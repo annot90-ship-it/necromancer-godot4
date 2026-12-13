@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <iomanip>
+#include <cctype>
 
 namespace necro {
 
@@ -230,6 +232,13 @@ void GameWorld::init() {
     summon_unit_type("minion", false);
     spawn_all_zone_encounters();
     update_enemies_and_culling(0.0f);
+    {
+        std::vector<std::pair<std::string, std::string>> saved_paths;
+        std::ifstream path_file("model_paths.ini");
+        std::string id, path;
+        while (path_file >> id >> std::quoted(path)) saved_paths.emplace_back(id, path);
+        for (const auto& entry : saved_paths) replace_model_file(entry.first, entry.second);
+    }
     refresh_minimap_blips();
 }
 
@@ -3152,6 +3161,102 @@ void GameWorld::set_model_adjustment(const std::string& model_id, float scale, f
         e.anim_node->setScale(irr::core::vector3df(sc));
         e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y, 0.0f));
     }
+}
+
+bool GameWorld::replace_model_file(const std::string& model_id, const std::string& path) {
+    if (model_id.empty() || path.empty()) return false;
+    std::string asset_id = model_id;
+    if (asset_id.rfind("boss_", 0) == 0) asset_id = asset_id.substr(5);
+
+    std::string ext;
+    const size_t dot = path.find_last_of('.');
+    if (dot != std::string::npos) {
+        ext = path.substr(dot);
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    }
+    const bool is_fbx = (ext == ".fbx");
+    auto load_asset = [&](irr::video::SColor tint, const std::vector<ClipRequest>& clips) {
+        return is_fbx ? m_loader.load_skinned_fbx(path, tint, clips) : m_loader.load_skinned_gltf(path, clips);
+    };
+
+    if (asset_id == "necromancer") {
+        SkinnedModelAsset fresh = load_asset(color_f(0.72f, 0.72f, 0.78f), ModelLoader::necromancer_clips());
+        if (!fresh.valid) return false;
+        irr::scene::ISkinnedMesh* old_mesh = m_necro_asset.mesh;
+        m_necro_asset = fresh;
+        if (m_player_anim) m_player_anim->setMesh(m_necro_asset.mesh);
+        if (m_rtt_necro) m_rtt_necro->setMesh(m_necro_asset.mesh);
+        const ModelAdjustment adj = get_model_adjustment("necromancer");
+        m_player_base_scale = (2.05f / std::max(0.1f, m_necro_asset.height)) * adj.scale;
+        m_player_base_y = -m_necro_asset.min_y * m_player_base_scale + adj.ground_offset;
+        if (m_player_anim) {
+            m_player_anim->setScale(irr::core::vector3df(m_player_base_scale));
+            m_player_anim->setPosition(irr::core::vector3df(0.0f, m_player_base_y, 0.0f));
+            m_player_cur_clip.clear();
+            play_player_clip("idle", 1.0f, true);
+        }
+        if (m_rtt_necro) {
+            const float paper_scale = m_player_base_scale * (2.0f / 2.05f);
+            m_rtt_necro->setScale(irr::core::vector3df(paper_scale));
+            m_rtt_necro->setPosition(irr::core::vector3df(0.0f, -m_necro_asset.min_y * paper_scale + adj.ground_offset, 0.0f));
+        }
+        if (old_mesh) old_mesh->drop();
+    } else if (asset_id.rfind("skeleton_", 0) == 0) {
+        const std::string kind = asset_id.substr(9);
+        auto old_it = m_minion_assets.find(kind);
+        irr::scene::ISkinnedMesh* old_mesh = (old_it != m_minion_assets.end()) ? old_it->second.mesh : nullptr;
+        SkinnedModelAsset fresh = load_asset(color_f(0.82f, 0.84f, 0.88f), ModelLoader::skeleton_clips());
+        if (!fresh.valid) return false;
+        m_minion_assets[kind] = fresh;
+        const ModelAdjustment adj = get_model_adjustment(asset_id);
+        for (auto& u : m_minions) {
+            if (u.unit_type != kind || !u.anim_node) continue;
+            u.anim_node->setMesh(fresh.mesh);
+            const float desired_h = (kind == "tank") ? 1.44f : ((kind == "mage") ? 1.34f : ((kind == "crossbow") ? 1.30f : 1.28f));
+            u.base_scale = (desired_h / std::max(0.05f, fresh.height)) * adj.scale;
+            u.base_y = -fresh.min_y * u.base_scale + adj.ground_offset;
+            u.anim_node->setScale(irr::core::vector3df(u.base_scale));
+            u.anim_node->setPosition(irr::core::vector3df(0.0f, u.base_y, 0.0f));
+            u.cur_clip.clear();
+            play_minion_clip(u, "idle", 1.0f, true);
+        }
+        if (kind == "mage" && m_merchant_node) {
+            m_merchant_node->setMesh(fresh.mesh);
+            const float sc = 1.38f / std::max(0.1f, fresh.height);
+            m_merchant_node->setScale(irr::core::vector3df(sc));
+        }
+        if (old_mesh) old_mesh->drop();
+    } else {
+        const auto defs = WorldData::get_monster_defs();
+        auto def_it = defs.find(asset_id);
+        const irr::video::SColor tint = (def_it != defs.end()) ? def_it->second.color : color_f(0.82f, 0.82f, 0.82f);
+        auto old_it = m_monster_assets.find(asset_id);
+        irr::scene::ISkinnedMesh* old_mesh = (old_it != m_monster_assets.end()) ? old_it->second.mesh : nullptr;
+        SkinnedModelAsset fresh = load_asset(tint, ModelLoader::monster_clips());
+        if (!fresh.valid) return false;
+        m_monster_assets[asset_id] = fresh;
+        for (auto& e : m_enemies) {
+            if (e.variant_id != asset_id || !e.anim_node) continue;
+            e.anim_node->setMesh(fresh.mesh);
+            const std::string adj_id = e.is_boss ? ("boss_" + asset_id) : asset_id;
+            const ModelAdjustment adj = get_model_adjustment(adj_id);
+            const float desired_h = e.target_height * e.tier_scale;
+            const float sc = (desired_h / std::max(0.05f, fresh.height)) * adj.scale;
+            e.model_base_y = (fresh.min_y + fresh.height) * sc + e.hover_offset + adj.ground_offset;
+            e.anim_node->setScale(irr::core::vector3df(sc));
+            e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y, 0.0f));
+            e.cur_clip.clear();
+            play_enemy_clip(e, "idle", 1.0f, true);
+        }
+        if (old_mesh) old_mesh->drop();
+    }
+
+    m_model_paths[model_id] = path;
+    std::ofstream path_file("model_paths.ini", std::ios::trunc);
+    if (path_file) {
+        for (const auto& entry : m_model_paths) path_file << entry.first << " " << std::quoted(entry.second) << "\n";
+    }
+    return true;
 }
 
 void GameWorld::apply_graphics_settings(float render_dist, bool shadows_on, int fps_limit) {
