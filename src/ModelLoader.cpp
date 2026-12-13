@@ -255,7 +255,7 @@ const std::vector<ClipRequest>& ModelLoader::monster_clips() {
     static const std::vector<ClipRequest> clips = {
         {"idle", {"flying_idle", "idle", "stand", "breathing", "rest"}, true},
         {"move", {"run", "fast_flying", "walk", "walking", "running", "locomotion", "movement", "move"}, true},
-        {"attack", {"headbutt", "bite_front", "punch", "weapon", "attack", "attack1", "attack_01", "melee", "melee_attack", "strike", "slash", "swing", "bite", "claw", "hit"}, false},
+        {"attack", {"headbutt", "bite_front", "punch", "weapon", "attack", "attack1", "attack_01", "melee", "melee_attack", "strike", "slash", "swing", "bite", "claw", "attack_melee", "attack_1h", "attack_2h", "sword_attack"}, false},
         {"attack_ranged", {"ranged_attack", "shoot", "bow", "spit", "projectile", "magic_attack", "cast"}, false},
         {"hit", {"hitreact", "hitrecieve", "hit", "hurt", "damage"}, false},
         {"death", {"death"}, false}
@@ -558,6 +558,9 @@ SkinnedModelAsset ModelLoader::load_skinned_gltf(const std::string& path, const 
                 if (ch.target_path == cgltf_animation_path_type_translation) {
                     cgltf_float v[3] = {0, 0, 0};
                     cgltf_accessor_read_float(ch.sampler->output, out_idx, v, 3);
+                    // Keep top-level character roots at their bind-pose height. Some exported
+                    // clips contain accidental vertical root motion that makes actors hover.
+                    if (!ch.target_node->parent) v[1] = bind_trs[n_idx].pos.Y;
                     auto* pk = mesh->addPositionKey(jnt);
                     pk->frame = f;
                     pk->position.set(v[0], v[1], -v[2]);
@@ -901,7 +904,9 @@ SkinnedModelAsset ModelLoader::load_skinned_fbx(const std::string& path, irr::vi
                 irr::scene::ISkinnedMesh::SJoint* jnt = node_joints[n];
                 auto* pk = mesh->addPositionKey(jnt);
                 pk->frame = f;
-                pk->position.set(static_cast<float>(lt.translation.x), static_cast<float>(lt.translation.y), static_cast<float>(lt.translation.z));
+                const float root_y = scene->nodes[n]->parent ? static_cast<float>(lt.translation.y)
+                    : static_cast<float>(scene->nodes[n]->local_transform.translation.y);
+                pk->position.set(static_cast<float>(lt.translation.x), root_y, static_cast<float>(lt.translation.z));
 
                 auto* rk = mesh->addRotationKey(jnt);
                 rk->frame = f;
