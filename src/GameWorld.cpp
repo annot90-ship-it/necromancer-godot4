@@ -1100,8 +1100,9 @@ void GameWorld::spawn_all_zone_encounters() {
     for (const auto& spec : zone_specs) {
         const float span = spec.max_radius - spec.min_radius;
         const float zone_area = PI_F * (spec.max_radius * spec.max_radius - spec.min_radius * spec.min_radius);
-        const int target_mob_count = std::max(40, static_cast<int>(std::lround(zone_area / 2100.0f)));
-        const int pack_count = std::max(8, (target_mob_count + 4) / 5);
+        // One roaming group per roughly 48 x 48 game-meter cell; each group has five mobs.
+        const int pack_count = std::max(8, static_cast<int>(std::lround(zone_area / (48.0f * 48.0f))));
+        const int target_mob_count = pack_count * 5;
         int pack_total = 0;
 
         for (int p_idx = 0; p_idx < pack_count; ++p_idx) {
