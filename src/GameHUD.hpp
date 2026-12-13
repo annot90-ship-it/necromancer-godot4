@@ -121,6 +121,7 @@ private:
     void toggle_modal(HudModal target);
     void release_mouse_look();
     void start_mouse_look();
+    void start_orbit_look();
 
     bool handle_mouse_press(int x, int y, bool is_rmb);
     bool handle_mouse_release(int x, int y, bool is_rmb);
@@ -190,6 +191,7 @@ private:
     int m_settings_tab = 0; // 0=gfx, 1=audio, 2=keys, 3=3D models, 4=admin
     int m_model_setting_index = 0;
     int m_model_scroll_row = 0;
+    int m_model_entry_count = 27;
     irr::core::recti m_model_list_rect;
     std::string m_selected_talent_id = "minion_ranks";
 

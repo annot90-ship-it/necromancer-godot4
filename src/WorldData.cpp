@@ -375,7 +375,7 @@ const std::vector<ZoneSpec>& WorldData::get_zone_specs() {
         {
             3, 11, 15, "fjord_raider", "Предгорье", "Налётчик предгорий", "Вождь Кровавого Топора",
             155.0f, 17.0f, 4.4f, 2.2f, 1.35f, false, color_f(0.98f, 0.45f, 0.09f),
-            754.0f, 1228.0f, 3, 1050, {"tribal", "orc", "dino"}, "orc_skull"
+            754.0f, 1228.0f, 3, 1050, {"tribal", "orc", "dino", "monkroose"}, "orc_skull"
         },
         {
             4, 16, 20, "crag_golem", "Драконье Плато", "Страж каньонов", "Демон ущелий",
@@ -398,21 +398,22 @@ const std::vector<ZoneSpec>& WorldData::get_zone_specs() {
 
 const std::unordered_map<std::string, MonsterDef>& WorldData::get_monster_defs() {
     static const std::unordered_map<std::string, MonsterDef> defs = {
-        {"bunny", {"bunny", "assets/models/monsters/Bunny.fbx", "Кролик", 1.35f, 0.0f, color_f(0.92f, 0.88f, 0.84f)}},
-        {"frog", {"frog", "assets/models/monsters/Frog.fbx", "Лягушка", 1.30f, 0.0f, color_f(0.30f, 0.78f, 0.32f)}},
-        {"birb", {"birb", "assets/models/monsters/Birb.fbx", "Птиц", 1.25f, 0.0f, color_f(0.36f, 0.78f, 0.96f)}},
-        {"mushroom_king", {"mushroom_king", "assets/models/monsters/MushroomKing.fbx", "Король грибов", 2.60f, 0.0f, color_f(0.92f, 0.32f, 0.30f)}},
-        {"cactoro", {"cactoro", "assets/models/monsters/Cactoro.fbx", "Какторо", 1.70f, 0.0f, color_f(0.30f, 0.76f, 0.34f)}},
-        {"tribal", {"tribal", "assets/models/monsters/Tribal.fbx", "Племенной воин", 1.80f, 0.0f, color_f(0.45f, 0.62f, 0.18f)}},
-        {"dino", {"dino", "assets/models/monsters/Dino.fbx", "Динозавр", 2.00f, 0.0f, color_f(0.32f, 0.76f, 0.34f)}},
-        {"orc", {"orc", "assets/models/monsters/Orc.fbx", "Орк", 2.10f, 0.0f, color_f(0.44f, 0.64f, 0.20f)}},
-        {"orc_skull", {"orc_skull", "assets/models/monsters/Orc_Skull.fbx", "Орк-череп", 2.50f, 0.0f, color_f(0.88f, 0.84f, 0.78f)}},
-        {"yeti", {"yeti", "assets/models/monsters/Yeti.fbx", "Йети", 2.30f, 0.0f, color_f(0.93f, 0.96f, 0.99f)}},
-        {"blue_demon", {"blue_demon", "assets/models/monsters/BlueDemon.fbx", "Синий демон", 2.15f, 0.0f, color_f(0.14f, 0.56f, 0.94f)}},
-        {"ninja", {"ninja", "assets/models/monsters/Ninja.fbx", "Ниндзя", 1.80f, 0.0f, color_f(0.47f, 0.56f, 0.62f)}},
-        {"alien", {"alien", "assets/models/monsters/Alien.fbx", "Пришелец", 1.70f, 0.0f, color_f(0.45f, 0.85f, 0.80f)}},
-        {"demon", {"demon", "assets/models/monsters/Demon.fbx", "Демон вершин", 2.65f, 0.0f, color_f(0.84f, 0.16f, 0.16f)}},
-        {"fish", {"fish", "assets/models/monsters/Fish.fbx", "Рыба-хищник", 1.25f, 0.15f, color_f(0.32f, 0.76f, 0.95f)}}
+        {"bunny", {"bunny", "assets/models/monsters/Bunny.gltf", "Кролик", 1.35f, 0.0f, color_f(0.92f, 0.88f, 0.84f)}},
+        {"frog", {"frog", "assets/models/monsters/Frog.gltf", "Лягушка", 1.30f, 0.0f, color_f(0.30f, 0.78f, 0.32f)}},
+        {"birb", {"birb", "assets/models/monsters/Birb.gltf", "Птиц", 1.25f, 0.0f, color_f(0.36f, 0.78f, 0.96f)}},
+        {"mushroom_king", {"mushroom_king", "assets/models/monsters/MushroomKing.gltf", "Король грибов", 2.60f, 0.0f, color_f(0.92f, 0.32f, 0.30f)}},
+        {"cactoro", {"cactoro", "assets/models/monsters/Cactoro.gltf", "Какторо", 1.70f, 0.0f, color_f(0.30f, 0.76f, 0.34f)}},
+        {"tribal", {"tribal", "assets/models/monsters/Tribal.gltf", "Племенной воин", 1.80f, 0.0f, color_f(0.45f, 0.62f, 0.18f)}},
+        {"dino", {"dino", "assets/models/monsters/Dino.gltf", "Динозавр", 2.00f, 0.0f, color_f(0.32f, 0.76f, 0.34f)}},
+        {"monkroose", {"monkroose", "assets/models/monsters/Monkroose.gltf", "Монкруз", 1.85f, 0.0f, color_f(0.44f, 0.62f, 0.42f)}},
+        {"orc", {"orc", "assets/models/monsters/Orc.gltf", "Орк", 2.10f, 0.0f, color_f(0.44f, 0.64f, 0.20f)}},
+        {"orc_skull", {"orc_skull", "assets/models/monsters/Orc_Skull.gltf", "Орк-череп", 2.50f, 0.0f, color_f(0.88f, 0.84f, 0.78f)}},
+        {"yeti", {"yeti", "assets/models/monsters/Yeti.gltf", "Йети", 2.30f, 0.0f, color_f(0.93f, 0.96f, 0.99f)}},
+        {"blue_demon", {"blue_demon", "assets/models/monsters/BlueDemon.gltf", "Синий демон", 2.15f, 0.0f, color_f(0.14f, 0.56f, 0.94f)}},
+        {"ninja", {"ninja", "assets/models/monsters/Ninja.gltf", "Ниндзя", 1.80f, 0.0f, color_f(0.47f, 0.56f, 0.62f)}},
+        {"alien", {"alien", "assets/models/monsters/Alien.gltf", "Пришелец", 1.70f, 0.0f, color_f(0.45f, 0.85f, 0.80f)}},
+        {"demon", {"demon", "assets/models/monsters/Demon.gltf", "Демон вершин", 2.65f, 0.0f, color_f(0.84f, 0.16f, 0.16f)}},
+        {"fish", {"fish", "assets/models/monsters/Fish.gltf", "Рыба-хищник", 1.25f, 0.0f, color_f(0.32f, 0.76f, 0.95f)}}
     };
     return defs;
 }

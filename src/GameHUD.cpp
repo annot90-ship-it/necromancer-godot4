@@ -206,8 +206,8 @@ GameHUD::GameHUD(irr::IrrlichtDevice* device, GameWorld* world, AudioSystem* aud
         m_smgr = m_device->getSceneManager();
     }
     m_slot_abilities = {
-        "summon_minion", "summon_tank", "summon_mage", "summon_crossbow", "summon_squad",
-        "blue_skull", "bone_blast", "bone_shield", "dark_heal", "recall_sanctuary"
+        "blue_skull", "bone_blast", "summon_minion", "dark_heal", "bone_shield",
+        "summon_squad", "summon_tank", "summon_mage", "summon_crossbow", "recall_sanctuary"
     };
     reset_default_keybinds();
 }
@@ -863,7 +863,9 @@ void GameHUD::render_player_and_target_frames(int, int) {
     m_blocking_rects.push_back(pf);
 
     draw_panel(R(22, 22, 58, 58), color_f(0.04f, 0.05f, 0.08f), color_f(0.86f, 0.68f, 0.28f), 2);
-    draw_icon(get_portrait_texture("necro"), R(24, 24, 54, 54));
+    irr::video::ITexture* player_portrait = m_world->get_player_portrait_tex();
+    if (!player_portrait) player_portrait = get_portrait_texture("necro");
+    draw_icon(player_portrait, R(24, 24, 54, 54));
 
     const irr::core::recti lvl_box = R(18, 60, 24, 24);
     draw_panel(lvl_box, color_f(0.09f, 0.08f, 0.11f, 0.98f), color_f(0.92f, 0.72f, 0.26f), 2);
@@ -913,7 +915,9 @@ void GameHUD::render_player_and_target_frames(int, int) {
 
         draw_panel(R(512, 22, 56, 56), color_f(0.05f, 0.04f, 0.06f),
                    is_b ? color_f(0.96f, 0.72f, 0.22f) : color_f(0.82f, 0.34f, 0.28f), 2);
-        draw_icon(get_portrait_texture(is_b ? "boss" : "enemy"), R(514, 24, 52, 52));
+        irr::video::ITexture* target_portrait = m_world->get_monster_portrait_tex(tgt->variant_id, is_b);
+        if (!target_portrait) target_portrait = get_portrait_texture(is_b ? "boss" : "enemy");
+        draw_icon(target_portrait, R(514, 24, 52, 52));
 
         const irr::core::recti t_lvl = R(546, 60, 24, 24);
         draw_panel(t_lvl, color_f(0.10f, 0.06f, 0.07f, 0.98f), color_f(0.92f, 0.72f, 0.26f), 2);
@@ -960,23 +964,43 @@ void GameHUD::render_player_and_target_frames(int, int) {
 }
 
 void GameHUD::render_minimap(int sw, int) {
-    const int x0 = sw - 168;
+    const int panel_w = 162;
+    const int x0 = sw - panel_w - 12;
     const irr::core::vector3df ppos = m_world->get_player_pos();
     const float r = std::hypot(ppos.X, ppos.Z);
     const ZoneRadiusInfo zinfo = WorldData::get_zone_info_by_radius(r);
 
-    // Zone Plaque
-    const irr::core::recti plaque(x0, 12, sw - 14, 34);
-    draw_panel(plaque, color_f(0.06f, 0.08f, 0.12f, 0.94f), color_f(0.76f, 0.60f, 0.26f), 2);
-    draw_text(m_font_11, zinfo.name, plaque, color_f(0.98f, 0.86f, 0.44f), true, true);
+    // Unified gothic bezel plaque for Zone title
+    const irr::core::recti plaque(x0, 10, sw - 12, 34);
+    draw_panel(plaque, color_f(0.055f, 0.075f, 0.125f, 0.95f), color_f(0.82f, 0.65f, 0.28f), 2);
+    draw_panel(make_rect(plaque.UpperLeftCorner.X + 2, plaque.UpperLeftCorner.Y + 2, plaque.getWidth() - 4, 2),
+               color_f(0.24f, 0.74f, 0.88f, 0.45f), color_f(0.24f, 0.74f, 0.88f, 0.45f), 0);
+    draw_text(m_font_11, zinfo.name, plaque, color_f(0.99f, 0.88f, 0.46f), true, true);
     m_blocking_rects.push_back(plaque);
 
-    // Circular radar
-    const irr::core::recti radar_box(x0 + 12, 36, x0 + 132, 156);
+    // Circular radar centered in minimap column with decorative dark bezel
+    const int radar_sz = 132;
+    const int radar_x = x0 + (panel_w - radar_sz) / 2;
+    const int radar_y = 40;
+    const irr::core::recti radar_box(radar_x, radar_y, radar_x + radar_sz, radar_y + radar_sz);
+    const int rcx = radar_x + radar_sz / 2;
+    const int rcy = radar_y + radar_sz / 2;
+    const int rrad = radar_sz / 2;
+    draw_circle_filled(rcx, rcy, rrad + 4, color_f(0.04f, 0.05f, 0.09f, 0.94f));
     render_radar_contents(radar_box, false, m_minimap_zoom);
-    m_blocking_rects.push_back(radar_box);
+    m_blocking_rects.push_back(make_rect(radar_x - 4, radar_y - 4, radar_sz + 8, radar_sz + 8));
 
-    // Clock plaque
+    // Cardinal compass badges around circular frame
+    auto draw_compass = [&](int bx, int by, const char* lbl, irr::video::SColor col) {
+        const irr::core::recti cr(bx - 8, by - 7, bx + 8, by + 7);
+        draw_panel(cr, color_f(0.05f, 0.07f, 0.12f, 0.96f), color_f(0.76f, 0.60f, 0.25f), 1);
+        draw_text(m_font_11, lbl, cr, col, true, true);
+    };
+    draw_compass(rcx, radar_y + 1, "С", color_f(0.99f, 0.84f, 0.36f));
+    draw_compass(radar_x + radar_sz - 1, rcy, "В", color_f(0.78f, 0.86f, 0.94f));
+    draw_compass(radar_x + 1, rcy, "З", color_f(0.78f, 0.86f, 0.94f));
+
+    // Clock badge overlapping south rim neatly
     std::time_t now = std::time(nullptr);
     std::tm tm_now{};
 #ifdef _WIN32
@@ -986,35 +1010,35 @@ void GameHUD::render_minimap(int sw, int) {
 #endif
     char clk[16];
     snprintf(clk, sizeof(clk), "%02d:%02d", tm_now.tm_hour, tm_now.tm_min);
-    const irr::core::recti clk_box(x0 + 54, 158, x0 + 110, 174);
-    draw_panel(clk_box, color_f(0.07f, 0.08f, 0.12f, 0.96f), color_f(0.78f, 0.62f, 0.28f), 1);
-    draw_text(m_font_11, clk, clk_box, color_f(0.95f, 0.90f, 0.72f), true, true);
+    const irr::core::recti clk_box(rcx - 27, radar_y + radar_sz - 8, rcx + 27, radar_y + radar_sz + 9);
+    draw_panel(clk_box, color_f(0.06f, 0.08f, 0.13f, 0.98f), color_f(0.84f, 0.66f, 0.28f), 1);
+    draw_text(m_font_11, clk, clk_box, color_f(0.96f, 0.92f, 0.74f), true, true);
 
     // Zoom + Map + Settings row
-    const int zy = 178;
-    make_button(make_rect(x0 + 8, zy, 22, 18), "+", color_f(0.82f, 0.64f, 0.25f), [this]() {
+    const int zy = radar_y + radar_sz + 14;
+    make_button(make_rect(x0 + 4, zy, 24, 20), "+", color_f(0.84f, 0.66f, 0.26f), [this]() {
         m_minimap_zoom = clampf(m_minimap_zoom + 0.5f, 0.8f, 4.5f);
     });
-    make_button(make_rect(x0 + 34, zy, 22, 18), "-", color_f(0.82f, 0.64f, 0.25f), [this]() {
+    make_button(make_rect(x0 + 31, zy, 24, 20), "-", color_f(0.84f, 0.66f, 0.26f), [this]() {
         m_minimap_zoom = clampf(m_minimap_zoom - 0.5f, 0.8f, 4.5f);
     });
-    make_button(make_rect(x0 + 60, zy, 62, 18), "Карта [" + key_short(m_keybinds.map_win) + "]", color_f(0.18f, 0.83f, 0.75f), [this]() {
+    make_button(make_rect(x0 + 58, zy, 72, 20), "Карта [" + key_short(m_keybinds.map_win) + "]", color_f(0.18f, 0.83f, 0.75f), [this]() {
         toggle_modal(HudModal::WorldMap);
     });
-    make_button(make_rect(x0 + 126, zy, 24, 18), "*", color_f(0.65f, 0.72f, 0.82f), [this]() {
+    make_button(make_rect(x0 + 133, zy, 25, 20), "*", color_f(0.68f, 0.76f, 0.88f), [this]() {
         toggle_modal(HudModal::Settings);
     });
-    m_blocking_rects.push_back(make_rect(x0, zy, 154, 20));
+    m_blocking_rects.push_back(make_rect(x0, zy, panel_w, 22));
 
-    // Perf readout pill
-    const irr::core::recti perf_box(x0, 202, sw - 14, 220);
-    draw_panel(perf_box, color_f(0.04f, 0.06f, 0.10f, 0.78f), color_f(0.38f, 0.42f, 0.50f, 0.65f), 1);
+    // Compact telemetry readout
+    const irr::core::recti perf_box(x0, zy + 24, sw - 12, zy + 42);
+    draw_panel(perf_box, color_f(0.045f, 0.065f, 0.105f, 0.86f), color_f(0.40f, 0.48f, 0.60f, 0.75f), 1);
     char pbuf[96];
     const irr::s32 fps_val = m_driver ? m_driver->getFPS() : 0;
     const irr::u32 prim_val = m_driver ? m_driver->getPrimitiveCountDrawn() : 0;
-    snprintf(pbuf, sizeof(pbuf), "%d FPS · %uK Прим. · %zu Актив.",
+    snprintf(pbuf, sizeof(pbuf), "%d FPS · %uK · %zu моб.",
                   fps_val, prim_val / 1000u, m_world->get_active_enemy_indices().size());
-    draw_text(m_font_11, pbuf, perf_box, color_f(0.76f, 0.86f, 0.92f), true, true);
+    draw_text(m_font_11, pbuf, perf_box, color_f(0.76f, 0.86f, 0.94f), true, true);
 }
 
 void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_map, float zoom_factor) {
@@ -1026,9 +1050,9 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
     const int radar_rad = std::min(w, h) / 2 - 2;
 
     if (is_world_map) {
-        draw_panel(box, color_f(0.05f, 0.17f, 0.24f), color_f(0.18f, 0.83f, 0.75f), 2);
+        draw_panel(box, color_f(0.04f, 0.14f, 0.22f), color_f(0.18f, 0.83f, 0.75f), 2);
     } else {
-        draw_circle_filled(cx, cy, radar_rad, color_f(0.05f, 0.17f, 0.24f), &box);
+        draw_circle_filled(cx, cy, radar_rad, color_f(0.04f, 0.14f, 0.22f), &box);
     }
 
     const irr::core::vector3df ppos = m_world->get_player_pos();
@@ -1071,14 +1095,14 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
 
     struct Layer { float r; irr::video::SColor c; };
     const Layer layers[] = {
-        {2916.0f, color_f(0.45f, 0.39f, 0.29f)},
-        {2668.0f, color_f(0.16f, 0.22f, 0.30f)},
-        {2188.0f, color_f(0.30f, 0.34f, 0.42f)},
-        {1708.0f, color_f(0.44f, 0.48f, 0.54f)},
-        {1228.0f, color_f(0.21f, 0.31f, 0.22f)},
-        {748.0f,  color_f(0.14f, 0.26f, 0.16f)},
-        {268.0f,  color_f(0.24f, 0.40f, 0.18f)},
-        {22.0f,   color_f(0.14f, 0.19f, 0.26f)}
+        {2916.0f, color_f(0.43f, 0.37f, 0.28f)},
+        {2668.0f, color_f(0.15f, 0.21f, 0.29f)},
+        {2188.0f, color_f(0.28f, 0.32f, 0.40f)},
+        {1708.0f, color_f(0.41f, 0.45f, 0.52f)},
+        {1228.0f, color_f(0.19f, 0.29f, 0.20f)},
+        {748.0f,  color_f(0.13f, 0.24f, 0.15f)},
+        {268.0f,  color_f(0.22f, 0.37f, 0.17f)},
+        {22.0f,   color_f(0.13f, 0.18f, 0.26f)}
     };
     const int iox = static_cast<int>(std::lround(ox));
     const int ioy = static_cast<int>(std::lround(oy));
@@ -1096,7 +1120,17 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
         }
     }
 
-    // Blips
+    if (!is_world_map) {
+        // Subtle radar range rings and crosshairs
+        draw_circle_outline(cx, cy, static_cast<int>(std::lround(radar_rad * 0.48f)), color_f(0.68f, 0.78f, 0.88f, 0.24f), 32);
+        draw_circle_outline(cx, cy, static_cast<int>(std::lround(radar_rad * 0.80f)), color_f(0.68f, 0.78f, 0.88f, 0.18f), 40);
+        m_driver->draw2DLine(irr::core::position2di(cx - radar_rad + 6, cy), irr::core::position2di(cx + radar_rad - 6, cy),
+                             color_f(0.68f, 0.78f, 0.88f, 0.14f));
+        m_driver->draw2DLine(irr::core::position2di(cx, cy - radar_rad + 6), irr::core::position2di(cx, cy + radar_rad - 6),
+                             color_f(0.68f, 0.78f, 0.88f, 0.14f));
+    }
+
+    // Blips with dark outline halos for readability
     for (const auto& b : m_world->get_minimap_blips()) {
         int bx, by;
         if (is_world_map) {
@@ -1106,7 +1140,7 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
         } else {
             const float dx = (b.x - ppos.X) * scale_px;
             const float dz = (b.z - ppos.Z) * scale_px;
-            if (dx * dx + dz * dz > static_cast<float>((radar_rad - 4) * (radar_rad - 4))) continue;
+            if (dx * dx + dz * dz > static_cast<float>((radar_rad - 5) * (radar_rad - 5))) continue;
             bx = cx + static_cast<int>(std::lround(dx));
             by = cy + static_cast<int>(std::lround(dz));
         }
@@ -1114,22 +1148,26 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
         irr::video::SColor col = color_f(0.94f, 0.27f, 0.27f);
         int br = is_world_map ? 2 : 3;
         if (b.kind == 0) {
-            col = color_f(0.18f, 0.83f, 0.75f);
+            col = color_f(0.18f, 0.86f, 0.78f);
+            br = is_world_map ? 3 : 4;
         } else if (b.kind == 3) {
-            col = color_f(0.98f, 0.75f, 0.14f);
+            col = color_f(0.99f, 0.78f, 0.16f);
             br = 4;
         } else if (b.kind == 2) {
-            col = color_f(0.98f, 0.45f, 0.09f);
+            col = color_f(0.98f, 0.48f, 0.12f);
             br = 3;
         } else if (b.tier == "elite") {
-            col = color_f(0.75f, 0.52f, 0.99f);
+            col = color_f(0.76f, 0.54f, 0.99f);
         } else if (b.tier == "heavy") {
-            col = color_f(0.22f, 0.74f, 0.97f);
+            col = color_f(0.24f, 0.76f, 0.98f);
+        }
+        if (b.kind == 0 || b.kind == 3 || b.kind == 2 || !is_world_map) {
+            draw_circle_filled(bx, by, br + 1, color_f(0.03f, 0.04f, 0.06f, 0.85f), &box);
         }
         draw_circle_filled(bx, by, br, col, &box);
     }
 
-    // Player arrow
+    // Player chevron with crisp dark outline
     const int px_s = is_world_map ? static_cast<int>(std::lround(ox + ppos.X * scale_px)) : cx;
     const int py_s = is_world_map ? static_cast<int>(std::lround(oy + ppos.Z * scale_px)) : cy;
     const float yaw = m_world->get_player_yaw();
@@ -1137,21 +1175,23 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
     const float fz = std::cos(yaw);
     const float rx = -fz;
     const float rz = fx;
-    const irr::core::position2di tip(px_s + static_cast<int>(std::lround(fx * 7.5f)),
-                                     py_s + static_cast<int>(std::lround(fz * 7.5f)));
-    const irr::core::position2di lp(px_s - static_cast<int>(std::lround(fx * 5.0f + rx * 4.5f)),
-                                    py_s - static_cast<int>(std::lround(fz * 5.0f + rz * 4.5f)));
-    const irr::core::position2di rp(px_s - static_cast<int>(std::lround(fx * 5.0f - rx * 4.5f)),
-                                    py_s - static_cast<int>(std::lround(fz * 5.0f - rz * 4.5f)));
-    const irr::video::SColor pcol = color_f(0.99f, 0.94f, 0.54f);
+    const irr::core::position2di tip(px_s + static_cast<int>(std::lround(fx * 8.0f)),
+                                     py_s + static_cast<int>(std::lround(fz * 8.0f)));
+    const irr::core::position2di lp(px_s - static_cast<int>(std::lround(fx * 5.0f + rx * 5.0f)),
+                                    py_s - static_cast<int>(std::lround(fz * 5.0f + rz * 5.0f)));
+    const irr::core::position2di rp(px_s - static_cast<int>(std::lround(fx * 5.0f - rx * 5.0f)),
+                                    py_s - static_cast<int>(std::lround(fz * 5.0f - rz * 5.0f)));
+    const irr::video::SColor pcol = color_f(0.99f, 0.94f, 0.46f);
+    draw_circle_filled(px_s, py_s, 4, color_f(0.04f, 0.05f, 0.08f, 0.9f), &box);
     draw_circle_filled(px_s, py_s, 3, pcol, &box);
     m_driver->draw2DLine(tip, lp, pcol);
     m_driver->draw2DLine(tip, rp, pcol);
     m_driver->draw2DLine(lp, rp, pcol);
 
     if (!is_world_map) {
-        draw_circle_outline(cx, cy, radar_rad, color_f(0.84f, 0.66f, 0.26f), 48);
-        draw_circle_outline(cx, cy, radar_rad + 1, darken_col(color_f(0.84f, 0.66f, 0.26f), 0.35f), 48);
+        draw_circle_outline(cx, cy, radar_rad - 1, color_f(0.18f, 0.83f, 0.75f, 0.35f), 48);
+        draw_circle_outline(cx, cy, radar_rad, color_f(0.86f, 0.68f, 0.28f), 56);
+        draw_circle_outline(cx, cy, radar_rad + 1, darken_col(color_f(0.86f, 0.68f, 0.28f), 0.35f), 56);
     }
 }
 
@@ -1606,11 +1646,12 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
 }
 
 void GameHUD::render_modal_talents(int sw, int sh) {
-    const int w = 664, h = 640;
+    const int w = 684, h = 648;
     const int x0 = (sw - w) / 2;
     const int y0 = (sh - h) / 2;
     const irr::core::recti win(x0, y0, x0 + w, y0 + h);
-    draw_panel(win, color_f(0.055f, 0.068f, 0.105f, 0.97f), color_f(0.76f, 0.60f, 0.24f), 2);
+    draw_panel(win, color_f(0.048f, 0.060f, 0.098f, 0.98f), color_f(0.80f, 0.64f, 0.26f), 2);
+    draw_panel(make_rect(x0 + 3, y0 + 3, w - 6, h - 6), color_f(0.0f, 0.0f, 0.0f, 0.0f), color_f(0.24f, 0.22f, 0.16f), 1);
     m_blocking_rects.push_back(win);
 
     const char* branch_keys[3] = {"army", "magic", "blood"};
@@ -1618,13 +1659,20 @@ void GameHUD::render_modal_talents(int sw, int sh) {
     const irr::video::SColor branch_cols[3] = {
         color_f(0.18f, 0.85f, 0.72f), color_f(0.24f, 0.76f, 0.98f), color_f(0.92f, 0.30f, 0.38f)
     };
+    const irr::video::SColor active_bcol = branch_cols[m_talent_tab];
 
-    // Header
-    draw_panel(make_rect(x0 + 12, y0 + 10, 44, 44), color_f(0.04f, 0.05f, 0.08f), color_f(0.86f, 0.68f, 0.26f), 2);
-    draw_icon(get_portrait_texture("lich"), make_rect(x0 + 15, y0 + 13, 38, 38));
-    draw_panel(make_rect(x0 + 64, y0 + 14, w - 120, 36), color_f(0.09f, 0.11f, 0.16f, 0.96f), color_f(0.55f, 0.44f, 0.22f), 1);
-    draw_text(m_font_18, std::string("Таланты - ") + branch_titles[m_talent_tab], make_rect(x0 + 64, y0 + 14, w - 120, 36),
-              color_f(0.98f, 0.84f, 0.42f), true, true);
+    // Header with portrait & branch accent
+    draw_panel(make_rect(x0 + 12, y0 + 10, 46, 46), color_f(0.04f, 0.05f, 0.08f), color_f(0.88f, 0.70f, 0.28f), 2);
+    irr::video::ITexture* hdr_portrait = m_world->get_player_portrait_tex();
+    if (!hdr_portrait) hdr_portrait = get_portrait_texture("lich");
+    draw_icon(hdr_portrait, make_rect(x0 + 15, y0 + 13, 40, 40));
+
+    const irr::core::recti hdr_banner(x0 + 66, y0 + 13, x0 + w - 58, y0 + 51);
+    draw_panel(hdr_banner, color_f(0.08f, 0.10f, 0.16f, 0.98f), active_bcol, 1);
+    draw_panel(make_rect(hdr_banner.UpperLeftCorner.X + 2, hdr_banner.UpperLeftCorner.Y + 2, 4, hdr_banner.getHeight() - 4),
+               active_bcol, active_bcol, 0);
+    draw_text(m_font_18, std::string("Таланты — ") + branch_titles[m_talent_tab], hdr_banner,
+              color_f(0.99f, 0.87f, 0.44f), true, true);
     make_button(make_rect(x0 + w - 48, y0 + 15, 34, 34), "X", color_f(0.86f, 0.24f, 0.24f),
                 [this]() { m_modal = HudModal::None; }, m_font_14);
 
@@ -1640,34 +1688,34 @@ void GameHUD::render_modal_talents(int sw, int sh) {
         }
     }
 
-    // 3 Branch tabs
+    // 3 Branch tabs with branch highlight strip
     for (int b = 0; b < 3; ++b) {
         char tb[64];
         snprintf(tb, sizeof(tb), "%s (%d)", branch_titles[b], spent[b]);
         const bool sel = (m_talent_tab == b);
-        make_button(make_rect(x0 + 14 + b * 214, y0 + 62, 208, 30), tb,
-                    sel ? color_f(0.86f, 0.68f, 0.26f) : color_f(0.36f, 0.32f, 0.24f),
+        const irr::core::recti tab_r(x0 + 14 + b * 220, y0 + 62, 214, 32);
+        make_button(tab_r, tb,
+                    sel ? branch_cols[b] : color_f(0.36f, 0.34f, 0.28f),
                     [this, b]() { m_talent_tab = b; }, m_font_11, false,
-                    sel ? color_f(0.16f, 0.14f, 0.08f, 0.98f) : color_f(0.08f, 0.10f, 0.15f, 0.94f));
+                    sel ? color_f(0.11f, 0.14f, 0.20f, 0.98f) : color_f(0.07f, 0.09f, 0.14f, 0.94f));
     }
 
     // Talent Canvas
-    const irr::core::recti canvas(x0 + 14, y0 + 98, x0 + w - 14, y0 + h - 54);
-    draw_panel(canvas, color_f(0.03f, 0.05f, 0.09f, 0.96f), color_f(0.45f, 0.38f, 0.22f), 2);
+    const irr::core::recti canvas(x0 + 14, y0 + 100, x0 + w - 14, y0 + h - 56);
+    draw_panel(canvas, color_f(0.03f, 0.045f, 0.085f, 0.97f), color_f(0.48f, 0.40f, 0.22f), 2);
     draw_icon(get_talent_backdrop_texture(), make_rect(canvas.UpperLeftCorner.X + 2, canvas.UpperLeftCorner.Y + 2,
                                                        canvas.getWidth() - 4, canvas.getHeight() - 4));
 
     const std::string active_branch = branch_keys[m_talent_tab];
-    const irr::video::SColor bcol = branch_cols[m_talent_tab];
     const int node_w = 58, node_h = 58;
-    const int base_x = canvas.UpperLeftCorner.X + 106;
+    const int base_x = canvas.UpperLeftCorner.X + 114;
     const int base_y = canvas.UpperLeftCorner.Y + 18;
 
     auto node_pos = [&](int col, int row) -> irr::core::position2di {
-        return irr::core::position2di(base_x + col * 184, base_y + row * 76);
+        return irr::core::position2di(base_x + col * 188, base_y + row * 77);
     };
 
-    // Connector arrows first
+    // Connector lines with dark casing + bright inner branch/gold core
     for (const auto& td : defs) {
         if (td.branch != active_branch || td.req_id.empty()) continue;
         auto pit = by_id.find(td.req_id);
@@ -1675,33 +1723,40 @@ void GameHUD::render_modal_talents(int sw, int sh) {
         const irr::core::position2di p0 = node_pos(pit->second.col, pit->second.row);
         const irr::core::position2di p1 = node_pos(td.col, td.row);
         const int x_start = p0.X + node_w / 2;
-        const int y_start = p0.Y + node_h;
+        const int y_start = p0.Y + node_h + 1;
         const int x_end = p1.X + node_w / 2;
-        const int y_end = p1.Y - 2;
+        const int y_end = p1.Y - 3;
         const int parent_rank = ranks.count(td.req_id) ? ranks.at(td.req_id) : 0;
         const bool unlocked = (parent_rank >= td.req_rank);
-        const irr::video::SColor ecol = unlocked ? color_f(0.96f, 0.78f, 0.24f) : color_f(0.32f, 0.36f, 0.44f);
+        const irr::video::SColor casing = color_f(0.03f, 0.04f, 0.07f, 0.95f);
+        const irr::video::SColor ecol = unlocked ? color_f(0.98f, 0.80f, 0.26f) : color_f(0.30f, 0.35f, 0.44f);
 
-        auto thick_line = [&](int ax, int ay, int bx, int by) {
-            for (int ox = -1; ox <= 1; ++ox) {
-                m_driver->draw2DLine(irr::core::position2di(ax + ox, ay), irr::core::position2di(bx + ox, by), ecol);
+        auto draw_segment = [&](int ax, int ay, int bx, int by, int half_w, irr::video::SColor col) {
+            for (int ox = -half_w; ox <= half_w; ++ox) {
+                m_driver->draw2DLine(irr::core::position2di(ax + ox, ay), irr::core::position2di(bx + ox, by), col);
             }
-            for (int oy = -1; oy <= 1; ++oy) {
-                m_driver->draw2DLine(irr::core::position2di(ax, ay + oy), irr::core::position2di(bx, by + oy), ecol);
+            for (int oy = -half_w; oy <= half_w; ++oy) {
+                m_driver->draw2DLine(irr::core::position2di(ax, ay + oy), irr::core::position2di(bx, by + oy), col);
             }
         };
 
-        if (std::abs(x_start - x_end) <= 2) {
-            thick_line(x_start, y_start, x_end, y_end);
-        } else {
-            const int mid_y = (y_start + y_end) / 2;
-            thick_line(x_start, y_start, x_start, mid_y);
-            thick_line(x_start, mid_y, x_end, mid_y);
-            thick_line(x_end, mid_y, x_end, y_end);
-        }
-        // Arrowhead
+        auto draw_connector = [&](int half_w, irr::video::SColor col) {
+            if (std::abs(x_start - x_end) <= 2) {
+                draw_segment(x_start, y_start, x_end, y_end, half_w, col);
+            } else {
+                const int mid_y = (y_start + y_end) / 2;
+                draw_segment(x_start, y_start, x_start, mid_y, half_w, col);
+                draw_segment(x_start, mid_y, x_end, mid_y, half_w, col);
+                draw_segment(x_end, mid_y, x_end, y_end, half_w, col);
+            }
+        };
+        draw_connector(2, casing);
+        draw_connector(1, ecol);
+
+        // Crisp arrowhead
         for (int dy = -6; dy <= 0; ++dy) {
             const int hw = (-dy);
+            m_driver->draw2DLine(irr::core::position2di(x_end - hw - 1, y_end + dy), irr::core::position2di(x_end + hw + 1, y_end + dy), casing);
             m_driver->draw2DLine(irr::core::position2di(x_end - hw, y_end + dy), irr::core::position2di(x_end + hw, y_end + dy), ecol);
         }
     }
@@ -1716,6 +1771,7 @@ void GameHUD::render_modal_talents(int sw, int sh) {
         const bool req_met = td.req_id.empty() || ((ranks.count(td.req_id) ? ranks.at(td.req_id) : 0) >= td.req_rank);
         const bool lvl_met = (plvl >= td.min_level);
         const bool can_learn = (pts > 0 && cur < td.max_rank && lvl_met && req_met);
+        const bool is_sel = (m_selected_talent_id == td.id);
 
         irr::video::SColor bd = color_f(0.34f, 0.38f, 0.46f);
         irr::video::SColor bg = color_f(0.06f, 0.08f, 0.12f, 0.96f);
@@ -1730,24 +1786,44 @@ void GameHUD::render_modal_talents(int sw, int sh) {
             bd = color_f(0.88f, 0.70f, 0.26f);
             bg = color_f(0.11f, 0.14f, 0.20f, 0.98f);
         } else {
-            tint = irr::video::SColor(220, 90, 96, 110);
+            tint = irr::video::SColor(220, 92, 98, 114);
+        }
+
+        if (is_sel || can_learn || cur >= td.max_rank) {
+            const irr::video::SColor halo = is_sel ? active_bcol : bd;
+            draw_panel(make_rect(p.X - 2, p.Y - 2, node_w + 4, node_h + 4),
+                       color_f(0.0f, 0.0f, 0.0f, 0.0f),
+                       irr::video::SColor(135, halo.getRed(), halo.getGreen(), halo.getBlue()), 1);
         }
 
         const irr::core::recti nr(p.X, p.Y, p.X + node_w, p.Y + node_h);
         draw_panel(nr, bg, bd, 2);
-        draw_icon(get_talent_icon(td.id, bcol), make_rect(p.X + 4, p.Y + 4, node_w - 8, node_h - 8), tint);
+        draw_panel(make_rect(p.X + 3, p.Y + 3, node_w - 6, node_h - 6), color_f(0.02f, 0.03f, 0.05f, 0.85f), color_f(0.12f, 0.14f, 0.20f), 1);
+        draw_icon(get_talent_icon(td.id, active_bcol), make_rect(p.X + 5, p.Y + 5, node_w - 10, node_h - 10), tint);
+
+        // Level lock badge if player level is below minimum
+        if (!lvl_met && cur == 0) {
+            char lb[16];
+            snprintf(lb, sizeof(lb), "Ур.%d", td.min_level);
+            const irr::core::recti lbox(p.X - 2, p.Y - 2, p.X + 32, p.Y + 13);
+            draw_panel(lbox, color_f(0.16f, 0.05f, 0.06f, 0.96f), color_f(0.82f, 0.28f, 0.28f), 1);
+            draw_text(m_font_11, lb, lbox, color_f(0.98f, 0.70f, 0.68f), true, true);
+        }
 
         // Rank badge
         char rb[16];
         snprintf(rb, sizeof(rb), "%d/%d", cur, td.max_rank);
-        const irr::core::recti rbox(p.X + node_w - 30, p.Y + node_h - 16, p.X + node_w + 2, p.Y + node_h + 2);
-        draw_panel(rbox, color_f(0.03f, 0.04f, 0.07f, 0.96f), bd, 1);
+        const irr::core::recti rbox(p.X + node_w - 30, p.Y + node_h - 15, p.X + node_w + 3, p.Y + node_h + 3);
+        draw_panel(rbox, color_f(0.03f, 0.04f, 0.07f, 0.98f), bd, 1);
         draw_text(m_font_11, rb, rbox, (cur >= td.max_rank) ? color_f(0.99f, 0.85f, 0.35f) : (can_learn ? color_f(0.32f, 0.96f, 0.56f) : color_f(0.86f, 0.90f, 0.94f)), true, true);
 
-        // Caption below
+        // Caption pill below node
+        const irr::core::recti cap_bg(p.X - 42, p.Y + node_h + 4, node_w + 84, 17);
+        draw_panel(cap_bg, color_f(0.03f, 0.04f, 0.08f, 0.78f),
+                   is_sel ? active_bcol : color_f(0.22f, 0.26f, 0.34f, 0.55f), 1);
         const irr::video::SColor cap_c = (cur >= td.max_rank) ? color_f(0.98f, 0.86f, 0.44f)
-            : (can_learn ? color_f(0.38f, 0.96f, 0.58f) : ((cur > 0) ? color_f(0.88f, 0.92f, 0.96f) : color_f(0.62f, 0.68f, 0.76f)));
-        draw_text(m_font_11, td.name, make_rect(p.X - 36, p.Y + node_h + 3, node_w + 72, 18), cap_c, true, true);
+            : (can_learn ? color_f(0.38f, 0.96f, 0.58f) : ((cur > 0) ? color_f(0.88f, 0.92f, 0.96f) : color_f(0.66f, 0.72f, 0.80f)));
+        draw_text(m_font_11, td.name, cap_bg, cap_c, true, true);
 
         const std::string tid = td.id;
         m_click_zones.push_back(ClickZone{
@@ -1758,7 +1834,7 @@ void GameHUD::render_modal_talents(int sw, int sh) {
         });
     }
 
-    // Persistent description panel: descriptions remain visible even when the cursor leaves a node.
+    // Persistent description panel with branch accent bar
     const TalentDef* selected_talent = nullptr;
     for (const auto& td : defs) {
         if (td.branch != active_branch) continue;
@@ -1766,23 +1842,34 @@ void GameHUD::render_modal_talents(int sw, int sh) {
         if (!selected_talent) selected_talent = &td;
     }
     if (selected_talent) {
-        const irr::core::recti info(canvas.UpperLeftCorner.X + 8, canvas.LowerRightCorner.Y - 78,
+        const irr::core::recti info(canvas.UpperLeftCorner.X + 8, canvas.LowerRightCorner.Y - 82,
                                     canvas.LowerRightCorner.X - 8, canvas.LowerRightCorner.Y - 8);
-        draw_panel(info, color_f(0.06f, 0.09f, 0.14f, 0.98f), color_f(0.52f, 0.62f, 0.74f), 1);
-        draw_text(m_font_11, selected_talent->name, make_rect(info.UpperLeftCorner.X + 8, info.UpperLeftCorner.Y + 5, info.getWidth() - 16, 16), color_f(0.99f, 0.84f, 0.38f));
+        draw_panel(info, color_f(0.055f, 0.085f, 0.135f, 0.98f), active_bcol, 1);
+        draw_panel(make_rect(info.UpperLeftCorner.X + 2, info.UpperLeftCorner.Y + 2, 4, info.getHeight() - 4),
+                   active_bcol, active_bcol, 0);
+
+        const int sel_rank = ranks.count(selected_talent->id) ? ranks.at(selected_talent->id) : 0;
+        char title_r[128];
+        snprintf(title_r, sizeof(title_r), "%s  [%d/%d · Мин. ур. %d]",
+                 selected_talent->name.c_str(), sel_rank, selected_talent->max_rank, selected_talent->min_level);
+        draw_text(m_font_11, title_r, make_rect(info.UpperLeftCorner.X + 12, info.UpperLeftCorner.Y + 5, info.getWidth() - 20, 16),
+                  color_f(0.99f, 0.85f, 0.40f));
+
         std::string desc = selected_talent->desc;
         if (desc.size() > 100) {
             size_t cut = desc.rfind(' ', 100);
             if (cut == std::string::npos || cut < 55) cut = 100;
             desc.insert(cut, "\n");
         }
-        draw_text(m_font_11, desc, make_rect(info.UpperLeftCorner.X + 8, info.UpperLeftCorner.Y + 23, info.getWidth() - 16, 30), color_f(0.86f, 0.90f, 0.96f));
+        draw_text(m_font_11, desc, make_rect(info.UpperLeftCorner.X + 12, info.UpperLeftCorner.Y + 24, info.getWidth() - 20, 32),
+                  color_f(0.86f, 0.90f, 0.96f));
         draw_text(m_font_11, "Эффект за ранг: " + selected_talent->per_rank,
-                  make_rect(info.UpperLeftCorner.X + 8, info.LowerRightCorner.Y - 17, info.getWidth() - 16, 14), color_f(0.34f, 0.92f, 0.56f));
+                  make_rect(info.UpperLeftCorner.X + 12, info.LowerRightCorner.Y - 18, info.getWidth() - 20, 14),
+                  color_f(0.34f, 0.92f, 0.56f));
     }
 
     // Footer bar
-    const int fy = y0 + h - 44;
+    const int fy = y0 + h - 46;
     const int respec_c = m_world->get_respec_cost();
     std::string rtxt = "Сбросить";
     if (respec_c > 0) {
@@ -1790,15 +1877,15 @@ void GameHUD::render_modal_talents(int sw, int sh) {
         snprintf(rb, sizeof(rb), "Сбросить (%d зол.)", respec_c);
         rtxt = rb;
     }
-    make_button(make_rect(x0 + 14, fy, 165, 30), rtxt, color_f(0.76f, 0.28f, 0.22f),
+    make_button(make_rect(x0 + 14, fy, 170, 32), rtxt, color_f(0.76f, 0.28f, 0.22f),
                 [this]() { m_world->respec_talents(); });
 
     char pstr[96];
     snprintf(pstr, sizeof(pstr), "Очков талантов: %d · Армия: %d/%d (Ур. %d)",
                   pts, m_world->get_army_count(), m_world->compute_squad_caps().total, plvl);
-    draw_text(m_font_14, pstr, make_rect(x0 + 185, fy, w - 325, 30), color_f(0.99f, 0.85f, 0.36f), true, true);
+    draw_text(m_font_14, pstr, make_rect(x0 + 190, fy, w - 336, 32), color_f(0.99f, 0.85f, 0.36f), true, true);
 
-    make_button(make_rect(x0 + w - 134, fy, 120, 30), "Принять", color_f(0.86f, 0.66f, 0.24f),
+    make_button(make_rect(x0 + w - 138, fy, 124, 32), "Принять", color_f(0.86f, 0.66f, 0.24f),
                 [this]() { m_modal = HudModal::None; });
 }
 
@@ -2185,7 +2272,8 @@ void GameHUD::render_modal_settings(int sw, int sh) {
             {"birb", "Зона 1 · Птица"}, {"mushroom_king", "Зона 1 · Король грибов"},
             {"cactoro", "Зона 2 · Какторо"}, {"tribal", "Зоны 2–3 · Племенной воин"},
             {"dino", "Зона 3 · Динозавр"}, {"orc", "Зоны 3–4 · Орк"},
-            {"orc_skull", "Зона 3 · Орк-череп"}, {"yeti", "Зоны 5–6 · Йети"},
+            {"orc_skull", "Зона 3 · Орк-череп"}, {"monkroose", "Зона 3 · Монкруз"},
+            {"yeti", "Зоны 5–6 · Йети"},
             {"blue_demon", "Зоны 5–6 · Синий демон"}, {"ninja", "Зоны 4–5 · Ниндзя"},
             {"alien", "Зона 4 · Пришелец"}, {"demon", "Зоны 4–5 · Демон"},
             {"fish", "Зоны 2–6 · Рыба"},
@@ -2193,20 +2281,21 @@ void GameHUD::render_modal_settings(int sw, int sh) {
             {"boss_demon", "Босс 3 · Демон"}, {"boss_yeti", "Босс 4 · Йети"},
             {"boss_blue_demon", "Босс 5 · Синий демон"}, {"boss_orc", "Босс 6 · Орк"}
         };
-        m_model_setting_index = clamp_i(m_model_setting_index, 0, static_cast<int>(model_entries.size()) - 1);
+        m_model_entry_count = static_cast<int>(model_entries.size());
+        m_model_setting_index = clamp_i(m_model_setting_index, 0, m_model_entry_count - 1);
         const int list_x = body.UpperLeftCorner.X + 10;
         const int list_y = body.UpperLeftCorner.Y + 12;
-        const int list_w = 190;
+        const int list_w = 192;
         const int row_h = 34;
-        const int visible_rows = 8;
-        m_model_scroll_row = clamp_i(m_model_scroll_row, 0, std::max(0, static_cast<int>(model_entries.size()) - visible_rows));
+        const int visible_rows = 10;
+        m_model_scroll_row = clamp_i(m_model_scroll_row, 0, std::max(0, m_model_entry_count - visible_rows));
         if (m_model_setting_index < m_model_scroll_row) m_model_scroll_row = m_model_setting_index;
         if (m_model_setting_index >= m_model_scroll_row + visible_rows) m_model_scroll_row = m_model_setting_index - visible_rows + 1;
         m_model_list_rect = make_rect(list_x, list_y, list_w, visible_rows * row_h);
         draw_panel(m_model_list_rect, color_f(0.025f, 0.04f, 0.07f, 0.98f), color_f(0.42f, 0.50f, 0.62f), 1);
         for (int row = 0; row < visible_rows; ++row) {
             const int idx = m_model_scroll_row + row;
-            if (idx >= static_cast<int>(model_entries.size())) break;
+            if (idx >= m_model_entry_count) break;
             const auto& entry = model_entries[static_cast<size_t>(idx)];
             const irr::core::recti rr(list_x + 3, list_y + row * row_h + 2, list_x + list_w - 3, list_y + (row + 1) * row_h - 1);
             const bool selected_row = idx == m_model_setting_index;
@@ -2215,27 +2304,93 @@ void GameHUD::render_modal_settings(int sw, int sh) {
                       selected_row ? color_f(0.99f, 0.90f, 0.56f) : color_f(0.82f, 0.88f, 0.94f), false, true);
             m_click_zones.push_back(ClickZone{rr, [this, idx]() { m_model_setting_index = idx; }, nullptr, nullptr});
         }
+        make_button(make_rect(list_x, list_y + visible_rows * row_h + 6, 92, 26), "Вверх", color_f(0.40f, 0.50f, 0.62f),
+                    [this]() {
+                        m_model_setting_index = clamp_i(m_model_setting_index - 1, 0, m_model_entry_count - 1);
+                    }, m_font_11);
+        make_button(make_rect(list_x + 100, list_y + visible_rows * row_h + 6, 92, 26), "Вниз", color_f(0.40f, 0.50f, 0.62f),
+                    [this]() {
+                        m_model_setting_index = clamp_i(m_model_setting_index + 1, 0, m_model_entry_count - 1);
+                    }, m_font_11);
+
         const int control_x = body.UpperLeftCorner.X + 214;
-        const int control_w = body.LowerRightCorner.X - control_x - 12;
+        const int control_w = body.LowerRightCorner.X - control_x - 10;
+        const int by = body.UpperLeftCorner.Y;
         const auto& selected = model_entries[static_cast<size_t>(m_model_setting_index)];
         const ModelAdjustment adj = m_world->get_model_adjustment(selected.first);
-        draw_text(m_font_14, "Выбрано: " + selected.second, make_rect(control_x, body.UpperLeftCorner.Y + 12, control_w, 28), color_f(0.92f, 0.84f, 0.54f));
-        draw_text(m_font_11, "Размер модели: " + std::to_string(static_cast<int>(std::lround(adj.scale * 100.0f))) + "%",
-                  make_rect(control_x, body.UpperLeftCorner.Y + 60, control_w, 22), color_f(0.86f, 0.90f, 0.96f));
-        make_button(make_rect(control_x, body.UpperLeftCorner.Y + 88, 82, 32), "− 0.10", color_f(0.36f, 0.48f, 0.62f),
-                    [this, id = selected.first, adj]() { m_world->set_model_adjustment(id, adj.scale - 0.10f, adj.ground_offset); }, m_font_11);
-        make_button(make_rect(control_x + 90, body.UpperLeftCorner.Y + 88, 82, 32), "+ 0.10", color_f(0.22f, 0.74f, 0.97f),
-                    [this, id = selected.first, adj]() { m_world->set_model_adjustment(id, adj.scale + 0.10f, adj.ground_offset); }, m_font_11);
-        draw_text(m_font_11, "Привязка к земле: " + std::to_string(adj.ground_offset) + " м",
-                  make_rect(control_x, body.UpperLeftCorner.Y + 140, control_w, 22), color_f(0.86f, 0.90f, 0.96f));
-        make_button(make_rect(control_x, body.UpperLeftCorner.Y + 168, 82, 32), "− 0.05", color_f(0.36f, 0.48f, 0.62f),
-                    [this, id = selected.first, adj]() { m_world->set_model_adjustment(id, adj.scale, adj.ground_offset - 0.05f); }, m_font_11);
-        make_button(make_rect(control_x + 90, body.UpperLeftCorner.Y + 168, 82, 32), "+ 0.05", color_f(0.22f, 0.74f, 0.97f),
-                    [this, id = selected.first, adj]() { m_world->set_model_adjustment(id, adj.scale, adj.ground_offset + 0.05f); }, m_font_11);
-        make_button(make_rect(body.UpperLeftCorner.X + 214, body.LowerRightCorner.Y - 48, 164, 32), "Сбросить настройки", color_f(0.82f, 0.64f, 0.25f),
-                    [this, id = selected.first]() { m_world->set_model_adjustment(id, 1.0f, 0.0f); }, m_font_11);
+        draw_text(m_font_14, "Выбрано: " + selected.second, make_rect(control_x, by + 10, control_w, 24), color_f(0.96f, 0.86f, 0.48f));
+
+        char off_buf[32];
+        snprintf(off_buf, sizeof(off_buf), "%.2f м", adj.ground_offset);
+        draw_text(m_font_11, "Размер: " + std::to_string(static_cast<int>(std::lround(adj.scale * 100.0f))) + "%",
+                  make_rect(control_x, by + 40, 180, 20), color_f(0.86f, 0.90f, 0.96f));
+        make_button(make_rect(control_x, by + 62, 76, 28), "− 0.10", color_f(0.36f, 0.48f, 0.62f),
+                    [this, id = selected.first, adj]() {
+                        ModelAdjustment n = adj; n.scale -= 0.10f; m_world->set_model_adjustment(id, n);
+                    }, m_font_11);
+        make_button(make_rect(control_x + 82, by + 62, 76, 28), "+ 0.10", color_f(0.22f, 0.74f, 0.97f),
+                    [this, id = selected.first, adj]() {
+                        ModelAdjustment n = adj; n.scale += 0.10f; m_world->set_model_adjustment(id, n);
+                    }, m_font_11);
+
+        draw_text(m_font_11, std::string("Высота от земли: ") + off_buf,
+                  make_rect(control_x + 196, by + 40, control_w - 196, 20), color_f(0.86f, 0.90f, 0.96f));
+        make_button(make_rect(control_x + 196, by + 62, 76, 28), "− 0.05", color_f(0.36f, 0.48f, 0.62f),
+                    [this, id = selected.first, adj]() {
+                        ModelAdjustment n = adj; n.ground_offset -= 0.05f; m_world->set_model_adjustment(id, n);
+                    }, m_font_11);
+        make_button(make_rect(control_x + 278, by + 62, 76, 28), "+ 0.05", color_f(0.22f, 0.74f, 0.97f),
+                    [this, id = selected.first, adj]() {
+                        ModelAdjustment n = adj; n.ground_offset += 0.05f; m_world->set_model_adjustment(id, n);
+                    }, m_font_11);
+
+        // 360-degree per-axis orientation controls
+        draw_text(m_font_11, "Ориентация модели 360° (наклон, поворот, переворот):",
+                  make_rect(control_x, by + 100, control_w, 20), color_f(0.95f, 0.82f, 0.44f));
+
+        auto rot_row = [&](int ry, const char* label, float cur_deg, auto setter) {
+            char lbuf[48];
+            snprintf(lbuf, sizeof(lbuf), "%s: %d°", label, static_cast<int>(std::lround(cur_deg)));
+            draw_text(m_font_11, lbuf, make_rect(control_x, ry + 4, 118, 22), color_f(0.86f, 0.90f, 0.96f));
+            const float deltas[5] = {-90.0f, -15.0f, 15.0f, 90.0f, 180.0f};
+            const char* caps[5] = {"-90°", "-15°", "+15°", "+90°", "180°"};
+            const irr::video::SColor cols[5] = {
+                color_f(0.36f, 0.48f, 0.62f), color_f(0.36f, 0.48f, 0.62f),
+                color_f(0.22f, 0.74f, 0.97f), color_f(0.22f, 0.74f, 0.97f),
+                color_f(0.86f, 0.66f, 0.24f)
+            };
+            for (int k = 0; k < 5; ++k) {
+                const float d = deltas[k];
+                make_button(make_rect(control_x + 122 + k * 56, ry, 52, 28), caps[k], cols[k],
+                            [setter, d]() { setter(d); }, m_font_11);
+            }
+        };
+
+        rot_row(by + 124, "Наклон X", adj.rot_x_deg, [this, id = selected.first, adj](float d) {
+            ModelAdjustment n = adj; n.rot_x_deg += d; m_world->set_model_adjustment(id, n);
+        });
+        rot_row(by + 158, "Поворот Y", adj.rot_y_deg, [this, id = selected.first, adj](float d) {
+            ModelAdjustment n = adj; n.rot_y_deg += d; m_world->set_model_adjustment(id, n);
+        });
+        rot_row(by + 192, "Крен Z", adj.rot_z_deg, [this, id = selected.first, adj](float d) {
+            ModelAdjustment n = adj; n.rot_z_deg += d; m_world->set_model_adjustment(id, n);
+        });
+
+        draw_text(m_font_11, "Углы, масштаб и высота сохраняются в model_settings.ini.\nПоворот 180° по X или Z переворачивает модель (ноги/голова).\nСвои модели (.fbx/.gltf/.glb) сохраняются в model_paths.ini.",
+                  make_rect(control_x, by + 234, control_w, 54), color_f(0.70f, 0.78f, 0.88f));
+
+        make_button(make_rect(control_x, body.LowerRightCorner.Y - 82, 168, 30), "Сбросить углы (0°)", color_f(0.44f, 0.58f, 0.74f),
+                    [this, id = selected.first, adj]() {
+                        ModelAdjustment n = adj;
+                        n.rot_x_deg = 0.0f; n.rot_y_deg = 0.0f; n.rot_z_deg = 0.0f;
+                        m_world->set_model_adjustment(id, n);
+                    }, m_font_11);
+        make_button(make_rect(control_x + 178, body.LowerRightCorner.Y - 82, 168, 30), "Сбросить всё", color_f(0.82f, 0.64f, 0.25f),
+                    [this, id = selected.first]() {
+                        m_world->set_model_adjustment(id, ModelAdjustment{1.0f, 0.0f, 0.0f, 0.0f, 0.0f});
+                    }, m_font_11);
 #ifdef _WIN32
-        make_button(make_rect(body.UpperLeftCorner.X + 386, body.LowerRightCorner.Y - 48, 186, 32), "Выбрать файл модели…", color_f(0.22f, 0.74f, 0.97f),
+        make_button(make_rect(control_x, body.LowerRightCorner.Y - 44, 220, 32), "Выбрать файл модели…", color_f(0.22f, 0.74f, 0.97f),
                     [this, id = selected.first]() {
                         wchar_t file_name[MAX_PATH] = {};
                         OPENFILENAMEW ofn{};
@@ -2258,8 +2413,6 @@ void GameHUD::render_modal_settings(int sw, int sh) {
                         }
                     }, m_font_11);
 #endif
-        draw_text(m_font_11, "Масштаб и привязка сохраняются в model_settings.ini. Свои FBX/GLTF/GLB — в model_paths.ini.\nНовый файл заменяет выбранный тип модели во всех местах, где он используется.",
-                  make_rect(body.UpperLeftCorner.X + 214, body.LowerRightCorner.Y - 100, 356, 48), color_f(0.70f, 0.78f, 0.88f));
     } else {
         const int bx = body.UpperLeftCorner.X + 12;
         const int by = body.UpperLeftCorner.Y;
@@ -2473,9 +2626,12 @@ void GameHUD::toggle_modal(HudModal target) {
 }
 
 void GameHUD::release_mouse_look() {
-    if (m_world && m_world->is_mouse_look()) {
-        m_world->set_mouse_look(false);
+    if (m_world) {
+        if (m_world->is_mouse_look()) m_world->set_mouse_look(false);
+        if (m_world->is_orbit_look()) m_world->set_orbit_look(false);
     }
+    m_left_drag_look = false;
+    m_left_drag_pending = false;
     if (m_device) {
         if (irr::gui::ICursorControl* cc = m_device->getCursorControl()) {
             cc->setVisible(true);
@@ -2486,6 +2642,25 @@ void GameHUD::release_mouse_look() {
 void GameHUD::start_mouse_look() {
     if (!m_world || is_ui_blocking_world()) return;
     m_world->set_mouse_look(true);
+    if (m_device) {
+        if (irr::gui::ICursorControl* cc = m_device->getCursorControl()) {
+            cc->setVisible(false);
+        }
+    }
+    const irr::core::dimension2du ssz = m_driver ? m_driver->getScreenSize() : irr::core::dimension2du(1280, 720);
+    m_warp_x = static_cast<int>(ssz.Width / 2);
+    m_warp_y = static_cast<int>(ssz.Height / 2);
+    m_last_mouse_x = m_warp_x;
+    m_last_mouse_y = m_warp_y;
+    if (m_device && m_device->getCursorControl()) {
+        m_ignore_next_warp = true;
+        m_device->getCursorControl()->setPosition(m_warp_x, m_warp_y);
+    }
+}
+
+void GameHUD::start_orbit_look() {
+    if (!m_world || is_ui_blocking_world()) return;
+    m_world->set_orbit_look(true);
     if (m_device) {
         if (irr::gui::ICursorControl* cc = m_device->getCursorControl()) {
             cc->setVisible(false);
@@ -2540,8 +2715,8 @@ bool GameHUD::OnEvent(const irr::SEvent& event) {
             } else if (m_modal == HudModal::Shop && pt_in_rect(m_mouse_x, m_mouse_y, m_shop_scroll_rect)) {
                 m_shop_scroll_row = std::max(0, m_shop_scroll_row + (m.Wheel < 0.0f ? 1 : -1));
             } else if (m_modal == HudModal::Settings && m_settings_tab == 3 && pt_in_rect(m_mouse_x, m_mouse_y, m_model_list_rect)) {
-                const int count = 26;
-                m_model_scroll_row = clamp_i(m_model_scroll_row + (m.Wheel < 0.0f ? 1 : -1), 0, count - 8);
+                const int count = std::max(1, m_model_entry_count);
+                m_model_scroll_row = clamp_i(m_model_scroll_row + (m.Wheel < 0.0f ? 1 : -1), 0, std::max(0, count - 10));
                 m_model_setting_index = clamp_i(m_model_setting_index + (m.Wheel < 0.0f ? 1 : -1), 0, count - 1);
             } else if (m_world && !is_ui_blocking_world()) {
                 m_world->on_mouse_wheel(m.Wheel);
@@ -2560,10 +2735,10 @@ void GameHUD::handle_mouse_move(int x, int y) {
         std::hypot(static_cast<float>(x - m_left_press_x), static_cast<float>(y - m_left_press_y)) >= 5.0f) {
         m_left_drag_pending = false;
         m_left_drag_look = true;
-        start_mouse_look();
+        start_orbit_look();
     }
 
-    if (m_world && m_world->is_mouse_look()) {
+    if (m_world && (m_world->is_mouse_look() || m_world->is_orbit_look())) {
         if (m_ignore_next_warp && x == m_warp_x && y == m_warp_y) {
             m_ignore_next_warp = false;
             m_last_mouse_x = x;
@@ -2752,7 +2927,10 @@ bool GameHUD::handle_mouse_press(int x, int y, bool is_rmb) {
 
 bool GameHUD::handle_mouse_release(int x, int y, bool is_rmb) {
     if (is_rmb) {
-        release_mouse_look();
+        if (m_world && m_world->is_mouse_look()) m_world->set_mouse_look(false);
+        if (!m_left_drag_look && m_device) {
+            if (irr::gui::ICursorControl* cc = m_device->getCursorControl()) cc->setVisible(true);
+        }
         return false;
     }
     if (m_dragging_xp_slider) {
@@ -2770,7 +2948,10 @@ bool GameHUD::handle_mouse_release(int x, int y, bool is_rmb) {
     if (m_left_drag_look) {
         m_left_drag_look = false;
         m_left_drag_pending = false;
-        release_mouse_look();
+        if (m_world && m_world->is_orbit_look()) m_world->set_orbit_look(false);
+        if (!m_rmb_down && m_device) {
+            if (irr::gui::ICursorControl* cc = m_device->getCursorControl()) cc->setVisible(true);
+        }
         return true;
     }
     if (m_left_drag_pending) {

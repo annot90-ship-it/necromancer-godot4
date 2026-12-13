@@ -207,6 +207,9 @@ struct SquadCaps {
 struct ModelAdjustment {
     float scale = 1.0f;
     float ground_offset = 0.0f;
+    float rot_x_deg = 0.0f;
+    float rot_y_deg = 0.0f;
+    float rot_z_deg = 0.0f;
 };
 
 class GameWorld {
@@ -223,6 +226,8 @@ public:
     // Mouse / camera controls
     void set_mouse_look(bool active);
     bool is_mouse_look() const { return m_mouse_look; }
+    void set_orbit_look(bool active);
+    bool is_orbit_look() const { return m_orbit_look; }
     void on_mouse_delta(float dx, float dy);
     void on_mouse_wheel(float wheel_delta);
     void handle_world_left_click(int screen_x, int screen_y);
@@ -251,11 +256,14 @@ public:
 
     void apply_graphics_settings(float render_dist, bool shadows_on, int fps_limit);
     ModelAdjustment get_model_adjustment(const std::string& model_id) const;
-    void set_model_adjustment(const std::string& model_id, float scale, float ground_offset);
+    void set_model_adjustment(const std::string& model_id, const ModelAdjustment& next);
     bool replace_model_file(const std::string& model_id, const std::string& path);
 
     // Separate RTT render for Character Paperdoll (only drawn when Character window is open)
     irr::video::ITexture* render_character_preview(float spin_yaw_deg, float delta);
+    // Static cached 3D photo portraits for unit frames
+    irr::video::ITexture* get_player_portrait_tex();
+    irr::video::ITexture* get_monster_portrait_tex(const std::string& variant_id, bool is_boss);
 
     // Accessors for HUD
     float get_hp() const { return m_hp; }
@@ -429,6 +437,7 @@ private:
     float m_landing_squash = 0.0f;
     float m_water_ripple_timer = 0.0f;
     bool m_mouse_look = false;
+    bool m_orbit_look = false;
     float m_cam_yaw = PI_F; // Look outward along +Z toward Zone 1 at start
     float m_cam_pitch = -0.32f;
     float m_target_zoom = 11.5f;
@@ -528,12 +537,24 @@ private:
     irr::scene::ISceneNode* m_portal_field_root = nullptr;
     irr::scene::ISceneNode* m_portal_sanctuary_root = nullptr;
 
-    // RTT Paperdoll scene
+    // RTT Paperdoll & Static Portrait scenes
+    irr::video::ITexture* capture_static_portrait(const SkinnedModelAsset& asset,
+                                                  const ModelAdjustment& adj,
+                                                  const std::string& tex_name,
+                                                  irr::video::SColor bg_col,
+                                                  irr::video::ITexture* existing_tex);
     irr::video::ITexture* m_rtt_tex = nullptr;
     irr::scene::ISceneManager* m_rtt_smgr = nullptr;
     irr::scene::IAnimatedMeshSceneNode* m_rtt_necro = nullptr;
     irr::scene::ICameraSceneNode* m_rtt_cam = nullptr;
     float m_rtt_approve_timer = 0.0f;
+
+    irr::scene::ISceneManager* m_portrait_smgr = nullptr;
+    irr::scene::ICameraSceneNode* m_portrait_cam = nullptr;
+    irr::video::ITexture* m_player_portrait_tex = nullptr;
+    bool m_player_portrait_dirty = true;
+    std::unordered_map<std::string, irr::video::ITexture*> m_monster_portrait_cache;
+    std::unordered_map<std::string, bool> m_monster_portrait_dirty;
 };
 
 } // namespace necro

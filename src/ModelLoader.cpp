@@ -94,33 +94,54 @@ irr::core::matrix4 make_lh_trs_matrix(const irr::core::vector3df& pos,
     return m_t * m_r * m_s;
 }
 
-void compute_skinned_bounds(irr::scene::ISkinnedMesh* mesh, float& out_min_y, float& out_height) {
+void compute_skinned_bounds(irr::scene::ISkinnedMesh* mesh,
+                            const std::unordered_map<std::string, AnimClipRange>& clips,
+                            float& out_min_y,
+                            float& out_height,
+                            irr::core::aabbox3df& out_bounds) {
     if (!mesh) {
         out_min_y = 0.0f;
         out_height = 1.5f;
+        out_bounds = irr::core::aabbox3df(-0.5f, 0.0f, -0.5f, 0.5f, 1.5f, 0.5f);
         return;
     }
-    mesh->animateMesh(0.0f, 1.0f);
+    float eval_frame = 0.0f;
+    const auto idle_it = clips.find("idle");
+    if (idle_it != clips.end() && idle_it->second.valid) {
+        eval_frame = idle_it->second.start_frame;
+    }
+    mesh->animateMesh(eval_frame, 1.0f);
     mesh->skinMesh();
-    float min_y = 999999.0f;
-    float max_y = -999999.0f;
-    const irr::u32 buf_cnt = mesh->getMeshBufferCount();
+
+    irr::core::aabbox3df box;
+    bool any_vert = false;
+    auto& skin_bufs = mesh->getMeshBuffers();
+    const irr::u32 buf_cnt = skin_bufs.size();
     for (irr::u32 b = 0; b < buf_cnt; ++b) {
-        irr::scene::IMeshBuffer* mb = mesh->getMeshBuffer(b);
-        if (!mb) continue;
-        const irr::u32 vcnt = mb->getVertexCount();
+        irr::scene::SSkinMeshBuffer* sb = skin_bufs[b];
+        if (!sb) continue;
+        const bool has_xform = !sb->Transformation.isIdentity();
+        const irr::u32 vcnt = sb->getVertexCount();
         for (irr::u32 v = 0; v < vcnt; ++v) {
-            const float y = mb->getPosition(v).Y;
-            if (y < min_y) min_y = y;
-            if (y > max_y) max_y = y;
+            irr::core::vector3df p = sb->getPosition(v);
+            if (has_xform) sb->Transformation.transformVect(p);
+            if (!any_vert) {
+                box.reset(p);
+                any_vert = true;
+            } else {
+                box.addInternalPoint(p);
+            }
         }
     }
-    if (max_y > min_y) {
-        out_min_y = min_y;
-        out_height = std::max(0.05f, max_y - min_y);
+    if (any_vert && box.MaxEdge.Y > box.MinEdge.Y) {
+        out_bounds = box;
+        out_min_y = box.MinEdge.Y;
+        out_height = std::max(0.05f, box.MaxEdge.Y - box.MinEdge.Y);
+        mesh->setBoundingBox(out_bounds);
     } else {
         out_min_y = 0.0f;
         out_height = 1.5f;
+        out_bounds = irr::core::aabbox3df(-0.5f, 0.0f, -0.5f, 0.5f, 1.5f, 0.5f);
     }
 }
 
@@ -389,6 +410,39 @@ SkinnedModelAsset ModelLoader::load_skinned_gltf(const std::string& path, const 
         bind_trs[i] = trs;
     }
 
+    // Extract glTF skin inverseBindMatrices (converted RH -> LH via F*M*F)
+    // so skinned meshes bound in T-pose deform cleanly into authored animations.
+    std::vector<irr::core::matrix4> custom_ibm_lh(data->nodes_count);
+    std::vector<bool> has_custom_ibm(data->nodes_count, false);
+    std::vector<bool> node_has_ibm(data->nodes_count, false);
+    for (cgltf_size n_idx = 0; n_idx < data->nodes_count; ++n_idx) {
+        const cgltf_node& node = data->nodes[n_idx];
+        if (!node.skin || !node.skin->inverse_bind_matrices) continue;
+        const cgltf_accessor* ibm_acc = node.skin->inverse_bind_matrices;
+        if (ibm_acc->count < node.skin->joints_count) continue;
+        node_has_ibm[n_idx] = true;
+        for (cgltf_size j = 0; j < node.skin->joints_count; ++j) {
+            const cgltf_node* jnode = node.skin->joints[j];
+            if (!jnode) continue;
+            const cgltf_size j_idx = static_cast<cgltf_size>(jnode - data->nodes);
+            if (j_idx >= data->nodes_count || has_custom_ibm[j_idx]) continue;
+            cgltf_float raw_m[16]{};
+            if (!cgltf_accessor_read_float(ibm_acc, j, raw_m, 16)) continue;
+            irr::core::matrix4 ibm_lh;
+            for (int c = 0; c < 4; ++c) {
+                for (int r = 0; r < 4; ++r) {
+                    const float sign = ((r == 2) != (c == 2)) ? -1.0f : 1.0f;
+                    ibm_lh[c * 4 + r] = raw_m[c * 4 + r] * sign;
+                }
+            }
+            custom_ibm_lh[j_idx] = ibm_lh;
+            has_custom_ibm[j_idx] = true;
+            if (node_joints[j_idx]) {
+                node_joints[j_idx]->GlobalInversedMatrix = ibm_lh;
+            }
+        }
+    }
+
     // Build mesh buffers from mesh nodes
     for (cgltf_size n_idx = 0; n_idx < data->nodes_count; ++n_idx) {
         const cgltf_node& node = data->nodes[n_idx];
@@ -397,7 +451,8 @@ SkinnedModelAsset ModelLoader::load_skinned_gltf(const std::string& path, const 
         irr::core::matrix4 node_world_lh;
         irr::core::matrix4 node_world_norm_lh;
         const bool is_skinned = (node.skin != nullptr);
-        if (is_skinned) {
+        const bool apply_node_world = (is_skinned && !node_has_ibm[n_idx]);
+        if (apply_node_world) {
             cgltf_float wm[16];
             cgltf_node_transform_world(&node, wm);
             for (int c = 0; c < 4; ++c) {
@@ -467,7 +522,7 @@ SkinnedModelAsset ModelLoader::load_skinned_gltf(const std::string& path, const 
 
                 irr::core::vector3df pos(p[0], p[1], -p[2]);
                 irr::core::vector3df nrm(n[0], n[1], -n[2]);
-                if (is_skinned) {
+                if (apply_node_world) {
                     node_world_lh.transformVect(pos);
                     node_world_norm_lh.transformVect(nrm);
                 }
@@ -569,7 +624,7 @@ SkinnedModelAsset ModelLoader::load_skinned_gltf(const std::string& path, const 
         }
 
         const float clip_start = cursor_frame;
-        const float span_frames = std::max(1.0f, std::ceil(max_t * ANIM_FPS));
+        const float span_frames = std::max(2.0f, std::ceil(max_t * ANIM_FPS));
         const float clip_end = clip_start + span_frames;
 
         for (cgltf_size c = 0; c < anim->channels_count; ++c) {
@@ -580,40 +635,87 @@ SkinnedModelAsset ModelLoader::load_skinned_gltf(const std::string& path, const 
             irr::scene::ISkinnedMesh::SJoint* jnt = node_joints[n_idx];
 
             const cgltf_size kcnt = ch.sampler->input->count;
+            if (kcnt == 0) continue;
             const bool is_cubic = (ch.sampler->interpolation == cgltf_interpolation_type_cubic_spline);
+
+            float prev_f = -1.0f;
+            float first_f = -1.0f;
+            float last_f = -1.0f;
+            irr::core::vector3df first_pos, last_pos;
+            irr::core::quaternion first_rot, last_rot;
+            irr::core::vector3df first_scl, last_scl;
+            bool wrote_key = false;
 
             for (cgltf_size k = 0; k < kcnt; ++k) {
                 cgltf_float t_sec = 0.0f;
                 cgltf_accessor_read_float(ch.sampler->input, k, &t_sec, 1);
-                const float f = clampf(clip_start + t_sec * ANIM_FPS, clip_start, clip_end);
+                float f = (max_t > 0.0001f)
+                    ? lerpf(clip_start, clip_end, clampf(t_sec / max_t, 0.0f, 1.0f))
+                    : clip_start;
+                if (prev_f >= 0.0f && f <= prev_f + 0.0005f) {
+                    if (k + 1 < kcnt) continue;
+                    f = std::max(clip_end, prev_f + 0.001f);
+                }
+                f = std::min(f, clip_end);
+                if (prev_f >= 0.0f && f <= prev_f + 0.0005f) continue;
+
                 const cgltf_size out_idx = is_cubic ? (k * 3 + 1) : k;
                 if (out_idx >= ch.sampler->output->count) continue;
 
                 if (ch.target_path == cgltf_animation_path_type_translation) {
                     cgltf_float v[3] = {0, 0, 0};
                     cgltf_accessor_read_float(ch.sampler->output, out_idx, v, 3);
-                    // Keep top-level character roots at their bind-pose height. Some exported
-                    // clips contain accidental vertical root motion that makes actors hover.
                     if (!ch.target_node->parent) v[1] = bind_trs[n_idx].pos.Y;
+                    const irr::core::vector3df val(v[0], v[1], -v[2]);
                     auto* pk = mesh->addPositionKey(jnt);
                     pk->frame = f;
-                    pk->position.set(v[0], v[1], -v[2]);
+                    pk->position = val;
+                    if (!wrote_key) { first_f = f; first_pos = val; }
+                    last_f = f; last_pos = val; wrote_key = true; prev_f = f;
                     has_pos[n_idx] = true;
                 } else if (ch.target_path == cgltf_animation_path_type_rotation) {
                     cgltf_float q[4] = {0, 0, 0, 1};
                     cgltf_accessor_read_float(ch.sampler->output, out_idx, q, 4);
+                    irr::core::quaternion val(q[0], q[1], -q[2], q[3]);
+                    val.normalize();
                     auto* rk = mesh->addRotationKey(jnt);
                     rk->frame = f;
-                    rk->rotation.set(q[0], q[1], -q[2], q[3]);
-                    rk->rotation.normalize();
+                    rk->rotation = val;
+                    if (!wrote_key) { first_f = f; first_rot = val; }
+                    last_f = f; last_rot = val; wrote_key = true; prev_f = f;
                     has_rot[n_idx] = true;
                 } else if (ch.target_path == cgltf_animation_path_type_scale) {
                     cgltf_float s[3] = {1, 1, 1};
                     cgltf_accessor_read_float(ch.sampler->output, out_idx, s, 3);
+                    const irr::core::vector3df val(s[0], s[1], s[2]);
                     auto* sk = mesh->addScaleKey(jnt);
                     sk->frame = f;
-                    sk->scale.set(s[0], s[1], s[2]);
+                    sk->scale = val;
+                    if (!wrote_key) { first_f = f; first_scl = val; }
+                    last_f = f; last_scl = val; wrote_key = true; prev_f = f;
                     has_scl[n_idx] = true;
+                }
+            }
+
+            // Ensure channel covers [clip_start, clip_end] without cross-clip blending
+            if (wrote_key) {
+                if (first_f > clip_start + 0.001f) {
+                    if (ch.target_path == cgltf_animation_path_type_translation) {
+                        auto* pk = mesh->addPositionKey(jnt); pk->frame = clip_start; pk->position = first_pos;
+                    } else if (ch.target_path == cgltf_animation_path_type_rotation) {
+                        auto* rk = mesh->addRotationKey(jnt); rk->frame = clip_start; rk->rotation = first_rot;
+                    } else if (ch.target_path == cgltf_animation_path_type_scale) {
+                        auto* sk = mesh->addScaleKey(jnt); sk->frame = clip_start; sk->scale = first_scl;
+                    }
+                }
+                if (last_f < clip_end - 0.001f) {
+                    if (ch.target_path == cgltf_animation_path_type_translation) {
+                        auto* pk = mesh->addPositionKey(jnt); pk->frame = clip_end; pk->position = last_pos;
+                    } else if (ch.target_path == cgltf_animation_path_type_rotation) {
+                        auto* rk = mesh->addRotationKey(jnt); rk->frame = clip_end; rk->rotation = last_rot;
+                    } else if (ch.target_path == cgltf_animation_path_type_scale) {
+                        auto* sk = mesh->addScaleKey(jnt); sk->frame = clip_end; sk->scale = last_scl;
+                    }
                 }
             }
         }
@@ -650,7 +752,14 @@ SkinnedModelAsset ModelLoader::load_skinned_gltf(const std::string& path, const 
     mesh->updateNormalsWhenAnimating(false);
     mesh->finalize();
 
-    compute_skinned_bounds(mesh, asset.min_y, asset.height);
+    // Restore custom inverse bind matrices after finalize(), which overwrites identity IBMs.
+    for (cgltf_size i = 0; i < data->nodes_count; ++i) {
+        if (has_custom_ibm[i] && node_joints[i]) {
+            node_joints[i]->GlobalInversedMatrix = custom_ibm_lh[i];
+        }
+    }
+
+    compute_skinned_bounds(mesh, asset.clips, asset.min_y, asset.height, asset.bounds);
     asset.mesh = mesh;
     asset.valid = (mesh->getMeshBufferCount() > 0);
     cgltf_free(data);
@@ -1008,7 +1117,7 @@ SkinnedModelAsset ModelLoader::load_skinned_fbx(const std::string& path, irr::vi
     mesh->updateNormalsWhenAnimating(false);
     mesh->finalize();
 
-    compute_skinned_bounds(mesh, asset.min_y, asset.height);
+    compute_skinned_bounds(mesh, asset.clips, asset.min_y, asset.height, asset.bounds);
     asset.mesh = mesh;
     asset.valid = (mesh->getMeshBufferCount() > 0);
     ufbx_free_scene(scene);

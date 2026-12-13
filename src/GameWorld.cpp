@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <cctype>
+#include <sstream>
 
 namespace necro {
 
@@ -19,7 +20,6 @@ constexpr float RUN_SPEED = 11.4f;
 constexpr float TURN_SPEED = 2.6f;
 constexpr float JUMP_VELOCITY = 8.2f;
 constexpr float GRAVITY = 28.0f;
-constexpr float CULL_DISTANCE_SQ = 1225.0f; // 35m
 
 float hash2_f(int ix, int iy) {
     uint32_t n = static_cast<uint32_t>(ix) * 374761393u + static_cast<uint32_t>(iy) * 668265263u;
@@ -49,14 +49,52 @@ float tile_value_noise(float fx, float fy, int period) {
     return lerpf(lerpf(n00, n10, sx), lerpf(n01, n11, sx), sy);
 }
 
-float model_x_rotation(const std::unordered_map<std::string, SkinnedModelAsset>& assets, const std::string& id) {
-    const auto it = assets.find(id);
-    return (it != assets.end() && it->second.flip_x_180) ? 180.0f : 0.0f;
+float wrap_deg_360(float deg) {
+    float r = std::fmod(deg, 360.0f);
+    if (r < 0.0f) r += 360.0f;
+    if (r >= 359.999f) r = 0.0f;
+    return r;
 }
 
-float model_ground_offset(const SkinnedModelAsset& asset, float scale) {
-    const float local_bottom = asset.flip_x_180 ? (asset.min_y + asset.height) : -asset.min_y;
-    return local_bottom * scale;
+float effective_ground_y(float x, float z) {
+    const float ty = WorldData::get_terrain_height(x, z);
+    const float r2 = x * x + z * z;
+    if (r2 <= SAFE_ZONE_RADIUS * SAFE_ZONE_RADIUS) {
+        const float sg = WorldData::get_terrain_height(0.0f, 0.0f);
+        if (r2 <= 4.55f * 4.55f) return std::max(ty, sg + 0.08f);
+        return std::max(ty, sg + 0.03f);
+    }
+    return ty;
+}
+
+irr::core::vector3df compose_model_rotation(float facing_yaw_deg,
+                                            const SkinnedModelAsset& asset,
+                                            const ModelAdjustment& adj,
+                                            float extra_pitch_deg = 0.0f,
+                                            float extra_roll_deg = 0.0f) {
+    const float rx = adj.rot_x_deg + (asset.flip_x_180 ? 180.0f : 0.0f);
+    const float ry = adj.rot_y_deg;
+    const float rz = adj.rot_z_deg;
+    if (std::fabs(rx) < 0.01f && std::fabs(rz) < 0.01f &&
+        std::fabs(extra_pitch_deg) < 0.01f && std::fabs(extra_roll_deg) < 0.01f) {
+        return irr::core::vector3df(0.0f, facing_yaw_deg + ry, 0.0f);
+    }
+    irr::core::matrix4 m_face, m_adj;
+    m_face.setRotationDegrees(irr::core::vector3df(extra_pitch_deg, facing_yaw_deg, extra_roll_deg));
+    m_adj.setRotationDegrees(irr::core::vector3df(rx, ry, rz));
+    return (m_face * m_adj).getRotationDegrees();
+}
+
+float model_ground_offset(const SkinnedModelAsset& asset, float scale, const ModelAdjustment& adj) {
+    const float rx = adj.rot_x_deg + (asset.flip_x_180 ? 180.0f : 0.0f);
+    if (std::fabs(rx) < 0.01f && std::fabs(adj.rot_z_deg) < 0.01f) {
+        return -asset.min_y * scale;
+    }
+    irr::core::matrix4 rm;
+    rm.setRotationDegrees(irr::core::vector3df(rx, adj.rot_y_deg, adj.rot_z_deg));
+    irr::core::aabbox3df rb = asset.bounds;
+    rm.transformBoxEx(rb);
+    return -rb.MinEdge.Y * scale;
 }
 
 float move_toward_f(float cur, float target, float max_delta) {
@@ -207,6 +245,10 @@ GameWorld::~GameWorld() {
         m_rtt_smgr->drop();
         m_rtt_smgr = nullptr;
     }
+    if (m_portrait_smgr) {
+        m_portrait_smgr->drop();
+        m_portrait_smgr = nullptr;
+    }
 }
 
 int64_t GameWorld::cell_key(float x, float z, float cell_size) {
@@ -233,10 +275,21 @@ void GameWorld::init() {
     }
     {
         std::ifstream settings("model_settings.ini");
-        std::string id;
-        float scale = 1.0f, offset = 0.0f;
-        while (settings >> id >> scale >> offset) {
-            m_model_adjustments[id] = {clampf(scale, 0.35f, 3.0f), clampf(offset, -2.0f, 2.0f)};
+        std::string line;
+        while (std::getline(settings, line)) {
+            std::istringstream iss(line);
+            std::string id;
+            float scale = 1.0f, offset = 0.0f, rx = 0.0f, ry = 0.0f, rz = 0.0f;
+            if (iss >> id >> scale >> offset) {
+                iss >> rx >> ry >> rz;
+                m_model_adjustments[id] = {
+                    clampf(scale, 0.35f, 3.0f),
+                    clampf(offset, -2.0f, 2.0f),
+                    wrap_deg_360(rx),
+                    wrap_deg_360(ry),
+                    wrap_deg_360(rz)
+                };
+            }
         }
     }
     m_equipped_gear = LootSystem::create_default_equipped();
@@ -512,13 +565,13 @@ void GameWorld::create_sanctuary() {
     if (!m_smgr) return;
 
     const float sanctuary_ground = WorldData::get_terrain_height(0.0f, 0.0f);
-    // Stone floor platform: top face matches terrain at the sanctuary center.
+    // Stone floor platform: cleanly elevated above terrain to eliminate Z-fighting.
     {
-        irr::scene::IMesh* fm = create_cylinder_mesh(SAFE_ZONE_RADIUS, SAFE_ZONE_RADIUS, 0.06f, 48, color_f(0.32f, 0.38f, 0.46f), false);
+        irr::scene::IMesh* fm = create_cylinder_mesh(SAFE_ZONE_RADIUS, SAFE_ZONE_RADIUS, 0.08f, 48, color_f(0.32f, 0.38f, 0.46f), false);
         if (m_detail_tex) fm->getMeshBuffer(0)->getMaterial().setTexture(0, m_detail_tex);
         auto* fn = m_smgr->addMeshSceneNode(fm);
         fm->drop();
-        if (fn) fn->setPosition(irr::core::vector3df(0.0f, sanctuary_ground - 0.015f, 0.0f)); // top sits just above terrain to prevent Z-fighting
+        if (fn) fn->setPosition(irr::core::vector3df(0.0f, sanctuary_ground - 0.01f, 0.0f)); // top at +0.03f
     }
 
     // Safe perimeter glowing cyan ring
@@ -527,24 +580,24 @@ void GameWorld::create_sanctuary() {
         auto* rn = m_smgr->addMeshSceneNode(rm);
         rm->drop();
         if (rn) {
-            rn->setPosition(irr::core::vector3df(0.0f, 0.06f, 0.0f));
-            rn->setScale(irr::core::vector3df(1.0f, 0.12f, 1.0f));
+            rn->setPosition(irr::core::vector3df(0.0f, sanctuary_ground + 0.085f, 0.0f));
+            rn->setScale(irr::core::vector3df(1.0f, 0.16f, 1.0f));
         }
     }
 
-    // Central Dais + rotating ring
+    // Central Dais + ring (separated vertically from stone platform)
     {
-        irr::scene::IMesh* dm = create_cylinder_mesh(4.4f, 4.9f, 0.04f, 28, color_f(0.58f, 0.64f, 0.72f), false);
+        irr::scene::IMesh* dm = create_cylinder_mesh(4.4f, 4.9f, 0.08f, 28, color_f(0.58f, 0.64f, 0.72f), false);
         auto* dn = m_smgr->addMeshSceneNode(dm);
         dm->drop();
-        if (dn) dn->setPosition(irr::core::vector3df(0.0f, sanctuary_ground - 0.005f, 0.0f)); // flush dais with a small depth-buffer separation
+        if (dn) dn->setPosition(irr::core::vector3df(0.0f, sanctuary_ground + 0.04f, 0.0f)); // top at +0.08f
 
         irr::scene::IMesh* drm = create_torus_mesh(4.25f, 4.45f, 36, 6, color_f(0.18f, 0.83f, 0.75f, 0.86f), true);
         m_dais_ring = m_smgr->addMeshSceneNode(drm);
         drm->drop();
         if (m_dais_ring) {
-            m_dais_ring->setPosition(irr::core::vector3df(0.0f, sanctuary_ground + 0.025f, 0.0f));
-            m_dais_ring->setScale(irr::core::vector3df(1.0f, 0.2f, 1.0f));
+            m_dais_ring->setPosition(irr::core::vector3df(0.0f, sanctuary_ground + 0.115f, 0.0f));
+            m_dais_ring->setScale(irr::core::vector3df(1.0f, 0.22f, 1.0f));
         }
     }
 
@@ -580,13 +633,16 @@ void GameWorld::create_sanctuary() {
 
     // Quartermaster Morgain NPC
     m_minion_assets["mage"] = m_loader.load_skinned_gltf("assets/models/Skeleton_Mage_GameReady.glb", ModelLoader::skeleton_clips());
+    m_merchant_pos.Y = effective_ground_y(m_merchant_pos.X, m_merchant_pos.Z);
     if (m_minion_assets["mage"].valid) {
         m_merchant_node = m_smgr->addAnimatedMeshSceneNode(m_minion_assets["mage"].mesh);
         if (m_merchant_node) {
             const float yaw_deg = std::atan2(-m_merchant_pos.X, -m_merchant_pos.Z) * (180.0f / PI_F) + 180.0f;
-            m_merchant_node->setPosition(m_merchant_pos);
-            m_merchant_node->setRotation(irr::core::vector3df(0, yaw_deg, 0));
-            const float sc = 1.38f / std::max(0.1f, m_minion_assets["mage"].height);
+            const ModelAdjustment madj = get_model_adjustment("skeleton_mage");
+            const float sc = (1.38f / std::max(0.1f, m_minion_assets["mage"].height)) * madj.scale;
+            const float gy = model_ground_offset(m_minion_assets["mage"], sc, madj) + madj.ground_offset;
+            m_merchant_node->setPosition(irr::core::vector3df(m_merchant_pos.X, m_merchant_pos.Y + gy, m_merchant_pos.Z));
+            m_merchant_node->setRotation(compose_model_rotation(yaw_deg, m_minion_assets["mage"], madj));
             m_merchant_node->setScale(irr::core::vector3df(sc, sc, sc));
             auto it_clip = m_minion_assets["mage"].clips.find("idle");
             if (it_clip != m_minion_assets["mage"].clips.end()) {
@@ -598,8 +654,8 @@ void GameWorld::create_sanctuary() {
     }
     irr::scene::IMesh* mring = create_torus_mesh(0.72f, 0.84f, 24, 6, color_f(0.98f, 0.78f, 0.22f, 0.88f), true);
     if (auto* mrn = m_smgr->addMeshSceneNode(mring)) {
-        mrn->setPosition(irr::core::vector3df(m_merchant_pos.X, 0.05f, m_merchant_pos.Z));
-        mrn->setScale(irr::core::vector3df(1.0f, 0.15f, 1.0f));
+        mrn->setPosition(irr::core::vector3df(m_merchant_pos.X, m_merchant_pos.Y + 0.055f, m_merchant_pos.Z));
+        mrn->setScale(irr::core::vector3df(1.0f, 0.18f, 1.0f));
     }
     mring->drop();
 }
@@ -925,7 +981,7 @@ void GameWorld::create_player() {
     }
     m_minion_assets["crossbow"] = m_loader.load_skinned_gltf("assets/models/Skeleton_Rogue_GameReady.glb", ModelLoader::skeleton_clips());
 
-    m_player_pos.set(0.0f, WorldData::get_terrain_height(0.0f, 0.0f), 0.0f);
+    m_player_pos.set(0.0f, effective_ground_y(0.0f, 0.0f), 0.0f);
     m_cam_yaw = 0.0f;
     m_model_yaw = 0.0f;
 
@@ -940,20 +996,20 @@ void GameWorld::create_player() {
         if (m_player_anim) {
             const ModelAdjustment adj = get_model_adjustment("necromancer");
             m_player_base_scale = (2.05f / std::max(0.1f, m_necro_asset.height)) * adj.scale;
-            m_player_base_y = model_ground_offset(m_necro_asset, m_player_base_scale) + adj.ground_offset;
+            m_player_base_y = model_ground_offset(m_necro_asset, m_player_base_scale, adj) + adj.ground_offset;
             m_player_anim->setScale(irr::core::vector3df(m_player_base_scale));
             m_player_anim->setPosition(irr::core::vector3df(0.0f, m_player_base_y, 0.0f));
-            m_player_anim->setRotation(irr::core::vector3df(m_necro_asset.flip_x_180 ? 180.0f : 0.0f, 0.0f, 0.0f));
+            m_player_anim->setRotation(compose_model_rotation(0.0f, m_necro_asset, adj));
             m_player_anim->setTransitionTime(0.14f);
             play_player_clip("idle", 1.0f, true);
         }
     }
 
-    // Golden ground ring under player
+    // Golden ground ring under player (elevated cleanly to avoid Z-fighting)
     irr::scene::IMesh* pring = create_torus_mesh(0.62f, 0.72f, 24, 6, color_f(0.96f, 0.62f, 0.04f, 0.85f), true);
     if (auto* rn = m_smgr->addMeshSceneNode(pring, m_player_root)) {
-        rn->setPosition(irr::core::vector3df(0.0f, 0.05f, 0.0f));
-        rn->setScale(irr::core::vector3df(1.0f, 0.15f, 1.0f));
+        rn->setPosition(irr::core::vector3df(0.0f, 0.06f, 0.0f));
+        rn->setScale(irr::core::vector3df(1.0f, 0.18f, 1.0f));
     }
     pring->drop();
 
@@ -989,7 +1045,7 @@ void GameWorld::create_player() {
     m_camera = m_smgr->addCameraSceneNode(nullptr, irr::core::vector3df(0, 5, -10), irr::core::vector3df(0, 1.65f, 0));
     if (m_camera) {
         m_camera->setFOV(60.0f * (PI_F / 180.0f));
-        m_camera->setNearValue(0.15f);
+        m_camera->setNearValue(0.35f);
         m_camera->setFarValue(m_render_distance);
     }
     update_camera(0.016f);
@@ -1014,10 +1070,11 @@ void GameWorld::setup_paperdoll_preview() {
 
     m_rtt_necro = m_rtt_smgr->addAnimatedMeshSceneNode(m_necro_asset.mesh);
     if (m_rtt_necro) {
+        const ModelAdjustment adj = get_model_adjustment("necromancer");
         const float sc = m_player_base_scale * (2.0f / 2.05f);
         m_rtt_necro->setScale(irr::core::vector3df(sc));
-        m_rtt_necro->setPosition(irr::core::vector3df(0.0f, model_ground_offset(m_necro_asset, sc) + get_model_adjustment("necromancer").ground_offset, 0.0f));
-        m_rtt_necro->setRotation(irr::core::vector3df(m_necro_asset.flip_x_180 ? 180.0f : 0.0f, 180.0f, 0.0f));
+        m_rtt_necro->setPosition(irr::core::vector3df(0.0f, model_ground_offset(m_necro_asset, sc, adj) + adj.ground_offset, 0.0f));
+        m_rtt_necro->setRotation(compose_model_rotation(180.0f, m_necro_asset, adj));
         auto it = m_necro_asset.clips.find("idle");
         if (it != m_necro_asset.clips.end()) {
             m_rtt_necro->setFrameLoop(static_cast<irr::s32>(it->second.start_frame), static_cast<irr::s32>(it->second.end_frame));
@@ -1054,7 +1111,8 @@ irr::video::ITexture* GameWorld::render_character_preview(float spin_yaw_deg, fl
             }
         }
     }
-    m_rtt_necro->setRotation(irr::core::vector3df(m_necro_asset.flip_x_180 ? 180.0f : 0.0f, 180.0f + spin_yaw_deg, 0.0f));
+    const ModelAdjustment adj = get_model_adjustment("necromancer");
+    m_rtt_necro->setRotation(compose_model_rotation(180.0f + spin_yaw_deg, m_necro_asset, adj));
     m_driver->setRenderTarget(m_rtt_tex, true, true, irr::video::SColor(0, 0, 0, 0));
     m_rtt_smgr->drawAll();
     // Restore the main framebuffer without clearing it: HUD rendering happens
@@ -1063,10 +1121,130 @@ irr::video::ITexture* GameWorld::render_character_preview(float spin_yaw_deg, fl
     return m_rtt_tex;
 }
 
+irr::video::ITexture* GameWorld::capture_static_portrait(const SkinnedModelAsset& asset,
+                                                         const ModelAdjustment& adj,
+                                                         const std::string& tex_name,
+                                                         irr::video::SColor bg_col,
+                                                         irr::video::ITexture* existing_tex) {
+    if (!m_driver || !m_smgr || !asset.valid || !asset.mesh) return existing_tex;
+    if (!m_portrait_smgr) {
+        m_portrait_smgr = m_smgr->createNewSceneManager(false);
+        if (!m_portrait_smgr) return existing_tex;
+        m_portrait_smgr->setAmbientLight(irr::video::SColorf(0.76f, 0.78f, 0.84f, 1.0f));
+        auto* l = m_portrait_smgr->addLightSceneNode(nullptr, irr::core::vector3df(1.4f, 2.6f, 3.2f), irr::video::SColorf(1.0f, 0.96f, 0.90f), 25.0f);
+        if (l) {
+            l->getLightData().DiffuseColor = irr::video::SColorf(1.0f, 0.96f, 0.90f);
+        }
+        m_portrait_cam = m_portrait_smgr->addCameraSceneNode(nullptr, irr::core::vector3df(0.0f, 1.2f, 2.0f), irr::core::vector3df(0.0f, 1.2f, 0.0f));
+        if (m_portrait_cam) {
+            m_portrait_cam->setAspectRatio(1.0f);
+            m_portrait_cam->setFOV(38.0f * (PI_F / 180.0f));
+            m_portrait_cam->setNearValue(0.15f);
+            m_portrait_cam->setFarValue(25.0f);
+        }
+    }
+
+    irr::video::ITexture* tex = existing_tex;
+    if (!tex) {
+        tex = m_driver->addRenderTargetTexture(irr::core::dimension2du(128, 128), tex_name.c_str());
+    }
+    if (!tex) return nullptr;
+
+    irr::scene::IAnimatedMeshSceneNode* node = m_portrait_smgr->addAnimatedMeshSceneNode(asset.mesh);
+    if (!node) return tex;
+
+    const float sc = (1.80f / std::max(0.1f, asset.height)) * adj.scale;
+    const irr::core::vector3df rot_deg = compose_model_rotation(180.0f, asset, adj);
+    const float ground_y = model_ground_offset(asset, sc, adj);
+
+    node->setScale(irr::core::vector3df(sc));
+    node->setRotation(rot_deg);
+    node->setPosition(irr::core::vector3df(0.0f, ground_y, 0.0f));
+
+    // Freeze on idle frame 0 so the portrait captures a true static photograph.
+    float idle_f = 0.0f;
+    const auto clip_it = asset.clips.find("idle");
+    if (clip_it != asset.clips.end() && clip_it->second.valid) {
+        idle_f = clip_it->second.start_frame;
+    }
+    node->setFrameLoop(static_cast<irr::s32>(idle_f), static_cast<irr::s32>(idle_f));
+    node->setAnimationSpeed(0.0f);
+    node->setLoopMode(false);
+    node->setCurrentFrame(idle_f);
+
+    // Frame upper chest and head cleanly using the transformed bounding box.
+    irr::core::matrix4 rm;
+    rm.setRotationDegrees(rot_deg);
+    irr::core::aabbox3df rb = asset.bounds;
+    rm.transformBoxEx(rb);
+    const float min_y = rb.MinEdge.Y * sc + ground_y;
+    const float max_y = rb.MaxEdge.Y * sc + ground_y;
+    const float h = std::max(0.3f, max_y - min_y);
+    const float cx = (rb.MinEdge.X + rb.MaxEdge.X) * 0.5f * sc;
+    const float cz = (rb.MinEdge.Z + rb.MaxEdge.Z) * 0.5f * sc;
+    const float w = std::max(0.3f, (rb.MaxEdge.X - rb.MinEdge.X) * sc);
+    const float focus_y = min_y + h * 0.74f;
+    const float dist = std::max(0.95f, std::max(h * 0.56f, w * 0.85f));
+    if (m_portrait_cam) {
+        m_portrait_cam->setPosition(irr::core::vector3df(cx + w * 0.08f, focus_y + h * 0.04f, rb.MaxEdge.Z * sc + dist));
+        m_portrait_cam->setTarget(irr::core::vector3df(cx, focus_y, cz));
+    }
+
+    m_driver->setRenderTarget(tex, true, true, bg_col);
+    m_portrait_smgr->drawAll();
+    m_driver->setRenderTarget(nullptr, false, false);
+
+    node->remove();
+    return tex;
+}
+
+irr::video::ITexture* GameWorld::get_player_portrait_tex() {
+    if (m_player_portrait_dirty && m_necro_asset.valid) {
+        m_player_portrait_tex = capture_static_portrait(
+            m_necro_asset,
+            get_model_adjustment("necromancer"),
+            "portrait_photo_player",
+            irr::video::SColor(255, 16, 21, 34),
+            m_player_portrait_tex
+        );
+        m_player_portrait_dirty = false;
+    }
+    return m_player_portrait_tex;
+}
+
+irr::video::ITexture* GameWorld::get_monster_portrait_tex(const std::string& variant_id, bool is_boss) {
+    const std::string key = (is_boss ? "boss_" : "mob_") + variant_id;
+    auto asset_it = m_monster_assets.find(variant_id);
+    if (asset_it == m_monster_assets.end() || !asset_it->second.valid) return nullptr;
+    const bool need = !m_monster_portrait_cache.count(key) || m_monster_portrait_dirty[key];
+    if (need) {
+        const std::string adj_id = is_boss ? ("boss_" + variant_id) : variant_id;
+        const irr::video::SColor bg = is_boss ? irr::video::SColor(255, 34, 20, 14) : irr::video::SColor(255, 28, 16, 20);
+        irr::video::ITexture* existing = m_monster_portrait_cache.count(key) ? m_monster_portrait_cache[key] : nullptr;
+        m_monster_portrait_cache[key] = capture_static_portrait(
+            asset_it->second,
+            get_model_adjustment(adj_id),
+            "portrait_photo_" + key,
+            bg,
+            existing
+        );
+        m_monster_portrait_dirty[key] = false;
+    }
+    return m_monster_portrait_cache[key];
+}
+
 void GameWorld::spawn_all_zone_encounters() {
     const auto& mdefs = WorldData::get_monster_defs();
     for (const auto& kv : mdefs) {
-        m_monster_assets[kv.first] = m_loader.load_skinned_fbx(kv.second.path, kv.second.color, ModelLoader::monster_clips());
+        std::string ext;
+        const size_t dot = kv.second.path.find_last_of('.');
+        if (dot != std::string::npos) {
+            ext = kv.second.path.substr(dot);
+            std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        }
+        m_monster_assets[kv.first] = (ext == ".fbx")
+            ? m_loader.load_skinned_fbx(kv.second.path, kv.second.color, ModelLoader::monster_clips())
+            : m_loader.load_skinned_gltf(kv.second.path, ModelLoader::monster_clips());
     }
 
     const auto& zone_specs = WorldData::get_zone_specs();
@@ -1100,7 +1278,7 @@ void GameWorld::spawn_all_zone_encounters() {
 
         const int lvl_offset = std::max(0, mob_lvl - spec.min_mob_level);
         const float lvl_stat_mult = 1.0f + static_cast<float>(lvl_offset) * 0.08f;
-        e.xp_reward = static_cast<int>(std::lround(static_cast<float>(td.xp) * (1.0f + static_cast<float>(mob_lvl - 1) * 0.10f) * 0.70f));
+        e.xp_reward = std::max(1, static_cast<int>(std::lround(static_cast<float>(td.xp) * (1.0f + static_cast<float>(mob_lvl - 1) * 0.10f) * 0.70f * 0.60f)));
         e.base_max_hp = std::round(spec.base_hp * td.hp_mult * lvl_stat_mult);
         e.max_hp = std::max(1.0f, std::round(e.base_max_hp * m_admin_enemy_hp));
         e.hp = e.max_hp;
@@ -1117,7 +1295,7 @@ void GameWorld::spawn_all_zone_encounters() {
         e.tier_scale = td.scale_mult;
         e.ai_timer = randf_range(0.0f, 0.22f);
 
-        const float my = WorldData::get_terrain_height(mx, mz) + 0.05f;
+        const float my = WorldData::get_terrain_height(mx, mz);
         e.pos.set(mx, my, mz);
         e.home_pos = e.pos;
         e.patrol_anchor = e.pos;
@@ -1240,18 +1418,23 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
     if (m_cull_timer >= 0.16f) {
         m_cull_timer = 0.0f;
         update_enemies_and_culling(0.16f);
-    } else {
-        // Tick active enemies every frame
+    }
+    // Tick active enemies every frame
+    {
         for (int idx : m_active_enemy_indices) {
             if (idx < 0 || idx >= static_cast<int>(m_enemies.size())) continue;
             EnemyUnit& e = m_enemies[static_cast<size_t>(idx)];
+            const auto asset_it = m_monster_assets.find(e.variant_id);
+            const SkinnedModelAsset dummy_asset;
+            const SkinnedModelAsset& m_asset = (asset_it != m_monster_assets.end()) ? asset_it->second : dummy_asset;
+            const ModelAdjustment madj = get_model_adjustment(e.is_boss ? ("boss_" + e.variant_id) : e.variant_id);
             if (e.dead) {
                 e.death_elapsed += delta;
                 const float fall = smoothstep_val(0.0f, 0.62f, e.death_elapsed);
                 if (e.anim_node) {
                     const float side = (e.id % 2 == 0) ? 1.0f : -1.0f;
                     const float yaw = e.model_yaw * (180.0f / PI_F) + 180.0f;
-                    e.anim_node->setRotation(irr::core::vector3df(model_x_rotation(m_monster_assets, e.variant_id), yaw, side * 88.0f * fall));
+                    e.anim_node->setRotation(compose_model_rotation(yaw, m_asset, madj, 0.0f, side * 88.0f * fall));
                     e.anim_node->setPosition(irr::core::vector3df(0.0f, lerpf(e.model_base_y, 0.22f, fall), 0.0f));
                 }
                 if (e.death_elapsed >= 3.0f && e.root) e.root->setVisible(false);
@@ -1396,20 +1579,15 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
                     e.pos.Z += (sz / d) * push;
                 }
             }
-            e.pos.Y = WorldData::get_terrain_height(e.pos.X, e.pos.Z) + 0.02f;
+            e.pos.Y = WorldData::get_terrain_height(e.pos.X, e.pos.Z);
             if (e.root) e.root->setPosition(e.pos);
             if (e.anim_node) {
-                // Do not replace an attack/hit clip with locomotion on the same
-                // frame it starts. The old unconditional call cancelled every attack.
                 if (e.attack_anim_timer <= 0.0f && e.hit_flash_timer <= 0.0f)
                     play_enemy_clip(e, is_moving ? "move" : "idle");
-                const auto asset_it = m_monster_assets.find(e.variant_id);
                 const std::string locomotion_clip = is_moving ? "move" : "idle";
-                const bool has_locomotion_clip = asset_it != m_monster_assets.end() &&
-                    asset_it->second.clips.find(locomotion_clip) != asset_it->second.clips.end();
+                const bool has_locomotion_clip = m_asset.valid && m_asset.clips.find(locomotion_clip) != m_asset.clips.end();
                 const std::string attack_clip = e.is_ranged ? "attack_ranged" : "attack";
-                const bool has_attack_clip = asset_it != m_monster_assets.end() &&
-                    asset_it->second.clips.find(attack_clip) != asset_it->second.clips.end();
+                const bool has_attack_clip = m_asset.valid && m_asset.clips.find(attack_clip) != m_asset.clips.end();
                 const float yaw_deg = e.model_yaw * (180.0f / PI_F) + 180.0f;
                 if (!has_locomotion_clip) {
                     e.anim_phase = std::fmod(e.anim_phase + delta * (is_moving ? 8.0f : 1.8f), TAU_F);
@@ -1421,13 +1599,13 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
                         ? std::sin(attack_phase * PI_F) * 8.0f : 0.0f;
                     const float roll = std::sin(e.anim_phase) * (is_moving ? 2.4f : 0.45f);
                     e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y + bob, 0.0f));
-                    e.anim_node->setRotation(irr::core::vector3df(model_x_rotation(m_monster_assets, e.variant_id) - attack_lean, yaw_deg, roll));
+                    e.anim_node->setRotation(compose_model_rotation(yaw_deg, m_asset, madj, -attack_lean, roll));
                 } else {
                     e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y, 0.0f));
                     const float attack_phase = clampf(1.0f - e.attack_anim_timer / 0.45f, 0.0f, 1.0f);
                     const float attack_lean = (!has_attack_clip && e.attack_anim_timer > 0.0f)
                         ? std::sin(attack_phase * PI_F) * 11.0f : 0.0f;
-                    e.anim_node->setRotation(irr::core::vector3df(model_x_rotation(m_monster_assets, e.variant_id) - attack_lean, yaw_deg, 0.0f));
+                    e.anim_node->setRotation(compose_model_rotation(yaw_deg, m_asset, madj, -attack_lean, 0.0f));
                 }
             }
             if (e.hit_flash_timer <= 0.0f && e.attack_anim_timer <= 0.0f) {
@@ -1589,20 +1767,20 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
         nz *= sc;
     }
 
-    const float next_ground_y = WorldData::get_terrain_height(nx, nz);
+    const float next_ground_y = effective_ground_y(nx, nz);
     m_player_pos.X = nx;
     m_player_pos.Z = nz;
     if (m_is_swimming) {
         m_player_pos.Y += m_player_vel.Y * delta;
-        if (m_player_pos.Y < next_ground_y + 0.02f) m_player_pos.Y = next_ground_y + 0.02f;
+        if (m_player_pos.Y < next_ground_y) m_player_pos.Y = next_ground_y;
         m_on_floor = false;
     } else if (m_on_floor) {
-        m_player_pos.Y = next_ground_y + 0.02f;
+        m_player_pos.Y = next_ground_y;
         m_player_vel.Y = 0.0f;
     } else {
         m_player_pos.Y += m_player_vel.Y * delta;
-        if (m_player_pos.Y <= next_ground_y + 0.04f && m_player_vel.Y <= 0.0f) {
-            m_player_pos.Y = next_ground_y + 0.02f;
+        if (m_player_pos.Y <= next_ground_y + 0.03f && m_player_vel.Y <= 0.0f) {
+            m_player_pos.Y = next_ground_y;
             m_player_vel.Y = 0.0f;
             m_on_floor = true;
         }
@@ -1632,6 +1810,7 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
     }
 
     if (m_player_anim) {
+        const ModelAdjustment p_adj = get_model_adjustment("necromancer");
         float target_pitch = 0.0f;
         float target_y_off = 0.0f;
         irr::core::vector3df target_sm(1, 1, 1);
@@ -1646,7 +1825,7 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
             const float sq = m_landing_squash / 0.16f;
             target_sm.set(1.0f + sq * 0.06f, 1.0f - sq * 0.10f, 1.0f + sq * 0.06f);
         }
-        m_player_anim->setRotation(irr::core::vector3df(target_pitch, 0.0f, 0.0f));
+        m_player_anim->setRotation(compose_model_rotation(0.0f, m_necro_asset, p_adj, target_pitch, 0.0f));
         m_player_anim->setPosition(irr::core::vector3df(0.0f, m_player_base_y + target_y_off, 0.0f));
         m_player_anim->setScale(target_sm * m_player_base_scale);
 
@@ -1669,7 +1848,7 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
             m_player_anim_phase = std::fmod(m_player_anim_phase + delta * (horiz_spd > 0.35f ? 7.0f : 1.8f), TAU_F);
             const float bob = horiz_spd > 0.35f ? std::fabs(std::sin(m_player_anim_phase)) * 0.025f : std::sin(m_player_anim_phase) * 0.012f;
             m_player_anim->setPosition(irr::core::vector3df(0.0f, m_player_base_y + target_y_off + bob, 0.0f));
-            m_player_anim->setRotation(irr::core::vector3df(target_pitch, 0.0f, std::sin(m_player_anim_phase) * 1.8f));
+            m_player_anim->setRotation(compose_model_rotation(0.0f, m_necro_asset, p_adj, target_pitch, std::sin(m_player_anim_phase) * 1.8f));
         }
     }
 }
@@ -1703,8 +1882,12 @@ void GameWorld::set_mouse_look(bool active) {
     m_mouse_look = active;
 }
 
+void GameWorld::set_orbit_look(bool active) {
+    m_orbit_look = active;
+}
+
 void GameWorld::on_mouse_delta(float dx, float dy) {
-    if (!m_mouse_look) return;
+    if (!m_mouse_look && !m_orbit_look) return;
     m_cam_yaw += dx * 0.0045f;
     m_cam_pitch = clampf(m_cam_pitch - dy * 0.0035f, -1.05f, 0.28f);
 }
@@ -1815,17 +1998,26 @@ void GameWorld::update_minions(float delta) {
         }
 
         const bool is_ranged = (u.unit_type == "mage" || u.unit_type == "crossbow");
-        const float search_lim = is_ranged ? 15.5f : 12.5f;
+        const float search_lim = is_ranged ? 17.5f : 14.5f;
+        const float combat_leash_sq = 28.0f * 28.0f;
         if (in_safe) {
             u.cached_target_idx = -1;
-        } else if (u.ai_timer <= 0.0f) {
-            u.ai_timer = 0.22f;
-            u.cached_target_idx = nearest_enemy_within(u.pos, search_lim);
-        } else if (u.cached_target_idx >= 0) {
-            if (u.cached_target_idx >= static_cast<int>(m_enemies.size()) ||
-                m_enemies[static_cast<size_t>(u.cached_target_idx)].dead ||
-                m_enemies[static_cast<size_t>(u.cached_target_idx)].is_culled) {
-                u.cached_target_idx = -1;
+        } else {
+            // Preserve current combat engagement until enemy dies, culls, or player moves past leash.
+            if (u.cached_target_idx >= 0) {
+                if (u.cached_target_idx >= static_cast<int>(m_enemies.size()) ||
+                    m_enemies[static_cast<size_t>(u.cached_target_idx)].dead ||
+                    m_enemies[static_cast<size_t>(u.cached_target_idx)].is_culled ||
+                    m_enemies[static_cast<size_t>(u.cached_target_idx)].pos.getDistanceFromSQ(m_player_pos) > combat_leash_sq) {
+                    u.cached_target_idx = -1;
+                }
+            }
+            if (u.cached_target_idx < 0 && u.ai_timer <= 0.0f) {
+                u.ai_timer = 0.22f;
+                u.cached_target_idx = nearest_enemy_within(u.pos, search_lim);
+                if (u.cached_target_idx < 0) {
+                    u.cached_target_idx = nearest_enemy_within(m_player_pos, search_lim);
+                }
             }
         }
 
@@ -1845,6 +2037,7 @@ void GameWorld::update_minions(float delta) {
             const float dz = tgt.pos.Z - u.pos.Z;
             const float d_tgt = std::sqrt(dx * dx + dz * dz);
             if (d_tgt <= u.attack_range) {
+                // Hold position and keep attacking without chasing every step of the player.
                 u.model_yaw = lerp_angle(u.model_yaw, std::atan2(dx, dz), std::min(1.0f, delta * 12.0f));
                 if (u.attack_cooldown <= 0.0f) {
                     u.attack_cooldown = u.attack_interval;
@@ -1853,24 +2046,20 @@ void GameWorld::update_minions(float delta) {
                     u.pending_target_idx = u.cached_target_idx;
                     play_minion_clip(u, is_ranged ? "attack_ranged" : "attack", 1.25f, true);
                 }
-            } else if (!is_ranged) {
-                desired_pos = tgt.pos;
-                want_run = (d_tgt > 4.2f);
-                should_move = true;
             } else {
-                const float d_slot = std::hypot(formation_pos.X - u.pos.X, formation_pos.Z - u.pos.Z);
-                if (d_slot > 0.85f) {
-                    want_run = (d_slot > 4.0f);
-                    should_move = true;
-                }
+                // Close distance to engage target (both melee and ranged stay focused on the fight).
+                desired_pos = tgt.pos;
+                want_run = (d_tgt > (is_ranged ? u.attack_range + 2.5f : 3.8f));
+                should_move = true;
             }
         } else if (u.action_lock_timer <= 0.0f) {
             const float d_slot = std::hypot(formation_pos.X - u.pos.X, formation_pos.Z - u.pos.Z);
-            if (d_slot > 16.0f) {
-                u.pos.set(formation_pos.X, WorldData::get_terrain_height(formation_pos.X, formation_pos.Z) + 0.05f, formation_pos.Z);
+            if (d_slot > 55.0f) {
+                u.pos.set(formation_pos.X, effective_ground_y(formation_pos.X, formation_pos.Z), formation_pos.Z);
                 u.vel.set(0, 0, 0);
-            } else if (d_slot > 0.7f) {
-                want_run = (d_slot > 3.6f);
+            } else if (d_slot > 0.75f) {
+                // Smoothly run back into formation after combat ends instead of teleporting.
+                want_run = (d_slot > 2.2f);
                 should_move = true;
             } else {
                 u.model_yaw = lerp_angle(u.model_yaw, p_yaw, std::min(1.0f, delta * 6.0f));
@@ -1894,11 +2083,16 @@ void GameWorld::update_minions(float delta) {
 
         u.pos.X += u.vel.X * delta;
         u.pos.Z += u.vel.Z * delta;
-        u.pos.Y = WorldData::get_terrain_height(u.pos.X, u.pos.Z);
+        u.pos.Y = effective_ground_y(u.pos.X, u.pos.Z);
+
+        const auto anim_asset = m_minion_assets.find(u.unit_type);
+        const SkinnedModelAsset dummy_asset;
+        const SkinnedModelAsset& u_asset = (anim_asset != m_minion_assets.end()) ? anim_asset->second : dummy_asset;
+        const ModelAdjustment u_adj = get_model_adjustment("skeleton_" + u.unit_type);
 
         if (u.root) u.root->setPosition(u.pos);
         if (u.anim_node) {
-            u.anim_node->setRotation(irr::core::vector3df(model_x_rotation(m_minion_assets, u.unit_type), u.model_yaw * (180.0f / PI_F) + 180.0f, 0.0f));
+            u.anim_node->setRotation(compose_model_rotation(u.model_yaw * (180.0f / PI_F) + 180.0f, u_asset, u_adj));
         }
 
         const float hspd = std::hypot(u.vel.X, u.vel.Z);
@@ -1910,8 +2104,7 @@ void GameWorld::update_minions(float delta) {
             else if (want_run || hspd > 7.8f) play_minion_clip(u, "run", clampf(hspd / 6.0f, 0.75f, 1.9f));
             else play_minion_clip(u, (u.unit_type == "crossbow") ? "walk_alt" : "walk", clampf(hspd / 3.8f, 0.75f, 1.9f));
         }
-        const auto anim_asset = m_minion_assets.find(u.unit_type);
-        const bool has_requested_clip = anim_asset != m_minion_assets.end() && anim_asset->second.clips.count(requested_clip) > 0;
+        const bool has_requested_clip = u_asset.valid && u_asset.clips.count(requested_clip) > 0;
         if (u.anim_node && !has_requested_clip) {
             u.anim_phase = std::fmod(u.anim_phase + delta * (hspd > 0.3f ? 8.0f : 2.0f), TAU_F);
             const float bob = hspd > 0.3f ? std::fabs(std::sin(u.anim_phase)) * 0.035f : std::sin(u.anim_phase) * 0.012f;
@@ -1919,7 +2112,7 @@ void GameWorld::update_minions(float delta) {
             const float attack_phase = clampf(1.0f - u.action_lock_timer / 0.52f, 0.0f, 1.0f);
             const float attack_lean = (u.action_lock_timer > 0.0f) ? std::sin(attack_phase * PI_F) * 11.0f : 0.0f;
             u.anim_node->setPosition(irr::core::vector3df(0.0f, u.base_y + bob, 0.0f));
-            u.anim_node->setRotation(irr::core::vector3df(model_x_rotation(m_minion_assets, u.unit_type) - attack_lean + std::sin(u.anim_phase) * 2.2f, yaw_deg, std::sin(u.anim_phase) * 1.4f));
+            u.anim_node->setRotation(compose_model_rotation(yaw_deg, u_asset, u_adj, -attack_lean + std::sin(u.anim_phase) * 2.2f, std::sin(u.anim_phase) * 1.4f));
         }
     }
 }
@@ -1970,25 +2163,35 @@ void GameWorld::update_enemies_and_culling(float delta) {
         }
     }
 
-    // 2. Enemy spatial grid culling (45m cull radius)
+    // 2. Enemy spatial grid culling (scaled to render distance so distant monsters stay visible)
+    const float enemy_vis_r = clampf(m_render_distance * 0.90f, 44.0f, 80.0f);
+    const float enemy_vis_sq = enemy_vis_r * enemy_vis_r;
+    const int32_t enemy_grid_span = static_cast<int32_t>(std::ceil(enemy_vis_r / 32.0f));
+
     for (int idx : m_active_enemy_indices) {
         EnemyUnit& e = m_enemies[static_cast<size_t>(idx)];
         const float dx = e.pos.X - m_player_pos.X;
         const float dz = e.pos.Z - m_player_pos.Z;
-        if (dx * dx + dz * dz > CULL_DISTANCE_SQ) {
+        if (dx * dx + dz * dz > enemy_vis_sq) {
             e.is_culled = true;
             if (e.root) e.root->setVisible(false);
         }
     }
     m_active_enemy_indices.clear();
 
-    for (int32_t dz = -2; dz <= 2; ++dz) {
-        for (int32_t dx = -2; dx <= 2; ++dx) {
+    for (int32_t dz = -enemy_grid_span; dz <= enemy_grid_span; ++dz) {
+        for (int32_t dx = -enemy_grid_span; dx <= enemy_grid_span; ++dx) {
             const int64_t key = (static_cast<int64_t>(ncx + dx) << 32) | static_cast<uint32_t>(ncz + dz);
             auto it = m_enemy_grid.find(key);
             if (it == m_enemy_grid.end()) continue;
             for (int idx : it->second) {
                 EnemyUnit& e = m_enemies[static_cast<size_t>(idx)];
+                const auto it_ma = m_monster_assets.find(e.variant_id);
+                const SkinnedModelAsset dummy_asset;
+                const SkinnedModelAsset& m_asset = (it_ma != m_monster_assets.end()) ? it_ma->second : dummy_asset;
+                const std::string adjustment_id = e.is_boss ? ("boss_" + e.variant_id) : e.variant_id;
+                const ModelAdjustment adj = get_model_adjustment(adjustment_id);
+
                 if (e.dead && m_elapsed_sec >= e.respawn_at_sec) {
                     e.dead = false;
                     e.death_elapsed = 0.0f;
@@ -2001,7 +2204,7 @@ void GameWorld::update_enemies_and_culling(float delta) {
                     e.vel.set(0, 0, 0);
                     if (e.ring_node) e.ring_node->setVisible(true);
                     if (e.anim_node) {
-                        e.anim_node->setRotation(irr::core::vector3df(model_x_rotation(m_monster_assets, e.variant_id), e.model_yaw * (180.0f / PI_F) + 180.0f, 0));
+                        e.anim_node->setRotation(compose_model_rotation(e.model_yaw * (180.0f / PI_F) + 180.0f, m_asset, adj));
                         e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y, 0.0f));
                     }
                     play_enemy_clip(e, "idle", 1.0f, true);
@@ -2009,23 +2212,20 @@ void GameWorld::update_enemies_and_culling(float delta) {
 
                 const float ddx = e.pos.X - m_player_pos.X;
                 const float ddz = e.pos.Z - m_player_pos.Z;
-                if (ddx * ddx + ddz * ddz <= CULL_DISTANCE_SQ) {
+                if (ddx * ddx + ddz * ddz <= enemy_vis_sq) {
                     if (!e.visual_built && m_smgr) {
                         e.visual_built = true;
                         e.root = m_smgr->addEmptySceneNode();
                         e.root->setPosition(e.pos);
-                        auto it_ma = m_monster_assets.find(e.variant_id);
-                        if (it_ma != m_monster_assets.end() && it_ma->second.valid) {
-                            e.anim_node = m_smgr->addAnimatedMeshSceneNode(it_ma->second.mesh, e.root);
+                        if (m_asset.valid) {
+                            e.anim_node = m_smgr->addAnimatedMeshSceneNode(m_asset.mesh, e.root);
                             if (e.anim_node) {
                                 const float desired_h = e.target_height * e.tier_scale;
-                                const std::string adjustment_id = e.is_boss ? ("boss_" + e.variant_id) : e.variant_id;
-                                const ModelAdjustment adj = get_model_adjustment(adjustment_id);
-                                const float sc = (desired_h / std::max(0.05f, it_ma->second.height)) * adj.scale;
+                                const float sc = (desired_h / std::max(0.05f, m_asset.height)) * adj.scale;
                                 e.anim_node->setScale(irr::core::vector3df(sc));
-                                e.model_base_y = model_ground_offset(it_ma->second, sc) + e.hover_offset + adj.ground_offset;
+                                e.model_base_y = model_ground_offset(m_asset, sc, adj) + e.hover_offset + adj.ground_offset;
                                 e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y, 0.0f));
-                                e.anim_node->setRotation(irr::core::vector3df(model_x_rotation(m_monster_assets, e.variant_id), e.model_yaw * (180.0f / PI_F) + 180.0f, 0.0f));
+                                e.anim_node->setRotation(compose_model_rotation(e.model_yaw * (180.0f / PI_F) + 180.0f, m_asset, adj));
                                 e.anim_node->setTransitionTime(0.14f);
                                 play_enemy_clip(e, "idle", 1.0f, true);
                             }
@@ -2037,8 +2237,8 @@ void GameWorld::update_enemies_and_culling(float delta) {
                         e.ring_node = m_smgr->addMeshSceneNode(rm, e.root);
                         rm->drop();
                         if (e.ring_node) {
-                            e.ring_node->setPosition(irr::core::vector3df(0.0f, 0.04f, 0.0f));
-                            e.ring_node->setScale(irr::core::vector3df(1.0f, 0.15f, 1.0f));
+                            e.ring_node->setPosition(irr::core::vector3df(0.0f, 0.06f, 0.0f));
+                            e.ring_node->setScale(irr::core::vector3df(1.0f, 0.18f, 1.0f));
                         }
                         if (e.is_boss || e.is_miniboss) {
                             irr::video::SColor cc = e.is_boss ? color_f(0.98f, 0.75f, 0.14f) : color_f(0.98f, 0.45f, 0.09f);
@@ -2554,7 +2754,7 @@ void GameWorld::summon_squad() {
             configure_minion_stats(u, hp_m, dmg_m, m_admin_minion_hp, m_admin_minion_damage, false);
             const float sx = m_player_pos.X + std::sin(m_cam_yaw) * sl.lz + std::cos(m_cam_yaw) * sl.lx;
             const float sz = m_player_pos.Z + std::cos(m_cam_yaw) * sl.lz - std::sin(m_cam_yaw) * sl.lx;
-            u.pos.set(sx, WorldData::get_terrain_height(sx, sz), sz);
+            u.pos.set(sx, effective_ground_y(sx, sz), sz);
             if (m_smgr) {
                 u.root = m_smgr->addEmptySceneNode();
                 u.root->setPosition(u.pos);
@@ -2566,9 +2766,10 @@ void GameWorld::summon_squad() {
                         const std::string model_id = "skeleton_" + (u.unit_type);
                         const ModelAdjustment adj = get_model_adjustment(model_id);
                         u.base_scale = (desired_h / std::max(0.05f, it_ma->second.height)) * adj.scale;
-                        u.base_y = model_ground_offset(it_ma->second, u.base_scale) + adj.ground_offset;
+                        u.base_y = model_ground_offset(it_ma->second, u.base_scale, adj) + adj.ground_offset;
                         u.anim_node->setScale(irr::core::vector3df(u.base_scale));
                         u.anim_node->setPosition(irr::core::vector3df(0.0f, u.base_y, 0.0f));
+                        u.anim_node->setRotation(compose_model_rotation(u.model_yaw * (180.0f / PI_F) + 180.0f, it_ma->second, adj));
                         u.anim_node->setTransitionTime(0.14f);
                         u.action_lock_timer = 0.55f;
                         play_minion_clip(u, "spawn", 1.0f, true);
@@ -2582,8 +2783,8 @@ void GameWorld::summon_squad() {
                 u.ring_node = m_smgr->addMeshSceneNode(rm, u.root);
                 rm->drop();
                 if (u.ring_node) {
-                    u.ring_node->setPosition(irr::core::vector3df(0.0f, 0.04f, 0.0f));
-                    u.ring_node->setScale(irr::core::vector3df(1.0f, 0.14f, 1.0f));
+                    u.ring_node->setPosition(irr::core::vector3df(0.0f, 0.06f, 0.0f));
+                    u.ring_node->setScale(irr::core::vector3df(1.0f, 0.16f, 1.0f));
                 }
             }
             updated.push_back(u);
@@ -2643,7 +2844,7 @@ void GameWorld::summon_unit_type(const std::string& kind, bool consume_mana) {
             configure_minion_stats(u, hp_m, dmg_m, m_admin_minion_hp, m_admin_minion_damage, false);
             const float sx = m_player_pos.X + std::sin(m_cam_yaw) * u.form_local_z + std::cos(m_cam_yaw) * u.form_local_x;
             const float sz = m_player_pos.Z + std::cos(m_cam_yaw) * u.form_local_z - std::sin(m_cam_yaw) * u.form_local_x;
-            u.pos.set(sx, WorldData::get_terrain_height(sx, sz), sz);
+            u.pos.set(sx, effective_ground_y(sx, sz), sz);
             if (m_smgr) {
                 u.root = m_smgr->addEmptySceneNode();
                 u.root->setPosition(u.pos);
@@ -2655,9 +2856,10 @@ void GameWorld::summon_unit_type(const std::string& kind, bool consume_mana) {
                         const std::string model_id = "skeleton_" + (u.unit_type);
                         const ModelAdjustment adj = get_model_adjustment(model_id);
                         u.base_scale = (desired_h / std::max(0.05f, it_ma->second.height)) * adj.scale;
-                        u.base_y = model_ground_offset(it_ma->second, u.base_scale) + adj.ground_offset;
+                        u.base_y = model_ground_offset(it_ma->second, u.base_scale, adj) + adj.ground_offset;
                         u.anim_node->setScale(irr::core::vector3df(u.base_scale));
                         u.anim_node->setPosition(irr::core::vector3df(0.0f, u.base_y, 0.0f));
+                        u.anim_node->setRotation(compose_model_rotation(u.model_yaw * (180.0f / PI_F) + 180.0f, it_ma->second, adj));
                         u.anim_node->setTransitionTime(0.14f);
                         play_minion_clip(u, "spawn", 1.0f, true);
                     }
@@ -2670,8 +2872,8 @@ void GameWorld::summon_unit_type(const std::string& kind, bool consume_mana) {
                 u.ring_node = m_smgr->addMeshSceneNode(rm, u.root);
                 rm->drop();
                 if (u.ring_node) {
-                    u.ring_node->setPosition(irr::core::vector3df(0.0f, 0.04f, 0.0f));
-                    u.ring_node->setScale(irr::core::vector3df(1.0f, 0.14f, 1.0f));
+                    u.ring_node->setPosition(irr::core::vector3df(0.0f, 0.06f, 0.0f));
+                    u.ring_node->setScale(irr::core::vector3df(1.0f, 0.16f, 1.0f));
                 }
             }
             m_minions.push_back(u);
@@ -3335,30 +3537,43 @@ void GameWorld::set_admin_balance(float ability_damage, float enemy_damage, floa
     }
 }
 
-void GameWorld::set_model_adjustment(const std::string& model_id, float scale, float ground_offset) {
+void GameWorld::set_model_adjustment(const std::string& model_id, const ModelAdjustment& next) {
     if (model_id.empty()) return;
-    const ModelAdjustment adj{clampf(scale, 0.35f, 3.0f), clampf(ground_offset, -2.0f, 2.0f)};
+    const ModelAdjustment adj{
+        clampf(next.scale, 0.35f, 3.0f),
+        clampf(next.ground_offset, -2.0f, 2.0f),
+        wrap_deg_360(next.rot_x_deg),
+        wrap_deg_360(next.rot_y_deg),
+        wrap_deg_360(next.rot_z_deg)
+    };
     m_model_adjustments[model_id] = adj;
 
     std::ofstream settings("model_settings.ini", std::ios::trunc);
     if (settings) {
         for (const auto& entry : m_model_adjustments) {
-            settings << entry.first << " " << entry.second.scale << " " << entry.second.ground_offset << "\n";
+            settings << entry.first << " "
+                     << entry.second.scale << " "
+                     << entry.second.ground_offset << " "
+                     << entry.second.rot_x_deg << " "
+                     << entry.second.rot_y_deg << " "
+                     << entry.second.rot_z_deg << "\n";
         }
     }
 
     if (model_id == "necromancer" && m_necro_asset.valid) {
+        m_player_portrait_dirty = true;
         m_player_base_scale = (2.05f / std::max(0.1f, m_necro_asset.height)) * adj.scale;
-        m_player_base_y = model_ground_offset(m_necro_asset, m_player_base_scale) + adj.ground_offset;
+        m_player_base_y = model_ground_offset(m_necro_asset, m_player_base_scale, adj) + adj.ground_offset;
         if (m_player_anim) {
             m_player_anim->setScale(irr::core::vector3df(m_player_base_scale));
             m_player_anim->setPosition(irr::core::vector3df(0.0f, m_player_base_y, 0.0f));
+            m_player_anim->setRotation(compose_model_rotation(0.0f, m_necro_asset, adj));
         }
         if (m_rtt_necro) {
             const float paper_scale = m_player_base_scale * (2.0f / 2.05f);
             m_rtt_necro->setScale(irr::core::vector3df(paper_scale));
-            m_rtt_necro->setPosition(irr::core::vector3df(0.0f, model_ground_offset(m_necro_asset, paper_scale) + adj.ground_offset, 0.0f));
-            m_rtt_necro->setRotation(irr::core::vector3df(m_necro_asset.flip_x_180 ? 180.0f : 0.0f, 180.0f, 0.0f));
+            m_rtt_necro->setPosition(irr::core::vector3df(0.0f, model_ground_offset(m_necro_asset, paper_scale, adj) + adj.ground_offset, 0.0f));
+            m_rtt_necro->setRotation(compose_model_rotation(180.0f, m_necro_asset, adj));
         }
         return;
     }
@@ -3371,24 +3586,35 @@ void GameWorld::set_model_adjustment(const std::string& model_id, float scale, f
             if (u.unit_type != kind || !u.anim_node) continue;
             const float desired_h = (kind == "tank") ? 1.44f : ((kind == "mage") ? 1.34f : ((kind == "crossbow") ? 1.30f : 1.28f));
             u.base_scale = (desired_h / std::max(0.05f, asset_it->second.height)) * adj.scale;
-            u.base_y = model_ground_offset(asset_it->second, u.base_scale) + adj.ground_offset;
+            u.base_y = model_ground_offset(asset_it->second, u.base_scale, adj) + adj.ground_offset;
             u.anim_node->setScale(irr::core::vector3df(u.base_scale));
             u.anim_node->setPosition(irr::core::vector3df(0.0f, u.base_y, 0.0f));
+            u.anim_node->setRotation(compose_model_rotation(u.model_yaw * (180.0f / PI_F) + 180.0f, asset_it->second, adj));
+        }
+        if (kind == "mage" && m_merchant_node) {
+            const float yaw_deg = std::atan2(-m_merchant_pos.X, -m_merchant_pos.Z) * (180.0f / PI_F) + 180.0f;
+            const float sc = (1.38f / std::max(0.1f, asset_it->second.height)) * adj.scale;
+            const float gy = model_ground_offset(asset_it->second, sc, adj) + adj.ground_offset;
+            m_merchant_node->setScale(irr::core::vector3df(sc));
+            m_merchant_node->setPosition(irr::core::vector3df(m_merchant_pos.X, m_merchant_pos.Y + gy, m_merchant_pos.Z));
+            m_merchant_node->setRotation(compose_model_rotation(yaw_deg, asset_it->second, adj));
         }
         return;
     }
 
     const bool boss_only = model_id.rfind("boss_", 0) == 0;
     const std::string variant_id = boss_only ? model_id.substr(5) : model_id;
+    m_monster_portrait_dirty[(boss_only ? "boss_" : "mob_") + variant_id] = true;
     auto asset_it = m_monster_assets.find(variant_id);
     if (asset_it == m_monster_assets.end() || !asset_it->second.valid) return;
     for (auto& e : m_enemies) {
-        if (e.variant_id != variant_id || (boss_only && !e.is_boss) || !e.anim_node) continue;
+        if (e.variant_id != variant_id || (boss_only && !e.is_boss) || (!boss_only && e.is_boss) || !e.anim_node) continue;
         const float desired_h = e.target_height * e.tier_scale;
         const float sc = (desired_h / std::max(0.05f, asset_it->second.height)) * adj.scale;
-        e.model_base_y = model_ground_offset(asset_it->second, sc) + e.hover_offset + adj.ground_offset;
+        e.model_base_y = model_ground_offset(asset_it->second, sc, adj) + e.hover_offset + adj.ground_offset;
         e.anim_node->setScale(irr::core::vector3df(sc));
         e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y, 0.0f));
+        e.anim_node->setRotation(compose_model_rotation(e.model_yaw * (180.0f / PI_F) + 180.0f, asset_it->second, adj));
     }
 }
 
@@ -3414,23 +3640,24 @@ bool GameWorld::replace_model_file(const std::string& model_id, const std::strin
         if (!fresh.valid) return false;
         irr::scene::ISkinnedMesh* old_mesh = m_necro_asset.mesh;
         m_necro_asset = fresh;
+        m_player_portrait_dirty = true;
         if (m_player_anim) m_player_anim->setMesh(m_necro_asset.mesh);
         if (m_rtt_necro) m_rtt_necro->setMesh(m_necro_asset.mesh);
         const ModelAdjustment adj = get_model_adjustment("necromancer");
         m_player_base_scale = (2.05f / std::max(0.1f, m_necro_asset.height)) * adj.scale;
-        m_player_base_y = model_ground_offset(m_necro_asset, m_player_base_scale) + adj.ground_offset;
+        m_player_base_y = model_ground_offset(m_necro_asset, m_player_base_scale, adj) + adj.ground_offset;
         if (m_player_anim) {
             m_player_anim->setScale(irr::core::vector3df(m_player_base_scale));
             m_player_anim->setPosition(irr::core::vector3df(0.0f, m_player_base_y, 0.0f));
-            m_player_anim->setRotation(irr::core::vector3df(m_necro_asset.flip_x_180 ? 180.0f : 0.0f, 0.0f, 0.0f));
+            m_player_anim->setRotation(compose_model_rotation(0.0f, m_necro_asset, adj));
             m_player_cur_clip.clear();
             play_player_clip("idle", 1.0f, true);
         }
         if (m_rtt_necro) {
             const float paper_scale = m_player_base_scale * (2.0f / 2.05f);
             m_rtt_necro->setScale(irr::core::vector3df(paper_scale));
-            m_rtt_necro->setPosition(irr::core::vector3df(0.0f, model_ground_offset(m_necro_asset, paper_scale) + adj.ground_offset, 0.0f));
-            m_rtt_necro->setRotation(irr::core::vector3df(m_necro_asset.flip_x_180 ? 180.0f : 0.0f, 180.0f, 0.0f));
+            m_rtt_necro->setPosition(irr::core::vector3df(0.0f, model_ground_offset(m_necro_asset, paper_scale, adj) + adj.ground_offset, 0.0f));
+            m_rtt_necro->setRotation(compose_model_rotation(180.0f, m_necro_asset, adj));
         }
         if (old_mesh) old_mesh->drop();
     } else if (asset_id.rfind("skeleton_", 0) == 0) {
@@ -3446,16 +3673,21 @@ bool GameWorld::replace_model_file(const std::string& model_id, const std::strin
             u.anim_node->setMesh(fresh.mesh);
             const float desired_h = (kind == "tank") ? 1.44f : ((kind == "mage") ? 1.34f : ((kind == "crossbow") ? 1.30f : 1.28f));
             u.base_scale = (desired_h / std::max(0.05f, fresh.height)) * adj.scale;
-            u.base_y = model_ground_offset(fresh, u.base_scale) + adj.ground_offset;
+            u.base_y = model_ground_offset(fresh, u.base_scale, adj) + adj.ground_offset;
             u.anim_node->setScale(irr::core::vector3df(u.base_scale));
             u.anim_node->setPosition(irr::core::vector3df(0.0f, u.base_y, 0.0f));
+            u.anim_node->setRotation(compose_model_rotation(u.model_yaw * (180.0f / PI_F) + 180.0f, fresh, adj));
             u.cur_clip.clear();
             play_minion_clip(u, "idle", 1.0f, true);
         }
         if (kind == "mage" && m_merchant_node) {
             m_merchant_node->setMesh(fresh.mesh);
-            const float sc = 1.38f / std::max(0.1f, fresh.height);
+            const float yaw_deg = std::atan2(-m_merchant_pos.X, -m_merchant_pos.Z) * (180.0f / PI_F) + 180.0f;
+            const float sc = (1.38f / std::max(0.1f, fresh.height)) * adj.scale;
+            const float gy = model_ground_offset(fresh, sc, adj) + adj.ground_offset;
             m_merchant_node->setScale(irr::core::vector3df(sc));
+            m_merchant_node->setPosition(irr::core::vector3df(m_merchant_pos.X, m_merchant_pos.Y + gy, m_merchant_pos.Z));
+            m_merchant_node->setRotation(compose_model_rotation(yaw_deg, fresh, adj));
         }
         if (old_mesh) old_mesh->drop();
     } else {
@@ -3467,6 +3699,8 @@ bool GameWorld::replace_model_file(const std::string& model_id, const std::strin
         SkinnedModelAsset fresh = load_asset(tint, ModelLoader::monster_clips());
         if (!fresh.valid) return false;
         m_monster_assets[asset_id] = fresh;
+        m_monster_portrait_dirty["mob_" + asset_id] = true;
+        m_monster_portrait_dirty["boss_" + asset_id] = true;
         for (auto& e : m_enemies) {
             if (e.variant_id != asset_id || !e.anim_node) continue;
             e.anim_node->setMesh(fresh.mesh);
@@ -3474,9 +3708,10 @@ bool GameWorld::replace_model_file(const std::string& model_id, const std::strin
             const ModelAdjustment adj = get_model_adjustment(adj_id);
             const float desired_h = e.target_height * e.tier_scale;
             const float sc = (desired_h / std::max(0.05f, fresh.height)) * adj.scale;
-            e.model_base_y = model_ground_offset(fresh, sc) + e.hover_offset + adj.ground_offset;
+            e.model_base_y = model_ground_offset(fresh, sc, adj) + e.hover_offset + adj.ground_offset;
             e.anim_node->setScale(irr::core::vector3df(sc));
             e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y, 0.0f));
+            e.anim_node->setRotation(compose_model_rotation(e.model_yaw * (180.0f / PI_F) + 180.0f, fresh, adj));
             e.cur_clip.clear();
             play_enemy_clip(e, "idle", 1.0f, true);
         }
@@ -3710,7 +3945,7 @@ irr::scene::IMesh* GameWorld::create_torus_mesh(float inner_r, float outer_r, in
     }
     buf->recalculateBoundingBox();
     buf->Material.Lighting = !unlit;
-    buf->Material.BackfaceCulling = false;
+    buf->Material.BackfaceCulling = true;
     buf->Material.ColorMaterial = irr::video::ECM_DIFFUSE_AND_AMBIENT;
     if (col.getAlpha() < 250) buf->Material.MaterialType = irr::video::EMT_TRANSPARENT_VERTEX_ALPHA;
 
@@ -3751,7 +3986,7 @@ irr::scene::IMesh* GameWorld::create_cylinder_mesh(float top_r, float bot_r, flo
     }
     buf->recalculateBoundingBox();
     buf->Material.Lighting = !unlit;
-    buf->Material.BackfaceCulling = false;
+    buf->Material.BackfaceCulling = true;
     buf->Material.ColorMaterial = irr::video::ECM_DIFFUSE_AND_AMBIENT;
     if (col.getAlpha() < 250) buf->Material.MaterialType = irr::video::EMT_TRANSPARENT_VERTEX_ALPHA;
 
