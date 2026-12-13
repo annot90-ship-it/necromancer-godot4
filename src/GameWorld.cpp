@@ -3014,8 +3014,16 @@ void GameWorld::discard_item(int inv_idx) {
 }
 
 void GameWorld::buy_merchant_item(int stock_idx) {
-    if (stock_idx < 0 || stock_idx >= static_cast<int>(m_merchant_stock.size())) return;
-    const Item it = m_merchant_stock[static_cast<size_t>(stock_idx)];
+    if (stock_idx < 0 || stock_idx >= static_cast<int>(m_merchant_stock.size())) {
+        push_toast("Этот товар больше недоступен. Обновите лавку.");
+        return;
+    }
+    Item& stock_item = m_merchant_stock[static_cast<size_t>(stock_idx)];
+    if (!stock_item.valid) {
+        push_toast("Этот товар уже продан.");
+        return;
+    }
+    const Item it = stock_item;
     const int price = std::max(1, it.buy_price);
     if (m_player_gold < price) {
         push_toast("Недостаточно золота (" + std::to_string(price) + " зол.)!");
@@ -3026,7 +3034,9 @@ void GameWorld::buy_merchant_item(int stock_idx) {
         return;
     }
     m_player_gold -= price;
-    m_merchant_stock.erase(m_merchant_stock.begin() + stock_idx);
+    // Keep the slot stable: UI click zones refer to stock indices for the current frame.
+    // Marking a purchased item as sold avoids index shifts and accidental stale clicks.
+    stock_item.valid = false;
     if (m_audio) m_audio->play_loot();
     push_toast("Куплено: " + it.name + " (-" + std::to_string(price) + " зол.)");
 }
