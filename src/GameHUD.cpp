@@ -1337,7 +1337,7 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
     draw_icon(get_portrait_texture("necro"), make_rect(x0 + 15, y0 + 13, 38, 38));
     draw_panel(make_rect(x0 + 64, y0 + 14, w - 120, 36), color_f(0.09f, 0.11f, 0.16f, 0.96f), color_f(0.55f, 0.44f, 0.22f), 1);
     draw_text(m_font_18, "Персонаж и Инвентарь", make_rect(x0 + 64, y0 + 14, w - 120, 36), color_f(0.98f, 0.84f, 0.42f), true, true);
-    make_button(make_rect(x0 + w - 58, y0 + 12, 44, 40), "X", color_f(0.94f, 0.18f, 0.18f),
+    make_button(make_rect(x0 + w - 62, y0 + 10, 48, 44), "X", color_f(0.98f, 0.16f, 0.16f),
                 [this]() { m_modal = HudModal::None; }, m_font_18);
 
     // Left Paperdoll Panel
@@ -2050,10 +2050,10 @@ void GameHUD::render_modal_settings(int sw, int sh) {
     make_button(make_rect(x0 + w - 134, y0 + 12, 118, 30), "Закрыть [Esc]", color_f(0.94f, 0.27f, 0.27f),
                 [this]() { m_rebinding_action.clear(); m_modal = HudModal::None; });
 
-    const char* tabs[4] = {"Графика", "Звук", "Клавиши", "3D модели"};
-    for (int t = 0; t < 4; ++t) {
+    const char* tabs[5] = {"Графика", "Звук", "Клавиши", "3D модели", "Админ"};
+    for (int t = 0; t < 5; ++t) {
         const bool sel = (m_settings_tab == t);
-        make_button(make_rect(x0 + 16 + t * 148, y0 + 50, 142, 30), tabs[t],
+        make_button(make_rect(x0 + 16 + t * 126, y0 + 50, 120, 30), tabs[t],
                     sel ? color_f(0.86f, 0.68f, 0.26f) : color_f(0.36f, 0.42f, 0.50f),
                     [this, t]() { m_settings_tab = t; }, m_font_11, false,
                     sel ? color_f(0.16f, 0.14f, 0.08f, 0.98f) : color_f(0.08f, 0.10f, 0.15f, 0.94f));
@@ -2174,7 +2174,7 @@ void GameHUD::render_modal_settings(int sw, int sh) {
                         m_toast_text = "Клавиши сброшены по умолчанию";
                         m_toast_timer = 2.6f;
                     });
-    } else {
+    } else if (m_settings_tab == 3) {
         const std::vector<std::pair<std::string, std::string>> model_entries = {
             {"necromancer", "Некромант"},
             {"skeleton_minion", "Скелет-воин"},
@@ -2247,7 +2247,7 @@ void GameHUD::render_modal_settings(int sw, int sh) {
                         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
                         if (GetOpenFileNameW(&ofn)) {
                             char path[MAX_PATH * 4] = {};
-                            WideCharToMultiByte(CP_ACP, 0, file_name, -1, path, static_cast<int>(sizeof(path)), nullptr, nullptr);
+                            WideCharToMultiByte(CP_UTF8, 0, file_name, -1, path, static_cast<int>(sizeof(path)), nullptr, nullptr);
                             if (m_world->replace_model_file(id, path)) {
                                 m_toast_text = "Модель загружена: " + id;
                                 m_toast_timer = 3.0f;
@@ -2260,6 +2260,33 @@ void GameHUD::render_modal_settings(int sw, int sh) {
 #endif
         draw_text(m_font_11, "Масштаб и привязка сохраняются в model_settings.ini. Свои FBX/GLTF/GLB — в model_paths.ini.\nНовый файл заменяет выбранный тип модели во всех местах, где он используется.",
                   make_rect(body.UpperLeftCorner.X + 214, body.LowerRightCorner.Y - 100, 356, 48), color_f(0.70f, 0.78f, 0.88f));
+    } else {
+        draw_text(m_font_18, "Администрирование прокачки", make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 18, 560, 28), color_f(0.96f, 0.82f, 0.42f));
+        const int current_xp_mult = m_world->get_xp_multiplier();
+        draw_text(m_font_14, "Текущий множитель опыта: x" + std::to_string(current_xp_mult),
+                  make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 64, 420, 28), color_f(0.30f, 0.90f, 0.72f));
+        const int ctrl_y = body.UpperLeftCorner.Y + 112;
+        auto set_xp = [this](int value) { m_world->set_xp_multiplier(value); };
+        make_button(make_rect(body.UpperLeftCorner.X + 16, ctrl_y, 86, 34), "−10", color_f(0.40f, 0.52f, 0.68f),
+                    [set_xp, current_xp_mult]() { set_xp(current_xp_mult - 10); }, m_font_14);
+        make_button(make_rect(body.UpperLeftCorner.X + 110, ctrl_y, 86, 34), "−1", color_f(0.40f, 0.52f, 0.68f),
+                    [set_xp, current_xp_mult]() { set_xp(current_xp_mult - 1); }, m_font_14);
+        make_button(make_rect(body.UpperLeftCorner.X + 204, ctrl_y, 86, 34), "+1", color_f(0.22f, 0.74f, 0.97f),
+                    [set_xp, current_xp_mult]() { set_xp(current_xp_mult + 1); }, m_font_14);
+        make_button(make_rect(body.UpperLeftCorner.X + 298, ctrl_y, 86, 34), "+10", color_f(0.22f, 0.74f, 0.97f),
+                    [set_xp, current_xp_mult]() { set_xp(current_xp_mult + 10); }, m_font_14);
+        draw_text(m_font_14, "Быстрый выбор:", make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 176, 200, 24), color_f(0.88f, 0.90f, 0.96f));
+        const int presets[9] = {1, 2, 3, 4, 5, 10, 20, 50, 100};
+        for (int i = 0; i < 9; ++i) {
+            const int value = presets[i];
+            const int bx = body.UpperLeftCorner.X + 12 + i * 66;
+            const bool selected = current_xp_mult == value;
+            make_button(make_rect(bx, body.UpperLeftCorner.Y + 208, 60, 34), "x" + std::to_string(value),
+                        selected ? color_f(0.28f, 0.84f, 0.56f) : color_f(0.36f, 0.46f, 0.60f),
+                        [set_xp, value]() { set_xp(value); }, m_font_11);
+        }
+        draw_text(m_font_11, "x1 — обычная скорость. Множитель сохраняется в admin_settings.ini и действует на весь получаемый опыт.",
+                  make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 270, 570, 42), color_f(0.72f, 0.80f, 0.90f));
     }
 }
 

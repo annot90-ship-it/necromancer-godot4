@@ -137,11 +137,13 @@ Item LootSystem::make_consumable(const std::string& effect_id, int count) {
 
 int LootSystem::roll_gold_for_kill(int zone_level, const std::string& tier) {
     const float base = 5.0f + static_cast<float>(zone_level) * 4.0f;
-    if (tier == "boss") return static_cast<int>(std::lround(base * 8.5f + randf_range(16.0f, 34.0f)));
-    if (tier == "miniboss") return static_cast<int>(std::lround(base * 4.2f + randf_range(6.0f, 16.0f)));
-    if (tier == "elite") return static_cast<int>(std::lround(base * 2.2f + randf_range(3.0f, 8.0f)));
-    if (tier == "heavy") return static_cast<int>(std::lround(base * 1.5f + randf_range(1.0f, 5.0f)));
-    return static_cast<int>(std::lround(base * randf_range(0.75f, 1.35f)));
+    float amount = 0.0f;
+    if (tier == "boss") amount = base * 8.5f + randf_range(16.0f, 34.0f);
+    else if (tier == "miniboss") amount = base * 4.2f + randf_range(6.0f, 16.0f);
+    else if (tier == "elite") amount = base * 2.2f + randf_range(3.0f, 8.0f);
+    else if (tier == "heavy") amount = base * 1.5f + randf_range(1.0f, 5.0f);
+    else amount = base * randf_range(0.75f, 1.35f);
+    return std::max(1, static_cast<int>(std::lround(amount * 0.60f)));
 }
 
 std::string LootSystem::roll_rarity(const std::string& tier) {

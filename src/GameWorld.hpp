@@ -241,6 +241,7 @@ public:
     void upgrade_equipped(const std::string& slot_id);
     void sell_all_junk();
     void set_auto_loot(bool enabled);
+    void set_xp_multiplier(int multiplier);
     void collect_nearby_loot();
 
     void apply_graphics_settings(float render_dist, bool shadows_on, int fps_limit);
@@ -260,6 +261,7 @@ public:
     int get_max_level() const { return 30; }
     int get_xp() const { return m_player_xp; }
     int get_xp_next() const { return m_player_xp_next; }
+    int get_xp_multiplier() const { return m_xp_multiplier; }
     int get_kills() const { return m_kills_count; }
     int get_gold() const { return m_player_gold; }
     int get_talent_points() const { return m_talent_points; }
@@ -471,7 +473,8 @@ private:
     // RPG state
     int m_player_level = 1;
     int m_player_xp = 0;
-    int m_player_xp_next = 55;
+    int m_player_xp_next = 150;
+    int m_xp_multiplier = 1;
     int m_talent_points = 1;
     int m_kills_count = 0;
     int m_player_gold = 25;

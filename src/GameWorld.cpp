@@ -207,6 +207,11 @@ int64_t GameWorld::cell_key(float x, float z, float cell_size) {
 
 void GameWorld::init() {
     {
+        std::ifstream admin_settings("admin_settings.ini");
+        int saved_multiplier = 1;
+        if (admin_settings >> saved_multiplier) m_xp_multiplier = clampi(saved_multiplier, 1, 100);
+    }
+    {
         std::ifstream settings("model_settings.ini");
         std::string id;
         float scale = 1.0f, offset = 0.0f;
@@ -1069,7 +1074,7 @@ void GameWorld::spawn_all_zone_encounters() {
 
         const int lvl_offset = std::max(0, mob_lvl - spec.min_mob_level);
         const float lvl_stat_mult = 1.0f + static_cast<float>(lvl_offset) * 0.08f;
-        e.xp_reward = static_cast<int>(std::lround(static_cast<float>(td.xp) * (1.0f + static_cast<float>(mob_lvl - 1) * 0.10f)));
+        e.xp_reward = static_cast<int>(std::lround(static_cast<float>(td.xp) * (1.0f + static_cast<float>(mob_lvl - 1) * 0.10f) * 0.70f));
         e.max_hp = std::round(spec.base_hp * td.hp_mult * lvl_stat_mult);
         e.hp = e.max_hp;
         e.damage = std::max(1.0f, std::round(spec.damage * td.dmg_mult * (1.0f + static_cast<float>(lvl_offset) * 0.06f) * 0.5f));
@@ -1223,7 +1228,7 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
                 if (e.anim_node) {
                     const float side = (e.id % 2 == 0) ? 1.0f : -1.0f;
                     const float yaw = e.model_yaw * (180.0f / PI_F) + 180.0f;
-                    e.anim_node->setRotation(irr::core::vector3df(180.0f, yaw, side * 88.0f * fall));
+                    e.anim_node->setRotation(irr::core::vector3df(0.0f, yaw, side * 88.0f * fall));
                     e.anim_node->setPosition(irr::core::vector3df(0.0f, lerpf(e.model_base_y, 0.22f, fall), 0.0f));
                 }
                 if (e.death_elapsed >= 3.0f && e.root) e.root->setVisible(false);
@@ -1316,7 +1321,7 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
                     if (e.attack_cooldown <= 0.0f) {
                         e.attack_cooldown = e.attack_interval;
                         e.attack_anim_timer = 0.45f;
-                        play_enemy_clip(e, "attack", 1.15f, true);
+                        play_enemy_clip(e, e.is_ranged ? "attack_ranged" : "attack", 1.15f, true);
                         if (e.is_ranged) {
                             spawn_enemy_orb(e.pos + irr::core::vector3df(0, 1.3f, 0),
                                             target_pos + irr::core::vector3df(0, 1.0f, 0),
@@ -1387,10 +1392,10 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
                         ? std::sin(attack_phase * PI_F) * 8.0f : 0.0f;
                     const float roll = std::sin(e.anim_phase) * (is_moving ? 2.4f : 0.45f);
                     e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y + bob, 0.0f));
-                    e.anim_node->setRotation(irr::core::vector3df(180.0f - attack_lean, yaw_deg, roll));
+                    e.anim_node->setRotation(irr::core::vector3df(-attack_lean, yaw_deg, roll));
                 } else {
                     e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y, 0.0f));
-                    e.anim_node->setRotation(irr::core::vector3df(180.0f, yaw_deg, 0.0f));
+                    e.anim_node->setRotation(irr::core::vector3df(0.0f, yaw_deg, 0.0f));
                 }
             }
             if (e.hit_flash_timer <= 0.0f && e.attack_anim_timer <= 0.0f) {
@@ -1962,7 +1967,7 @@ void GameWorld::update_enemies_and_culling(float delta) {
                     e.vel.set(0, 0, 0);
                     if (e.ring_node) e.ring_node->setVisible(true);
                     if (e.anim_node) {
-                        e.anim_node->setRotation(irr::core::vector3df(180.0f, e.model_yaw * (180.0f / PI_F) + 180.0f, 0));
+                        e.anim_node->setRotation(irr::core::vector3df(0.0f, e.model_yaw * (180.0f / PI_F) + 180.0f, 0));
                         e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y, 0.0f));
                     }
                     play_enemy_clip(e, "idle", 1.0f, true);
@@ -1986,7 +1991,7 @@ void GameWorld::update_enemies_and_culling(float delta) {
                                 e.anim_node->setScale(irr::core::vector3df(sc));
                                 e.model_base_y = -it_ma->second.min_y * sc + e.hover_offset + adj.ground_offset;
                                 e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y, 0.0f));
-                                e.anim_node->setRotation(irr::core::vector3df(180.0f, e.model_yaw * (180.0f / PI_F) + 180.0f, 0.0f));
+                                e.anim_node->setRotation(irr::core::vector3df(0.0f, e.model_yaw * (180.0f / PI_F) + 180.0f, 0.0f));
                                 e.anim_node->setTransitionTime(0.14f);
                                 play_enemy_clip(e, "idle", 1.0f, true);
                             }
@@ -2240,7 +2245,7 @@ void GameWorld::cast_skull() {
     }
 
     const bool is_crit = (m_spell_crit_chance > 0.0f && randf01() < m_spell_crit_chance);
-    const float dmg = m_spell_power * 0.575f * (is_crit ? 1.75f : 1.0f);
+    const float dmg = m_spell_power * 0.2875f * (is_crit ? 1.75f : 1.0f);
     if (is_crit && target_idx >= 0) {
         char buf[96];
         snprintf(buf, sizeof(buf), "Крит! Синий череп (%d)", static_cast<int>(std::lround(dmg)));
@@ -2253,14 +2258,14 @@ void GameWorld::cast_skull() {
 void GameWorld::cast_bone_blast() {
     if (m_dead || m_nova_cd > 0.0f) return;
     if (!spend_mana(26.0f)) return;
-    m_nova_cd = std::max(2.5f, 6.0f - m_nova_cd_reduction);
+    m_nova_cd = 0.5f;
     m_action_lock_timer = 0.42f;
     play_player_clip("spell", 1.35f, true);
     if (m_audio) m_audio->play_cast();
     spawn_pulse_ring(m_player_pos, color_f(0.51f, 0.55f, 0.97f), 7.5f);
 
     const bool is_crit = (m_spell_crit_chance > 0.0f && randf01() < m_spell_crit_chance);
-    const float dmg = m_spell_power * 0.725f * m_nova_power_mult * (is_crit ? 1.75f : 1.0f);
+    const float dmg = m_spell_power * 0.3625f * m_nova_power_mult * (is_crit ? 1.75f : 1.0f);
     float hit_total = 0.0f;
     for (int idx : m_active_enemy_indices) {
         EnemyUnit& e = m_enemies[static_cast<size_t>(idx)];
@@ -2385,13 +2390,13 @@ void GameWorld::award_xp(int amount) {
         m_player_xp = m_player_xp_next;
         return;
     }
-    m_player_xp += amount;
+    m_player_xp += amount * clampi(m_xp_multiplier, 1, 100);
     bool leveled = false;
     while (m_player_level < MAX_PLAYER_LEVEL && m_player_xp >= m_player_xp_next) {
         m_player_xp -= m_player_xp_next;
         m_player_level += 1;
         m_talent_points += 1;
-        m_player_xp_next = static_cast<int>(std::lround(static_cast<float>(m_player_xp_next) * 1.32f + 35.0f));
+        m_player_xp_next = static_cast<int>(std::lround(static_cast<float>(m_player_xp_next) * 1.42f + 45.0f));
         leveled = true;
     }
     if (m_player_level >= MAX_PLAYER_LEVEL) {
@@ -2710,7 +2715,7 @@ void GameWorld::apply_player_stats(bool restore_full) {
     const float hp_flat = (pact_rank > 0) ? 120.0f : 0.0f;
 
     m_max_hp = std::round((28.0f + static_cast<float>(stamina) * 3.0f + hp_flat) * hp_mult);
-    m_max_mana = 40.0f + static_cast<float>(intellect) * 12.0f + static_cast<float>(mana_rank) * 45.0f;
+    m_max_mana = (40.0f + static_cast<float>(intellect) * 12.0f + static_cast<float>(mana_rank) * 45.0f) * 0.80f;
     m_mana_regen = (4.5f + static_cast<float>(intellect) * 0.12f + static_cast<float>(lvl_bonus) * 0.25f) * (1.0f + static_cast<float>(mana_rank) * 0.30f);
 
     const float sp_scroll = (m_scroll_power_timer > 0.0f) ? 1.25f : 1.0f;
@@ -2723,7 +2728,7 @@ void GameWorld::apply_player_stats(bool restore_full) {
     m_spell_crit_chance = std::min(0.65f, 0.05f + static_cast<float>(dark_crit_rank) * 0.06f);
     m_mana_cost_mult = std::max(0.55f, 1.0f - static_cast<float>(eff_rank) * 0.10f);
     m_nova_power_mult = 1.0f + static_cast<float>(nova_rank) * 0.22f;
-    m_nova_cd_reduction = static_cast<float>(nova_rank) * 0.8f;
+    m_nova_cd_reduction = 0.0f;
     m_heal_mult = 1.0f + static_cast<float>(heal_rank) * 0.20f;
     m_minion_vampirism_ratio = static_cast<float>(vamp_rank) * 0.06f;
 
@@ -3248,6 +3253,12 @@ ModelAdjustment GameWorld::get_model_adjustment(const std::string& model_id) con
     return (it != m_model_adjustments.end()) ? it->second : ModelAdjustment{};
 }
 
+void GameWorld::set_xp_multiplier(int multiplier) {
+    m_xp_multiplier = clampi(multiplier, 1, 100);
+    std::ofstream settings("admin_settings.ini", std::ios::trunc);
+    if (settings) settings << m_xp_multiplier << "\n";
+}
+
 void GameWorld::set_model_adjustment(const std::string& model_id, float scale, float ground_offset) {
     if (model_id.empty()) return;
     const ModelAdjustment adj{clampf(scale, 0.35f, 3.0f), clampf(ground_offset, -2.0f, 2.0f)};
@@ -3298,7 +3309,7 @@ void GameWorld::set_model_adjustment(const std::string& model_id, float scale, f
         if (e.variant_id != variant_id || (boss_only && !e.is_boss) || !e.anim_node) continue;
         const float desired_h = e.target_height * e.tier_scale;
         const float sc = (desired_h / std::max(0.05f, asset_it->second.height)) * adj.scale;
-        e.model_base_y = (asset_it->second.min_y + asset_it->second.height) * sc + e.hover_offset + adj.ground_offset;
+        e.model_base_y = -asset_it->second.min_y * sc + e.hover_offset + adj.ground_offset;
         e.anim_node->setScale(irr::core::vector3df(sc));
         e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y, 0.0f));
     }
@@ -3315,6 +3326,7 @@ bool GameWorld::replace_model_file(const std::string& model_id, const std::strin
         ext = path.substr(dot);
         std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     }
+    if (ext != ".fbx" && ext != ".gltf" && ext != ".glb") return false;
     const bool is_fbx = (ext == ".fbx");
     auto load_asset = [&](irr::video::SColor tint, const std::vector<ClipRequest>& clips) {
         return is_fbx ? m_loader.load_skinned_fbx(path, tint, clips) : m_loader.load_skinned_gltf(path, clips);
@@ -3383,7 +3395,7 @@ bool GameWorld::replace_model_file(const std::string& model_id, const std::strin
             const ModelAdjustment adj = get_model_adjustment(adj_id);
             const float desired_h = e.target_height * e.tier_scale;
             const float sc = (desired_h / std::max(0.05f, fresh.height)) * adj.scale;
-            e.model_base_y = (fresh.min_y + fresh.height) * sc + e.hover_offset + adj.ground_offset;
+            e.model_base_y = -fresh.min_y * sc + e.hover_offset + adj.ground_offset;
             e.anim_node->setScale(irr::core::vector3df(sc));
             e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y, 0.0f));
             e.cur_clip.clear();
@@ -3429,7 +3441,7 @@ float GameWorld::get_ability_cooldown(const std::string& id) const {
 
 float GameWorld::get_ability_max_cooldown(const std::string& id) const {
     if (id == "blue_skull") return 0.6f;
-    if (id == "bone_blast") return std::max(2.5f, 6.0f - m_nova_cd_reduction);
+    if (id == "bone_blast") return 0.5f;
     if (id == "bone_shield") return 12.0f;
     if (id == "dark_heal") return 8.0f;
     if (id == "recall_sanctuary") return 8.0f;
