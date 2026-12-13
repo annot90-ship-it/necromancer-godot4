@@ -98,41 +98,67 @@ void compute_skinned_bounds(irr::scene::ISkinnedMesh* mesh,
                             const std::unordered_map<std::string, AnimClipRange>& clips,
                             float& out_min_y,
                             float& out_height,
-                            irr::core::aabbox3df& out_bounds) {
+                            irr::core::aabbox3df& out_bounds,
+                            float& out_death_min_y,
+                            irr::core::aabbox3df& out_death_bounds) {
     if (!mesh) {
         out_min_y = 0.0f;
         out_height = 1.5f;
         out_bounds = irr::core::aabbox3df(-0.5f, 0.0f, -0.5f, 0.5f, 1.5f, 0.5f);
+        out_death_min_y = 0.0f;
+        out_death_bounds = out_bounds;
         return;
     }
-    float eval_frame = 0.0f;
-    const auto idle_it = clips.find("idle");
-    if (idle_it != clips.end() && idle_it->second.valid) {
-        eval_frame = idle_it->second.start_frame;
-    }
-    mesh->animateMesh(eval_frame, 1.0f);
-    mesh->skinMesh();
 
-    irr::core::aabbox3df box;
-    bool any_vert = false;
-    auto& skin_bufs = mesh->getMeshBuffers();
-    const irr::u32 buf_cnt = skin_bufs.size();
-    for (irr::u32 b = 0; b < buf_cnt; ++b) {
-        irr::scene::SSkinMeshBuffer* sb = skin_bufs[b];
-        if (!sb) continue;
-        const bool has_xform = !sb->Transformation.isIdentity();
-        const irr::u32 vcnt = sb->getVertexCount();
-        for (irr::u32 v = 0; v < vcnt; ++v) {
-            irr::core::vector3df p = sb->getPosition(v);
-            if (has_xform) sb->Transformation.transformVect(p);
-            if (!any_vert) {
-                box.reset(p);
-                any_vert = true;
-            } else {
-                box.addInternalPoint(p);
+    auto measure_frame = [&](float frame, irr::core::aabbox3df& box) -> bool {
+        mesh->animateMesh(frame, 1.0f);
+        mesh->skinMesh();
+        bool any_vert = false;
+        auto& skin_bufs = mesh->getMeshBuffers();
+        const irr::u32 buf_cnt = skin_bufs.size();
+        for (irr::u32 b = 0; b < buf_cnt; ++b) {
+            irr::scene::SSkinMeshBuffer* sb = skin_bufs[b];
+            if (!sb) continue;
+            const bool has_xform = !sb->Transformation.isIdentity();
+            const irr::u32 vcnt = sb->getVertexCount();
+            for (irr::u32 v = 0; v < vcnt; ++v) {
+                irr::core::vector3df p = sb->getPosition(v);
+                if (has_xform) sb->Transformation.transformVect(p);
+                if (!any_vert) {
+                    box.reset(p);
+                    any_vert = true;
+                } else {
+                    box.addInternalPoint(p);
+                }
             }
         }
+        return any_vert;
+    };
+
+    float idle_start = 0.0f;
+    float idle_mid = 0.0f;
+    float idle_end = 0.0f;
+    const auto idle_it = clips.find("idle");
+    if (idle_it != clips.end() && idle_it->second.valid) {
+        idle_start = idle_it->second.start_frame;
+        idle_end = idle_it->second.end_frame;
+        idle_mid = (idle_start + idle_end) * 0.5f;
     }
+
+    irr::core::aabbox3df box;
+    bool any_vert = measure_frame(idle_start, box);
+    if (idle_end > idle_start + 0.5f) {
+        irr::core::aabbox3df b_mid, b_end;
+        if (measure_frame(idle_mid, b_mid)) {
+            if (!any_vert) { box = b_mid; any_vert = true; }
+            else box.addInternalBox(b_mid);
+        }
+        if (measure_frame(idle_end, b_end)) {
+            if (!any_vert) { box = b_end; any_vert = true; }
+            else box.addInternalBox(b_end);
+        }
+    }
+
     if (any_vert && box.MaxEdge.Y > box.MinEdge.Y) {
         out_bounds = box;
         out_min_y = box.MinEdge.Y;
@@ -143,6 +169,21 @@ void compute_skinned_bounds(irr::scene::ISkinnedMesh* mesh,
         out_height = 1.5f;
         out_bounds = irr::core::aabbox3df(-0.5f, 0.0f, -0.5f, 0.5f, 1.5f, 0.5f);
     }
+
+    out_death_min_y = out_min_y;
+    out_death_bounds = out_bounds;
+    const auto death_it = clips.find("death");
+    if (death_it != clips.end() && death_it->second.valid) {
+        irr::core::aabbox3df dbox;
+        if (measure_frame(death_it->second.end_frame, dbox) && dbox.MaxEdge.Y > dbox.MinEdge.Y) {
+            out_death_bounds = dbox;
+            out_death_min_y = dbox.MinEdge.Y;
+        }
+    }
+
+    // Leave the mesh cleanly in its initial idle pose.
+    mesh->animateMesh(idle_start, 1.0f);
+    mesh->skinMesh();
 }
 
 void setup_wotlk_material(irr::video::SMaterial& mat, irr::video::ITexture* tex, irr::video::SColor diffuse) {
@@ -678,6 +719,9 @@ SkinnedModelAsset ModelLoader::load_skinned_gltf(const std::string& path, const 
                     cgltf_accessor_read_float(ch.sampler->output, out_idx, q, 4);
                     irr::core::quaternion val(q[0], q[1], -q[2], q[3]);
                     val.normalize();
+                    if (wrote_key && last_rot.dotProduct(val) < 0.0f) {
+                        val.set(-val.X, -val.Y, -val.Z, -val.W);
+                    }
                     auto* rk = mesh->addRotationKey(jnt);
                     rk->frame = f;
                     rk->rotation = val;
@@ -759,7 +803,7 @@ SkinnedModelAsset ModelLoader::load_skinned_gltf(const std::string& path, const 
         }
     }
 
-    compute_skinned_bounds(mesh, asset.clips, asset.min_y, asset.height, asset.bounds);
+    compute_skinned_bounds(mesh, asset.clips, asset.min_y, asset.height, asset.bounds, asset.death_min_y, asset.death_bounds);
     asset.mesh = mesh;
     asset.valid = (mesh->getMeshBufferCount() > 0);
     cgltf_free(data);
@@ -1046,6 +1090,9 @@ SkinnedModelAsset ModelLoader::load_skinned_fbx(const std::string& path, irr::vi
         const float span_frames = static_cast<float>(dur * FBX_SAMPLE_FPS);
         const float clip_end = clip_start + std::max(1.0f, span_frames);
 
+        std::vector<irr::core::quaternion> prev_fbx_rot(scene->nodes.count);
+        std::vector<bool> has_prev_fbx_rot(scene->nodes.count, false);
+
         for (int s = 0; s < num_samples; ++s) {
             const double frac = static_cast<double>(s) / static_cast<double>(num_samples - 1);
             const double t = stack->time_begin + dur * frac;
@@ -1095,6 +1142,11 @@ SkinnedModelAsset ModelLoader::load_skinned_fbx(const std::string& path, irr::vi
                 // Conjugate for Irrlicht getMatrix_transposed()
                 rk->rotation.set(-anim_rot.X, -anim_rot.Y, -anim_rot.Z, anim_rot.W);
                 rk->rotation.normalize();
+                if (has_prev_fbx_rot[n] && prev_fbx_rot[n].dotProduct(rk->rotation) < 0.0f) {
+                    rk->rotation.set(-rk->rotation.X, -rk->rotation.Y, -rk->rotation.Z, -rk->rotation.W);
+                }
+                prev_fbx_rot[n] = rk->rotation;
+                has_prev_fbx_rot[n] = true;
 
                 auto* sk = mesh->addScaleKey(jnt);
                 sk->frame = f;
@@ -1117,7 +1169,7 @@ SkinnedModelAsset ModelLoader::load_skinned_fbx(const std::string& path, irr::vi
     mesh->updateNormalsWhenAnimating(false);
     mesh->finalize();
 
-    compute_skinned_bounds(mesh, asset.clips, asset.min_y, asset.height, asset.bounds);
+    compute_skinned_bounds(mesh, asset.clips, asset.min_y, asset.height, asset.bounds, asset.death_min_y, asset.death_bounds);
     asset.mesh = mesh;
     asset.valid = (mesh->getMeshBufferCount() > 0);
     ufbx_free_scene(scene);

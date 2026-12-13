@@ -27,6 +27,8 @@ struct SkinnedModelAsset {
     float min_y = 0.0f;
     float height = 1.6f;
     irr::core::aabbox3df bounds{{-0.5f, 0.0f, -0.5f}, {0.5f, 1.5f, 0.5f}};
+    float death_min_y = 0.0f;
+    irr::core::aabbox3df death_bounds{{-0.5f, 0.0f, -0.5f}, {0.5f, 1.5f, 0.5f}};
     bool flip_x_180 = false;
     bool valid = false;
 };

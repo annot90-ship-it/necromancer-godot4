@@ -13,7 +13,7 @@ constexpr float BOSS_ZONE_MAX_RADIUS = 2896.0f;
 constexpr float ISLAND_SHORE_RADIUS = 2916.0f;
 constexpr float ARENA_RADIUS = 2896.0f;
 constexpr int MAX_ARMY = 18;
-constexpr int TERRAIN_SEGMENTS = 224;
+constexpr int TERRAIN_SEGMENTS = 144;
 
 struct LakeSpec {
     std::string name;

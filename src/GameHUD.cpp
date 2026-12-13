@@ -896,15 +896,35 @@ void GameHUD::render_player_and_target_frames(int, int) {
                    is_b ? color_f(0.96f, 0.72f, 0.22f) : color_f(0.76f, 0.34f, 0.24f), 2);
         m_blocking_rects.push_back(tf);
 
-        draw_text(m_font_11, tgt->enemy_name, R(314, 21, 145, 18), color_f(0.99f, 0.72f, 0.62f), false, true);
         std::string tier_tag;
         irr::video::SColor tier_c = color_f(0.84f, 0.86f, 0.90f);
         if (tgt->tier == "boss") { tier_tag = "БОСС"; tier_c = color_f(0.99f, 0.78f, 0.24f); }
         else if (tgt->tier == "miniboss") { tier_tag = "ЭЛ. БОСС"; tier_c = color_f(0.99f, 0.78f, 0.24f); }
         else if (tgt->tier == "elite") { tier_tag = "Элита"; tier_c = color_f(0.84f, 0.68f, 0.98f); }
         else if (tgt->tier == "heavy") { tier_tag = "Боец"; }
+
+        const irr::core::recti name_r = R(314, 21, tier_tag.empty() ? 190 : 126, 18);
+        std::string disp_name = tgt->enemy_name;
+        if (m_font_11 && !disp_name.empty()) {
+            const irr::u32 max_w = static_cast<irr::u32>(std::max(24, name_r.getWidth()));
+            if (m_font_11->getDimension(to_irr_wstr(disp_name).c_str()).Width > max_w) {
+                while (!disp_name.empty()) {
+                    while (!disp_name.empty() && (static_cast<unsigned char>(disp_name.back()) & 0xC0) == 0x80) {
+                        disp_name.pop_back();
+                    }
+                    if (!disp_name.empty()) disp_name.pop_back();
+                    if (disp_name.empty() ||
+                        m_font_11->getDimension(to_irr_wstr(disp_name + "...").c_str()).Width <= max_w) {
+                        break;
+                    }
+                }
+                if (!disp_name.empty()) disp_name += "...";
+            }
+        }
+        draw_text(m_font_11, disp_name, name_r, color_f(0.99f, 0.72f, 0.62f), false, true, true, &name_r);
         if (!tier_tag.empty()) {
-            draw_text(m_font_11, tier_tag, R(448, 22, 60, 16), tier_c, true, true);
+            const irr::core::recti tier_r = R(444, 22, 62, 16);
+            draw_text(m_font_11, tier_tag, tier_r, tier_c, true, true, true, &tier_r);
         }
 
         char thp_buf[64];
@@ -1693,7 +1713,7 @@ void GameHUD::render_modal_talents(int sw, int sh) {
         char tb[64];
         snprintf(tb, sizeof(tb), "%s (%d)", branch_titles[b], spent[b]);
         const bool sel = (m_talent_tab == b);
-        const irr::core::recti tab_r(x0 + 14 + b * 220, y0 + 62, 214, 32);
+        const irr::core::recti tab_r = make_rect(x0 + 14 + b * 220, y0 + 62, 214, 32);
         make_button(tab_r, tb,
                     sel ? branch_cols[b] : color_f(0.36f, 0.34f, 0.28f),
                     [this, b]() { m_talent_tab = b; }, m_font_11, false,
@@ -1818,7 +1838,7 @@ void GameHUD::render_modal_talents(int sw, int sh) {
         draw_text(m_font_11, rb, rbox, (cur >= td.max_rank) ? color_f(0.99f, 0.85f, 0.35f) : (can_learn ? color_f(0.32f, 0.96f, 0.56f) : color_f(0.86f, 0.90f, 0.94f)), true, true);
 
         // Caption pill below node
-        const irr::core::recti cap_bg(p.X - 42, p.Y + node_h + 4, node_w + 84, 17);
+        const irr::core::recti cap_bg = make_rect(p.X - 42, p.Y + node_h + 4, node_w + 84, 17);
         draw_panel(cap_bg, color_f(0.03f, 0.04f, 0.08f, 0.78f),
                    is_sel ? active_bcol : color_f(0.22f, 0.26f, 0.34f, 0.55f), 1);
         const irr::video::SColor cap_c = (cur >= td.max_rank) ? color_f(0.98f, 0.86f, 0.44f)
@@ -2084,31 +2104,63 @@ void GameHUD::render_modal_shop(int sw, int sh) {
 
 
 void GameHUD::apply_display_mode(int width, int height, bool fullscreen) {
-    if (!m_device || !m_driver || width < 1280 || height < 720 || width > 1920 || height > 1080) return;
+    if (!m_device || !m_driver || width < 800 || height < 600 || width > 7680 || height > 4320) return;
 #ifdef _WIN32
-    HWND hwnd = GetForegroundWindow();
+    HWND hwnd = reinterpret_cast<HWND>(m_driver->getExposedVideoData().D3D9.HWnd);
+    if (!hwnd) hwnd = GetActiveWindow();
+    if (!hwnd) hwnd = GetForegroundWindow();
     DWORD pid = 0;
     if (hwnd) GetWindowThreadProcessId(hwnd, &pid);
     if (!hwnd || pid != GetCurrentProcessId()) {
-        m_toast_text = "Не удалось определить окно игры"; m_toast_timer = 2.5f; return;
+        m_toast_text = "Не удалось определить окно игры";
+        m_toast_timer = 2.5f;
+        return;
     }
+
+    static int s_last_windowed_w = 1280;
+    static int s_last_windowed_h = 720;
+    if (!m_fullscreen && m_resolution_width >= 800 && m_resolution_height >= 600) {
+        s_last_windowed_w = m_resolution_width;
+        s_last_windowed_h = m_resolution_height;
+    }
+
+    ChangeDisplaySettingsW(nullptr, 0);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    const bool has_mon = (mon != nullptr && GetMonitorInfoW(mon, &mi) != FALSE);
+    const int mon_x = has_mon ? mi.rcMonitor.left : 0;
+    const int mon_y = has_mon ? mi.rcMonitor.top : 0;
+    const int mon_w = has_mon ? std::max(800, static_cast<int>(mi.rcMonitor.right - mi.rcMonitor.left))
+                              : std::max(800, GetSystemMetrics(SM_CXSCREEN));
+    const int mon_h = has_mon ? std::max(600, static_cast<int>(mi.rcMonitor.bottom - mi.rcMonitor.top))
+                              : std::max(600, GetSystemMetrics(SM_CYSCREEN));
+
     if (fullscreen) {
-        DEVMODEW dm{};
-        dm.dmSize = sizeof(dm); dm.dmPelsWidth = width; dm.dmPelsHeight = height; dm.dmBitsPerPel = 32;
-        dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
-        if (ChangeDisplaySettingsW(&dm, CDS_FULLSCREEN) != DISP_CHANGE_SUCCESSFUL) {
-            m_toast_text = "Монитор не поддерживает выбранный режим"; m_toast_timer = 2.8f; return;
-        }
         SetWindowLongPtrW(hwnd, GWL_STYLE, static_cast<LONG_PTR>(WS_POPUP | WS_VISIBLE));
-        SetWindowPos(hwnd, HWND_TOP, 0, 0, width, height, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        SetWindowPos(hwnd, HWND_TOP, mon_x, mon_y, mon_w, mon_h, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     } else {
-        ChangeDisplaySettingsW(nullptr, 0);
+        int target_w = width;
+        int target_h = height;
+        if (m_fullscreen && target_w >= mon_w && target_h >= mon_h) {
+            target_w = (s_last_windowed_w < mon_w) ? s_last_windowed_w : 1280;
+            target_h = (s_last_windowed_h < mon_h) ? s_last_windowed_h : 720;
+        } else {
+            s_last_windowed_w = target_w;
+            s_last_windowed_h = target_h;
+        }
+        const int work_x = has_mon ? mi.rcWork.left : 0;
+        const int work_y = has_mon ? mi.rcWork.top : 0;
+        const int work_w = has_mon ? std::max(800, static_cast<int>(mi.rcWork.right - mi.rcWork.left)) : mon_w;
+        const int work_h = has_mon ? std::max(600, static_cast<int>(mi.rcWork.bottom - mi.rcWork.top)) : mon_h;
         const DWORD style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
         SetWindowLongPtrW(hwnd, GWL_STYLE, static_cast<LONG_PTR>(style));
-        RECT r{0, 0, width, height}; AdjustWindowRect(&r, style, FALSE);
-        const int ww = r.right-r.left, hh = r.bottom-r.top;
-        const int x = std::max(0, (GetSystemMetrics(SM_CXSCREEN)-ww)/2);
-        const int y = std::max(0, (GetSystemMetrics(SM_CYSCREEN)-hh)/2);
+        RECT r{0, 0, target_w, target_h};
+        AdjustWindowRect(&r, style, FALSE);
+        const int ww = r.right - r.left;
+        const int hh = r.bottom - r.top;
+        const int x = work_x + std::max(0, (work_w - ww) / 2);
+        const int y = work_y + std::max(0, (work_h - hh) / 2);
         SetWindowPos(hwnd, HWND_NOTOPMOST, x, y, ww, hh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     }
     m_device->setResizable(!fullscreen);
@@ -2116,12 +2168,18 @@ void GameHUD::apply_display_mode(int width, int height, bool fullscreen) {
     GetClientRect(hwnd, &client_rect);
     const int client_width = std::max(1, static_cast<int>(client_rect.right - client_rect.left));
     const int client_height = std::max(1, static_cast<int>(client_rect.bottom - client_rect.top));
-    m_resolution_width = client_width; m_resolution_height = client_height; m_fullscreen = fullscreen;
+    m_resolution_width = client_width;
+    m_resolution_height = client_height;
+    m_fullscreen = fullscreen;
     m_driver->OnResize(irr::core::dimension2du(static_cast<irr::u32>(client_width), static_cast<irr::u32>(client_height)));
-    char msg[96]; snprintf(msg, sizeof(msg), "%s: %d x %d", fullscreen ? "Полный экран" : "Оконный режим", width, height);
-    m_toast_text = msg; m_toast_timer = 2.8f;
+    char msg[96];
+    snprintf(msg, sizeof(msg), "%s: %d x %d", fullscreen ? "Полный экран" : "Оконный режим", client_width, client_height);
+    m_toast_text = msg;
+    m_toast_timer = 2.8f;
 #else
-    (void)fullscreen; m_toast_text = "Смена режима экрана доступна в Windows-сборке"; m_toast_timer = 2.8f;
+    (void)fullscreen;
+    m_toast_text = "Смена режима экрана доступна в Windows-сборке";
+    m_toast_timer = 2.8f;
 #endif
 }
 
