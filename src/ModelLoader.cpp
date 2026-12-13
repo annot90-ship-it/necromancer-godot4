@@ -649,7 +649,8 @@ SkinnedModelAsset ModelLoader::load_skinned_gltf(const std::string& path, const 
 
 SkinnedModelAsset ModelLoader::load_skinned_fbx(const std::string& path, irr::video::SColor tint, const std::vector<ClipRequest>& clips) {
     SkinnedModelAsset asset;
-    asset.flip_x_180 = true;
+    // ufbx already converts the scene to Irrlicht's left-handed Y-up axes.
+    // Do not apply a second 180-degree X rotation: it inverts the model vertically.
     if (!m_smgr || !m_driver) return asset;
 
     ufbx_load_opts opts{};
