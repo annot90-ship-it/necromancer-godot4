@@ -194,7 +194,9 @@ const std::unordered_map<std::string, ActionAbilityDef>& GameHUD::action_defs() 
         {"dark_heal", {"dark_heal", "Лечение", "Тёмное лечение", "22", "dark_heal", color_f(0.29f, 0.87f, 0.50f),
             "Исцеляет некроманта и всю армию нежити."}},
         {"recall_sanctuary", {"recall_sanctuary", "Портал", "Возврат в Святилище", "0", "recall_sanctuary", color_f(0.96f, 0.72f, 0.24f),
-            "Создаёт парные порталы на 5 минут: один здесь, второй в Святилище. Войдите в портал для перехода."}}
+            "Создаёт парные порталы на 5 минут: один здесь, второй в Святилище. Войдите в портал для перехода."}},
+        {"attack_target", {"attack_target", "Атака", "Приказ атаки", "0", "", color_f(0.95f, 0.28f, 0.24f),
+            "Приказывает всем призванным миньонам атаковать выбранную цель (выберите врага ЛКМ)."}}
     };
     return defs;
 }
@@ -207,7 +209,8 @@ GameHUD::GameHUD(irr::IrrlichtDevice* device, GameWorld* world, AudioSystem* aud
     }
     m_slot_abilities = {
         "blue_skull", "bone_blast", "summon_minion", "dark_heal", "bone_shield",
-        "summon_squad", "summon_tank", "summon_mage", "summon_crossbow", "recall_sanctuary"
+        "summon_squad", "summon_tank", "summon_mage", "summon_crossbow", "recall_sanctuary",
+        "attack_target"
     };
     reset_default_keybinds();
 }
@@ -557,6 +560,14 @@ irr::video::ITexture* GameHUD::get_ability_icon(const std::string& ability_id, i
         cv.draw_circle(16, 16, 9, color_f(0.96f, 0.72f, 0.22f));
         cv.draw_circle(16, 16, 6, color_f(0.18f, 0.62f, 0.92f));
         cv.draw_circle(16, 16, 3, color_f(0.85f, 0.96f, 1.0f));
+    } else if (ability_id == "attack_target") {
+        cv.draw_line(7, 25, 24, 8, color_f(0.92f, 0.94f, 0.98f));
+        cv.draw_line(8, 25, 25, 8, accent);
+        cv.draw_line(25, 25, 8, 8, color_f(0.92f, 0.94f, 0.98f));
+        cv.draw_line(24, 25, 7, 8, accent);
+        cv.draw_rect(8, 20, 4, 4, color_f(0.86f, 0.68f, 0.28f));
+        cv.draw_rect(20, 20, 4, 4, color_f(0.86f, 0.68f, 0.28f));
+        cv.draw_circle(16, 16, 2, color_f(1.0f, 0.34f, 0.26f));
     } else {
         cv.draw_circle(16, 16, 7, accent);
     }
@@ -853,9 +864,28 @@ void GameHUD::render_world_nameplates(int sw, int sh) {
         if (sp.X < -100 || sp.X > sw + 100 || sp.Y < 16 || sp.Y > sh - 40) continue;
         draw_text(m_font_11, lp.label, make_rect(sp.X - 95, sp.Y - 12, 190, 14), lp.color, true, true, true);
     }
+
+    // Floating combat damage numbers
+    for (const auto& ft : m_world->get_floating_texts()) {
+        const float dur = std::max(0.1f, ft.duration);
+        const float prog = clampf(ft.age / dur, 0.0f, 1.0f);
+        const irr::core::vector3df wp = ft.world_pos + irr::core::vector3df(ft.drift_x * prog, ft.age * 1.45f, 0.0f);
+        if ((wp - cam_pos).dotProduct(cam_fwd) <= 0.35f) continue;
+        const irr::core::position2di sp = coll->getScreenCoordinatesFrom3DPosition(wp, cam);
+        if (sp.X < -80 || sp.X > sw + 80 || sp.Y < 8 || sp.Y > sh - 20) continue;
+
+        irr::u32 alpha = 255;
+        if (prog > 0.65f) {
+            alpha = static_cast<irr::u32>(clampi(static_cast<int>(std::lround(255.0f * (1.0f - (prog - 0.65f) / 0.35f))), 0, 255));
+        }
+        if (alpha == 0) continue;
+        const irr::video::SColor col(alpha, ft.color.getRed(), ft.color.getGreen(), ft.color.getBlue());
+        irr::gui::IGUIFont* f = ft.is_crit ? m_font_18 : m_font_14;
+        draw_text(f, ft.text, make_rect(sp.X - 80, sp.Y - 16, 160, 28), col, true, true, true);
+    }
 }
 
-void GameHUD::render_player_and_target_frames(int, int) {
+void GameHUD::render_player_and_target_frames(int, int sh) {
     auto R = [](int x, int y, int w, int h) { return make_rect(static_cast<int>(std::lround(x * 0.7f)), static_cast<int>(std::lround(y * 0.7f)), static_cast<int>(std::lround(w * 0.7f)), static_cast<int>(std::lround(h * 0.7f))); };
     // Player Unit Frame (top-left)
     const irr::core::recti pf = R(14, 14, 276, 78);
@@ -980,6 +1010,84 @@ void GameHUD::render_player_and_target_frames(int, int) {
     draw_text(m_font_11, a3, P(80, 136, 274, 14), color_f(0.68f, 0.82f, 0.94f));
     if (!buffs_str.empty()) {
         draw_text(m_font_11, "Эффекты: " + buffs_str, P(80, 152, 274, 14), color_f(0.98f, 0.78f, 0.28f));
+    }
+
+    // Compact Minion Health Table directly below Necromancer / Army frame (~70% smaller per card)
+    const auto& minions = m_world->get_minions();
+    if (!minions.empty()) {
+        const int sel_minion_id = m_world->get_selected_minion_id();
+        const int card_w = 114;
+        const int card_h = 26;
+        const int gap_x = 4;
+        const int gap_y = 3;
+        const int start_x = ap.UpperLeftCorner.X;
+        const int start_y = ap.LowerRightCorner.Y + 4;
+        const int max_bottom = sh - 134;
+        const int max_rows = std::max(1, (max_bottom - start_y) / (card_h + gap_y));
+
+        for (size_t i = 0; i < minions.size(); ++i) {
+            const int idx = static_cast<int>(i);
+            const int col = idx % 2;
+            const int row = idx / 2;
+            int cx = start_x + col * (card_w + gap_x);
+            int cy = start_y + row * (card_h + gap_y);
+            if (row >= max_rows) {
+                const int overflow = idx - max_rows * 2;
+                const int extra_col = 2 + (overflow / std::max(1, max_rows));
+                const int extra_row = overflow % std::max(1, max_rows);
+                cx = start_x + extra_col * (card_w + gap_x);
+                cy = start_y + extra_row * (card_h + gap_y);
+            }
+            const MinionUnit& u = minions[i];
+            const irr::core::recti cr = make_rect(cx, cy, card_w, card_h);
+            const bool is_sel = (u.id == sel_minion_id);
+
+            std::string ab_id = "summon_minion";
+            std::string short_lbl = "Скелет";
+            irr::video::SColor accent = color_f(0.18f, 0.83f, 0.75f);
+            if (u.unit_type == "tank") {
+                ab_id = "summon_tank";
+                short_lbl = "Танк";
+                accent = color_f(0.22f, 0.74f, 0.97f);
+            } else if (u.unit_type == "mage") {
+                ab_id = "summon_mage";
+                short_lbl = "Маг";
+                accent = color_f(0.75f, 0.52f, 0.99f);
+            } else if (u.unit_type == "crossbow") {
+                ab_id = "summon_crossbow";
+                short_lbl = "Стрел.";
+                accent = color_f(0.20f, 0.83f, 0.60f);
+            }
+
+            const irr::video::SColor border_c = is_sel ? color_f(0.99f, 0.86f, 0.30f) : darken_col(accent, 0.25f);
+            const irr::video::SColor bg_c = is_sel ? color_f(0.10f, 0.14f, 0.20f, 0.94f) : color_f(0.05f, 0.07f, 0.11f, 0.88f);
+            draw_panel(cr, bg_c, border_c, is_sel ? 2 : 1);
+            m_blocking_rects.push_back(cr);
+
+            draw_icon(get_ability_icon(ab_id, accent), make_rect(cx + 3, cy + 3, 20, 20));
+
+            char title_buf[32];
+            snprintf(title_buf, sizeof(title_buf), "%s #%d", short_lbl.c_str(), idx + 1);
+            draw_text(m_font_11, title_buf, make_rect(cx + 26, cy + 1, card_w - 29, 12),
+                      is_sel ? color_f(0.99f, 0.90f, 0.45f) : color_f(0.90f, 0.93f, 0.97f), false, true);
+
+            char mhp_buf[32];
+            snprintf(mhp_buf, sizeof(mhp_buf), "%d/%d",
+                     static_cast<int>(std::lround(std::max(0.0f, u.hp))),
+                     static_cast<int>(std::lround(std::max(1.0f, u.max_hp))));
+            draw_bar(make_rect(cx + 26, cy + 14, card_w - 29, 10),
+                     std::max(0.0f, u.hp) / std::max(1.0f, u.max_hp),
+                     color_f(0.14f, 0.72f, 0.26f), color_f(0.04f, 0.06f, 0.09f, 0.94f),
+                     color_f(0.28f, 0.42f, 0.34f), mhp_buf, m_font_11);
+
+            const int mid = u.id;
+            m_click_zones.push_back(ClickZone{
+                cr,
+                [this, mid]() { m_world->select_minion(mid); },
+                nullptr,
+                nullptr
+            });
+        }
     }
 }
 
@@ -1248,7 +1356,7 @@ void GameHUD::render_chat_log(int, int sh) {
 
 void GameHUD::render_action_bar(int sw, int sh) {
     const int slot_w = 38, slot_h = 40, gap = 3;
-    const int bar_inner_w = 10 * slot_w + 9 * gap;
+    const int bar_inner_w = ACTION_BAR_SLOTS * slot_w + (ACTION_BAR_SLOTS - 1) * gap;
     const int total_w = bar_inner_w + 16;
     const int cx = sw / 2;
     const int bar_x = cx - total_w / 2;
@@ -1266,7 +1374,7 @@ void GameHUD::render_action_bar(int sw, int sh) {
     const bool shield_unlocked = m_world->is_bone_shield_unlocked();
     const auto& defs = action_defs();
 
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < ACTION_BAR_SLOTS; ++i) {
         const std::string& ab_id = m_slot_abilities[static_cast<size_t>(i)];
         auto it = defs.find(ab_id);
         if (it == defs.end()) continue;
@@ -2284,7 +2392,7 @@ void GameHUD::render_modal_settings(int sw, int sh) {
         struct KbRow { std::string act; std::string lbl; irr::EKEY_CODE* ptr; };
         const auto& defs = action_defs();
         std::vector<KbRow> rows;
-        for (int i = 0; i < 10; ++i) {
+        for (int i = 0; i < ACTION_BAR_SLOTS; ++i) {
             const std::string& aid = m_slot_abilities[static_cast<size_t>(i)];
             const std::string full = defs.count(aid) ? defs.at(aid).full_name : aid;
             char lb[96];
@@ -2298,16 +2406,16 @@ void GameHUD::render_modal_settings(int sw, int sh) {
         rows.push_back({"ui_map", "Карта мира", &m_keybinds.map_win});
         rows.push_back({"ui_loot", "Сбор трофеев рядом", &m_keybinds.loot_key});
 
-        for (size_t i = 0; i < rows.size() && i < 16; ++i) {
-            const int col = static_cast<int>(i / 8);
-            const int row = static_cast<int>(i % 8);
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const int col = static_cast<int>(i / 9);
+            const int row = static_cast<int>(i % 9);
             const int rx = body.UpperLeftCorner.X + 12 + col * 304;
-            const int ry = body.UpperLeftCorner.Y + 12 + row * 40;
-            draw_text(m_font_11, rows[i].lbl, make_rect(rx, ry + 6, 186, 22), color_f(0.88f, 0.92f, 0.96f));
+            const int ry = body.UpperLeftCorner.Y + 12 + row * 36;
+            draw_text(m_font_11, rows[i].lbl, make_rect(rx, ry + 5, 186, 22), color_f(0.88f, 0.92f, 0.96f));
             const std::string act = rows[i].act;
             const bool is_reb = (m_rebinding_action == act);
             const std::string cap = is_reb ? "Нажмите..." : key_name(*rows[i].ptr);
-            make_button(make_rect(rx + 190, ry + 2, 102, 28), cap,
+            make_button(make_rect(rx + 190, ry + 1, 102, 26), cap,
                         is_reb ? color_f(0.98f, 0.80f, 0.24f) : color_f(0.22f, 0.74f, 0.97f),
                         [this, act]() { m_rebinding_action = act; });
         }
@@ -2565,7 +2673,7 @@ void GameHUD::render_tooltip(int sw, int sh) {
 }
 
 void GameHUD::render_drag_preview() {
-    if (!m_drag_active || m_drag_slot < 0 || m_drag_slot >= 10) return;
+    if (!m_drag_active || m_drag_slot < 0 || m_drag_slot >= ACTION_BAR_SLOTS) return;
     const std::string& ab_id = m_slot_abilities[static_cast<size_t>(m_drag_slot)];
     const auto& defs = action_defs();
     if (!defs.count(ab_id)) return;
@@ -2927,11 +3035,11 @@ bool GameHUD::handle_mouse_press(int x, int y, bool is_rmb) {
             const int sw = static_cast<int>(ssz.Width);
             const int sh = static_cast<int>(ssz.Height);
             const int slot_w = 38, slot_h = 40, gap = 3;
-            const int bar_x = sw / 2 - (10 * slot_w + 9 * gap + 16) / 2;
+            const int bar_x = sw / 2 - (ACTION_BAR_SLOTS * slot_w + (ACTION_BAR_SLOTS - 1) * gap + 16) / 2;
             const int bar_y = sh - 78;
-            for (int i = 0; i < 10; ++i) {
-                const irr::core::recti sr(bar_x + 8 + i * (slot_w + gap), bar_y + 5,
-                                          bar_x + 8 + i * (slot_w + gap) + slot_w, bar_y + 5 + slot_h);
+            for (int i = 0; i < ACTION_BAR_SLOTS; ++i) {
+                const irr::core::recti sr(bar_x + 8 + i * (slot_w + gap), bar_y + 4,
+                                          bar_x + 8 + i * (slot_w + gap) + slot_w, bar_y + 4 + slot_h);
                 if (pt_in_rect(x, y, sr)) {
                     m_drag_slot = i;
                     m_drag_start_x = x;
@@ -3034,11 +3142,11 @@ bool GameHUD::handle_mouse_release(int x, int y, bool is_rmb) {
             const int sw = static_cast<int>(ssz.Width);
             const int sh = static_cast<int>(ssz.Height);
             const int slot_w = 38, slot_h = 40, gap = 3;
-            const int bar_x = sw / 2 - (10 * slot_w + 9 * gap + 16) / 2;
+            const int bar_x = sw / 2 - (ACTION_BAR_SLOTS * slot_w + (ACTION_BAR_SLOTS - 1) * gap + 16) / 2;
             const int bar_y = sh - 78;
-            for (int i = 0; i < 10; ++i) {
-                const irr::core::recti sr(bar_x + 8 + i * (slot_w + gap), bar_y + 5,
-                                          bar_x + 8 + i * (slot_w + gap) + slot_w, bar_y + 5 + slot_h);
+            for (int i = 0; i < ACTION_BAR_SLOTS; ++i) {
+                const irr::core::recti sr(bar_x + 8 + i * (slot_w + gap), bar_y + 4,
+                                          bar_x + 8 + i * (slot_w + gap) + slot_w, bar_y + 4 + slot_h);
                 if (pt_in_rect(x, y, sr)) {
                     hit_slot = i;
                     break;
@@ -3064,7 +3172,7 @@ bool GameHUD::handle_key_press(irr::EKEY_CODE kc) {
             return true;
         }
         irr::EKEY_CODE* target_ptr = nullptr;
-        for (int i = 0; i < 10; ++i) {
+        for (int i = 0; i < ACTION_BAR_SLOTS; ++i) {
             if (m_rebinding_action == "slot_" + std::to_string(i)) {
                 target_ptr = &m_keybinds.bar_keys[static_cast<size_t>(i)];
             }
@@ -3107,11 +3215,15 @@ bool GameHUD::handle_key_press(irr::EKEY_CODE kc) {
             m_world->clear_target();
             return true;
         }
+        if (m_world && m_world->get_selected_minion_id() >= 0) {
+            m_world->select_minion(-1);
+            return true;
+        }
         toggle_modal(HudModal::Settings);
         return true;
     }
 
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < ACTION_BAR_SLOTS; ++i) {
         if (m_keybinds.bar_keys[static_cast<size_t>(i)] == kc) {
             if (m_world) m_world->trigger_ability(m_slot_abilities[static_cast<size_t>(i)]);
             return true;

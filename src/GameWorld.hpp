@@ -33,13 +33,15 @@ struct KeyBindings {
     irr::EKEY_CODE map_win = irr::KEY_KEY_M;
     irr::EKEY_CODE shop_win = irr::KEY_KEY_P;
     irr::EKEY_CODE loot_key = irr::KEY_KEY_G;
-    std::array<irr::EKEY_CODE, 10> bar_keys = {
-        irr::KEY_KEY_1, irr::KEY_KEY_2, irr::KEY_KEY_3, irr::KEY_KEY_4, irr::KEY_KEY_5,
-        irr::KEY_KEY_6, irr::KEY_KEY_7, irr::KEY_KEY_8, irr::KEY_KEY_9, irr::KEY_KEY_0
+    std::array<irr::EKEY_CODE, 11> bar_keys = {
+        irr::KEY_KEY_Q, irr::KEY_KEY_E, irr::KEY_KEY_R, irr::KEY_KEY_F, irr::KEY_KEY_5,
+        irr::KEY_KEY_6, irr::KEY_KEY_7, irr::KEY_KEY_8, irr::KEY_KEY_9, irr::KEY_KEY_0,
+        irr::KEY_KEY_T
     };
 };
 
 struct MinionUnit {
+    int id = 0;
     std::string unit_type = "minion";
     irr::core::vector3df pos{0, 0, 0};
     irr::core::vector3df vel{0, 0, 0};
@@ -57,6 +59,7 @@ struct MinionUnit {
     float action_lock_timer = 0.0f;
     float windup_timer = 0.0f;
     float ai_timer = 0.0f;
+    float clip_hold_timer = 0.0f;
     int pending_target_idx = -1;
     int cached_target_idx = -1;
     float form_local_x = 0.0f;
@@ -102,6 +105,7 @@ struct EnemyUnit {
     irr::core::vector3df patrol_anchor{0, 0, 0};
     irr::core::vector3df vel{0, 0, 0};
     float patrol_phase = 0.0f;
+    float patrol_wait_timer = 0.0f;
     bool dead = false;
     double respawn_at_sec = 0.0;
     double corpse_visible_until_sec = 0.0;
@@ -152,6 +156,17 @@ struct ProjectileVfx {
     int target_minion_idx = -1;
     bool target_is_player = false;
     float damage = 0.0f;
+    bool is_crit = false;
+};
+
+struct FloatingCombatText {
+    irr::core::vector3df world_pos{0, 0, 0};
+    float drift_x = 0.0f;
+    std::string text;
+    irr::video::SColor color;
+    float age = 0.0f;
+    float duration = 1.05f;
+    bool is_crit = false;
 };
 
 struct PulseRingVfx {
@@ -232,9 +247,12 @@ public:
     void on_mouse_wheel(float wheel_delta);
     void handle_world_left_click(int screen_x, int screen_y);
     void clear_target() { m_selected_enemy_idx = -1; }
+    void select_minion(int minion_id);
+    int get_selected_minion_id() const { return m_selected_minion_id; }
 
     // Gameplay triggers from HUD
     void trigger_ability(const std::string& ability_id);
+    void command_minions_attack();
     void allocate_talent(const std::string& talent_id);
     void respec_talents();
     void teleport_to_zone(int zone_level);
@@ -309,6 +327,8 @@ public:
     float get_ability_max_cooldown(const std::string& id) const;
 
     const EnemyUnit* get_selected_target() const;
+    const std::vector<MinionUnit>& get_minions() const { return m_minions; }
+    const std::vector<FloatingCombatText>& get_floating_texts() const { return m_floating_texts; }
     const std::vector<EnemyUnit>& get_enemies() const { return m_enemies; }
     const std::vector<int>& get_active_enemy_indices() const { return m_active_enemy_indices; }
     const std::vector<LootPickupEntity>& get_pickups() const { return m_pickups; }
@@ -355,7 +375,9 @@ private:
     void cast_dark_heal();
     bool spend_mana(float amount);
     void damage_player(float amount);
-    void damage_enemy(int enemy_idx, float amount);
+    void damage_minion(int minion_idx, float amount);
+    void damage_enemy(int enemy_idx, float amount, int source_kind = 0, bool is_crit = false);
+    void spawn_floating_damage(const irr::core::vector3df& world_pos, float amount, irr::video::SColor col, bool is_crit = false);
     void on_enemy_killed(EnemyUnit& e);
     void award_xp(int amount);
 
@@ -374,7 +396,7 @@ private:
     void collect_pickup(size_t pickup_idx);
 
     void spawn_pulse_ring(const irr::core::vector3df& center, irr::video::SColor col, float max_radius);
-    void spawn_blue_skull_proj(int target_enemy_idx, const irr::core::vector3df& target_pos, float dmg);
+    void spawn_blue_skull_proj(int target_enemy_idx, const irr::core::vector3df& target_pos, float dmg, bool is_crit = false);
     void spawn_minion_proj(const irr::core::vector3df& start, const irr::core::vector3df& end, irr::video::SColor col, bool is_bolt, int target_enemy_idx, float dmg);
     void spawn_enemy_orb(const irr::core::vector3df& start, const irr::core::vector3df& end, int target_kind, int target_minion_idx, float dmg);
 
@@ -479,6 +501,9 @@ private:
     float m_action_lock_timer = 0.0f;
 
     int m_selected_enemy_idx = -1;
+    int m_selected_minion_id = -1;
+    int m_next_minion_id = 1;
+    int m_forced_target_enemy_idx = -1;
 
     // Minions, enemies, VFX, pickups
     std::vector<MinionUnit> m_minions;
@@ -489,11 +514,12 @@ private:
     std::vector<LootPickupEntity> m_pickups;
     std::vector<ProjectileVfx> m_projectiles;
     std::vector<PulseRingVfx> m_pulse_rings;
+    std::vector<FloatingCombatText> m_floating_texts;
 
     // RPG state
     int m_player_level = 1;
     int m_player_xp = 0;
-    int m_player_xp_next = 150;
+    int m_player_xp_next = 225;
     int m_xp_multiplier = 1;
     float m_admin_ability_damage = 1.0f;
     float m_admin_enemy_damage = 1.0f;

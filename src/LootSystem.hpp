@@ -53,7 +53,7 @@ public:
     static std::unordered_map<std::string, Item> create_default_equipped();
     static Item make_consumable(const std::string& effect_id, int count = 1);
     static int roll_gold_for_kill(int zone_level, const std::string& tier);
-    static std::vector<Item> roll_drops_for_kill(int zone_level, const std::string& tier);
+    static std::vector<Item> roll_drops_for_kill(int zone_level, const std::string& tier, int mob_level = -1);
     static std::vector<Item> generate_merchant_stock(int player_level);
 
     static int get_upgrade_cost(const Item& item);
@@ -73,7 +73,7 @@ private:
     static std::string next_uid(const char* prefix);
     static Item make_starter_item(const std::string& item_name, const std::string& slot_id, const ItemStats& st);
     static std::string roll_rarity(const std::string& tier);
-    static Item generate_equipment(const std::string& slot_id, const std::string& rarity, int zone_level, const std::string& tier);
+    static Item generate_equipment(const std::string& slot_id, const std::string& rarity, int zone_level, const std::string& tier, int mob_level = -1);
     static float rarity_mult(const std::string& rarity);
 };
 

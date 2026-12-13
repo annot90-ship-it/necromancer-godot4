@@ -117,7 +117,7 @@ Item LootSystem::make_consumable(const std::string& effect_id, int count) {
         it.effect_id = "scroll_power";
         it.name = "Свиток тёмной мощи";
         it.rarity = "rare";
-        it.item_level = 10;
+        it.item_level = 1;
         it.gold_value = 20;
         it.buy_price = 45;
         it.desc = "+25% к силе заклинаний и урону армии нежити на 60 сек.";
@@ -126,7 +126,7 @@ Item LootSystem::make_consumable(const std::string& effect_id, int count) {
         it.effect_id = "scroll_armor";
         it.name = "Свиток костяной брони";
         it.rarity = "rare";
-        it.item_level = 10;
+        it.item_level = 1;
         it.gold_value = 20;
         it.buy_price = 45;
         it.desc = "+65 к броне и +20% макс. ОЗ на 60 сек.";
@@ -169,7 +169,21 @@ std::string LootSystem::roll_rarity(const std::string& tier) {
     return "poor";
 }
 
-Item LootSystem::generate_equipment(const std::string& slot_id, const std::string& rarity, int zone_level, const std::string& tier) {
+namespace {
+
+std::pair<int, int> zone_item_level_range(int zone_level) {
+    if (zone_level <= 1) return {1, 5};
+    if (zone_level == 2) return {6, 10};
+    if (zone_level == 3) return {11, 15};
+    if (zone_level == 4) return {16, 20};
+    if (zone_level == 5) return {21, 25};
+    if (zone_level == 6) return {26, 30};
+    return {28, 30};
+}
+
+} // namespace
+
+Item LootSystem::generate_equipment(const std::string& slot_id, const std::string& rarity, int zone_level, const std::string& tier, int mob_level) {
     static const std::unordered_map<std::string, std::vector<std::string>> slot_prefixes = {
         {"head", {"Капюшон", "Венец", "Клобук", "Личина"}},
         {"neck", {"Амулет", "Медальон", "Талисман", "Подвеска"}},
@@ -189,8 +203,25 @@ Item LootSystem::generate_equipment(const std::string& slot_id, const std::strin
         "Проклятой Жатвы", "Повелителя Нежити", "Шёпота Бездны", "Синего Пламени", "Некрополиса"
     };
 
+    const auto lvl_range = zone_item_level_range(zone_level);
+    const int min_lvl = lvl_range.first;
+    const int max_lvl = lvl_range.second;
+    int ilvl = min_lvl;
+    if (tier == "boss") {
+        ilvl = max_lvl;
+    } else if (tier == "miniboss") {
+        ilvl = randi_range(std::max(min_lvl, max_lvl - 1), max_lvl);
+    } else if (tier == "elite") {
+        ilvl = randi_range(std::max(min_lvl, (min_lvl + max_lvl) / 2), max_lvl);
+    } else if (mob_level >= min_lvl && mob_level <= max_lvl) {
+        ilvl = clampi(mob_level + randi_range(-1, 0), min_lvl, max_lvl);
+    } else {
+        ilvl = randi_range(min_lvl, max_lvl);
+    }
+    ilvl = clampi(ilvl, 1, 30);
+
     const float r_mult = rarity_mult(rarity);
-    const float scale = r_mult * (0.88f + static_cast<float>(zone_level) * 0.34f);
+    const float scale = r_mult * (0.85f + static_cast<float>(ilvl) * 0.075f);
 
     std::string prefix = "Вещь";
     auto it_p = slot_prefixes.find(slot_id);
@@ -227,8 +258,7 @@ Item LootSystem::generate_equipment(const std::string& slot_id, const std::strin
         }
     }
 
-    const int ilvl = std::max(1, zone_level * 9 + (tier == "boss" ? 12 : (tier == "miniboss" ? 6 : 0)));
-    const int gold_val = std::max(3, static_cast<int>(std::lround(static_cast<float>(ilvl) * r_mult * 0.95f)));
+    const int gold_val = std::max(3, static_cast<int>(std::lround((4.0f + static_cast<float>(ilvl) * 2.4f) * r_mult)));
 
     Item eq;
     eq.uid = next_uid("eq");
@@ -246,8 +276,9 @@ Item LootSystem::generate_equipment(const std::string& slot_id, const std::strin
     return eq;
 }
 
-std::vector<Item> LootSystem::roll_drops_for_kill(int zone_level, const std::string& tier) {
+std::vector<Item> LootSystem::roll_drops_for_kill(int zone_level, const std::string& tier, int mob_level) {
     std::vector<Item> drops;
+    const auto lvl_range = zone_item_level_range(zone_level);
 
     if (tier == "boss" && randf01() < 0.005f) {
         const int cap = randi_range(12, 20);
@@ -261,7 +292,7 @@ std::vector<Item> LootSystem::roll_drops_for_kill(int zone_level, const std::str
         bag.base_name = bag.name;
         bag.slot = "bag";
         bag.rarity = "epic";
-        bag.item_level = std::max(10, zone_level * 12);
+        bag.item_level = lvl_range.second;
         bag.gold_value = cap * 16;
         bag.bag_capacity = cap;
         bag.valid = true;
@@ -279,7 +310,7 @@ std::vector<Item> LootSystem::roll_drops_for_kill(int zone_level, const std::str
         const auto& slots = equip_slots();
         const std::string& slot_id = slots[static_cast<size_t>(randi_range(0, static_cast<int>(slots.size()) - 1))];
         const std::string rarity = roll_rarity(tier);
-        drops.push_back(generate_equipment(slot_id, rarity, zone_level, tier));
+        drops.push_back(generate_equipment(slot_id, rarity, zone_level, tier, mob_level));
     }
 
     return drops;
@@ -287,13 +318,17 @@ std::vector<Item> LootSystem::roll_drops_for_kill(int zone_level, const std::str
 
 std::vector<Item> LootSystem::generate_merchant_stock(int player_level) {
     std::vector<Item> stock;
-    const int z_est = clampi(1 + static_cast<int>(static_cast<float>(player_level - 1) * 0.6f), 1, 6);
+    const int p_lvl = clampi(player_level, 1, 30);
+    const int z_est = clampi((p_lvl - 1) / 5 + 1, 1, 6);
     std::vector<std::string> candidate_slots = equip_slots();
     std::shuffle(candidate_slots.begin(), candidate_slots.end(), global_rng());
     for (int i = 0; i < 6 && i < static_cast<int>(candidate_slots.size()); ++i) {
         const std::string& slot_id = candidate_slots[static_cast<size_t>(i)];
         const std::string rarity = (i == 0 || (player_level >= 4 && randf01() < 0.35f)) ? "epic" : "rare";
-        Item item = generate_equipment(slot_id, rarity, z_est, rarity == "epic" ? "miniboss" : "elite");
+        Item item = generate_equipment(slot_id, rarity, z_est, rarity == "epic" ? "miniboss" : "elite", p_lvl);
+        if (item.item_level > p_lvl) {
+            item.item_level = p_lvl;
+        }
         item.buy_price = std::max(45, item.gold_value * 3);
         stock.push_back(item);
     }

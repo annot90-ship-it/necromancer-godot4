@@ -338,6 +338,7 @@ const std::vector<ClipRequest>& ModelLoader::skeleton_clips() {
 const std::vector<ClipRequest>& ModelLoader::monster_clips() {
     static const std::vector<ClipRequest> clips = {
         {"idle", {"flying_idle", "idle", "stand", "breathing", "rest"}, true},
+        {"walk", {"walk", "walking", "locomotion", "movement", "move", "run", "fast_flying"}, true},
         {"move", {"run", "fast_flying", "walk", "walking", "running", "locomotion", "movement", "move"}, true},
         {"attack", {"headbutt", "bite_front", "punch", "weapon", "attack", "attack1", "attack_01", "melee", "melee_attack", "strike", "slash", "swing", "bite", "claw", "attack_melee", "attack_1h", "attack_2h", "sword_attack"}, false},
         {"attack_ranged", {"ranged_attack", "shoot", "bow", "spit", "projectile", "magic_attack", "cast"}, false},

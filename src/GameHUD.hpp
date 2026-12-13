@@ -146,7 +146,8 @@ private:
 
     KeyBindings m_keybinds;
     std::array<bool, irr::KEY_KEY_CODES_COUNT> m_key_down{};
-    std::array<std::string, 10> m_slot_abilities;
+    static constexpr int ACTION_BAR_SLOTS = 11;
+    std::array<std::string, ACTION_BAR_SLOTS> m_slot_abilities;
 
     HudModal m_modal = HudModal::None;
     std::string m_rebinding_action;
