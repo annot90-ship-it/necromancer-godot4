@@ -3349,7 +3349,6 @@ void GameWorld::set_model_adjustment(const std::string& model_id, float scale, f
             m_rtt_necro->setScale(irr::core::vector3df(paper_scale));
             m_rtt_necro->setPosition(irr::core::vector3df(0.0f, model_ground_offset(m_necro_asset, paper_scale) + adj.ground_offset, 0.0f));
             m_rtt_necro->setRotation(irr::core::vector3df(m_necro_asset.flip_x_180 ? 180.0f : 0.0f, 180.0f, 0.0f));
-            m_rtt_necro->setRotation(irr::core::vector3df(m_necro_asset.flip_x_180 ? 180.0f : 0.0f, 180.0f, 0.0f));
         }
         return;
     }
