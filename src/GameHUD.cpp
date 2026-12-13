@@ -2301,13 +2301,14 @@ void GameHUD::render_modal_settings(int sw, int sh) {
         const float values[6] = {ability, enemy_dmg, enemy_hp, player_hp, minion_hp, minion_dmg};
         for (int i = 0; i < 6; ++i) {
             const int y = by + 164 + i * 34;
-            draw_text(m_font_11, labels[i], make_rect(bx + 4, y + 3, 274, 22), color_f(0.86f, 0.90f, 0.96f));
-            make_button(make_rect(bx + 282, y, 56, 26), "−10%", color_f(0.38f, 0.48f, 0.62f),
-                        [change_balance, i, v = values[i]]() { change_balance(i, v - 0.10f); }, m_font_11);
+            draw_text(m_font_11, labels[i], make_rect(bx + 4, y + 3, 244, 22), color_f(0.86f, 0.90f, 0.96f));
+            m_admin_slider_rects[static_cast<size_t>(i)] = make_rect(bx + 252, y + 5, 250, 16);
+            const float fraction = (values[i] - 0.25f) / 2.75f;
+            draw_bar(m_admin_slider_rects[static_cast<size_t>(i)], fraction,
+                     color_f(0.22f, 0.74f, 0.97f), color_f(0.06f, 0.08f, 0.12f),
+                     color_f(0.42f, 0.48f, 0.58f), "", nullptr);
             draw_text(m_font_11, std::to_string(static_cast<int>(std::lround(values[i] * 100.0f))) + "%",
-                      make_rect(bx + 342, y + 2, 64, 22), color_f(0.32f, 0.90f, 0.72f), true, true);
-            make_button(make_rect(bx + 412, y, 56, 26), "+10%", color_f(0.22f, 0.68f, 0.88f),
-                        [change_balance, i, v = values[i]]() { change_balance(i, v + 0.10f); }, m_font_11);
+                      make_rect(bx + 510, y + 2, 72, 22), color_f(0.32f, 0.90f, 0.72f), true, true);
         }
     }
 }
@@ -2609,6 +2610,21 @@ void GameHUD::handle_mouse_move(int x, int y) {
         } else if (m_dragging_sfx_slider && m_sfx_slider_rect.getWidth() > 0) {
             m_sfx_vol = clampf(static_cast<float>(x - m_sfx_slider_rect.UpperLeftCorner.X) / static_cast<float>(m_sfx_slider_rect.getWidth()), 0.0f, 1.0f);
             if (m_audio) m_audio->set_sfx_volume(m_sfx_vol);
+        } else if (m_dragging_admin_slider >= 0 && m_dragging_admin_slider < 6) {
+            const auto& slider = m_admin_slider_rects[static_cast<size_t>(m_dragging_admin_slider)];
+            if (slider.getWidth() > 0) {
+                const float f = clampf(static_cast<float>(x - slider.UpperLeftCorner.X) / static_cast<float>(slider.getWidth()), 0.0f, 1.0f);
+                const float value = std::round((0.25f + f * 2.75f) * 100.0f) / 100.0f;
+                const float a = m_world->get_admin_ability_damage();
+                const float ed = m_world->get_admin_enemy_damage();
+                const float eh = m_world->get_admin_enemy_hp();
+                const float ph = m_world->get_admin_player_hp();
+                const float mh = m_world->get_admin_minion_hp();
+                const float md = m_world->get_admin_minion_damage();
+                float next[6] = {a, ed, eh, ph, mh, md};
+                next[m_dragging_admin_slider] = value;
+                m_world->set_admin_balance(next[0], next[1], next[2], next[3], next[4], next[5]);
+            }
         }
     }
 
@@ -2655,6 +2671,15 @@ bool GameHUD::handle_mouse_press(int x, int y, bool is_rmb) {
                 m_dragging_sfx_slider = true;
                 handle_mouse_move(x, y);
                 return true;
+            }
+            if (m_settings_tab == 4) {
+                for (int i = 0; i < 6; ++i) {
+                    if (pt_in_rect(x, y, m_admin_slider_rects[static_cast<size_t>(i)])) {
+                        m_dragging_admin_slider = i;
+                        handle_mouse_move(x, y);
+                        return true;
+                    }
+                }
             }
         }
 
@@ -2724,6 +2749,10 @@ bool GameHUD::handle_mouse_release(int x, int y, bool is_rmb) {
     if (is_rmb) {
         release_mouse_look();
         return false;
+    }
+    if (m_dragging_admin_slider >= 0) {
+        m_dragging_admin_slider = -1;
+        return true;
     }
     if (m_world_map_dragging) {
         m_world_map_dragging = false;
