@@ -343,6 +343,9 @@ SkinnedModelAsset ModelLoader::load_skinned_gltf(const std::string& path, const 
         if (node.parent) {
             const cgltf_size p_idx = static_cast<cgltf_size>(node.parent - data->nodes);
             if (p_idx < data->nodes_count) {
+                // Irrlicht traverses the skeleton through both links. Children-only
+                // parenting leaves every joint as a root and breaks animated limbs.
+                jnt->Parent = node_joints[p_idx];
                 node_joints[p_idx]->Children.push_back(jnt);
             }
         }
@@ -679,6 +682,9 @@ SkinnedModelAsset ModelLoader::load_skinned_fbx(const std::string& path, irr::vi
         irr::scene::ISkinnedMesh::SJoint* jnt = node_joints[i];
         jnt->Name = node->name.data ? node->name.data : ("fbx_node_" + std::to_string(i)).c_str();
         if (node->parent && node->parent->typed_id < scene->nodes.count) {
+            // Keep the reverse parent pointer in sync with Children for Irrlicht's
+            // joint-space and animation matrix evaluation.
+            jnt->Parent = node_joints[node->parent->typed_id];
             node_joints[node->parent->typed_id]->Children.push_back(jnt);
         }
         const ufbx_transform& lt = node->local_transform;
