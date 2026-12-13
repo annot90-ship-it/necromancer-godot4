@@ -917,7 +917,7 @@ void GameWorld::create_player() {
         if (m_player_anim) {
             const ModelAdjustment adj = get_model_adjustment("necromancer");
             m_player_base_scale = (2.05f / std::max(0.1f, m_necro_asset.height)) * adj.scale;
-            m_player_base_y = -m_necro_asset.min_y * m_player_base_scale + adj.ground_offset - 0.08f;
+            m_player_base_y = -m_necro_asset.min_y * m_player_base_scale + adj.ground_offset;
             m_player_anim->setScale(irr::core::vector3df(m_player_base_scale));
             m_player_anim->setPosition(irr::core::vector3df(0.0f, m_player_base_y, 0.0f));
             m_player_anim->setTransitionTime(0.14f);
@@ -992,7 +992,7 @@ void GameWorld::setup_paperdoll_preview() {
     if (m_rtt_necro) {
         const float sc = m_player_base_scale * (2.0f / 2.05f);
         m_rtt_necro->setScale(irr::core::vector3df(sc));
-        m_rtt_necro->setPosition(irr::core::vector3df(0.0f, -m_necro_asset.min_y * sc + get_model_adjustment("necromancer").ground_offset - 0.08f, 0.0f));
+        m_rtt_necro->setPosition(irr::core::vector3df(0.0f, -m_necro_asset.min_y * sc + get_model_adjustment("necromancer").ground_offset, 0.0f));
         m_rtt_necro->setRotation(irr::core::vector3df(0.0f, 180.0f, 0.0f));
         auto it = m_necro_asset.clips.find("idle");
         if (it != m_necro_asset.clips.end()) {
@@ -2530,7 +2530,7 @@ void GameWorld::summon_squad() {
                         const std::string model_id = "skeleton_" + (u.unit_type);
                         const ModelAdjustment adj = get_model_adjustment(model_id);
                         u.base_scale = (desired_h / std::max(0.05f, it_ma->second.height)) * adj.scale;
-                        u.base_y = -it_ma->second.min_y * u.base_scale + adj.ground_offset - 0.08f;
+                        u.base_y = -it_ma->second.min_y * u.base_scale + adj.ground_offset;
                         u.anim_node->setScale(irr::core::vector3df(u.base_scale));
                         u.anim_node->setPosition(irr::core::vector3df(0.0f, u.base_y, 0.0f));
                         u.anim_node->setTransitionTime(0.14f);
@@ -2619,7 +2619,7 @@ void GameWorld::summon_unit_type(const std::string& kind, bool consume_mana) {
                         const std::string model_id = "skeleton_" + (u.unit_type);
                         const ModelAdjustment adj = get_model_adjustment(model_id);
                         u.base_scale = (desired_h / std::max(0.05f, it_ma->second.height)) * adj.scale;
-                        u.base_y = -it_ma->second.min_y * u.base_scale + adj.ground_offset - 0.08f;
+                        u.base_y = -it_ma->second.min_y * u.base_scale + adj.ground_offset;
                         u.anim_node->setScale(irr::core::vector3df(u.base_scale));
                         u.anim_node->setPosition(irr::core::vector3df(0.0f, u.base_y, 0.0f));
                         u.anim_node->setTransitionTime(0.14f);
@@ -3273,7 +3273,7 @@ void GameWorld::set_model_adjustment(const std::string& model_id, float scale, f
 
     if (model_id == "necromancer" && m_necro_asset.valid) {
         m_player_base_scale = (2.05f / std::max(0.1f, m_necro_asset.height)) * adj.scale;
-        m_player_base_y = -m_necro_asset.min_y * m_player_base_scale + adj.ground_offset - 0.08f;
+        m_player_base_y = -m_necro_asset.min_y * m_player_base_scale + adj.ground_offset;
         if (m_player_anim) {
             m_player_anim->setScale(irr::core::vector3df(m_player_base_scale));
             m_player_anim->setPosition(irr::core::vector3df(0.0f, m_player_base_y, 0.0f));
@@ -3341,7 +3341,7 @@ bool GameWorld::replace_model_file(const std::string& model_id, const std::strin
         if (m_rtt_necro) m_rtt_necro->setMesh(m_necro_asset.mesh);
         const ModelAdjustment adj = get_model_adjustment("necromancer");
         m_player_base_scale = (2.05f / std::max(0.1f, m_necro_asset.height)) * adj.scale;
-        m_player_base_y = -m_necro_asset.min_y * m_player_base_scale + adj.ground_offset - 0.08f;
+        m_player_base_y = -m_necro_asset.min_y * m_player_base_scale + adj.ground_offset;
         if (m_player_anim) {
             m_player_anim->setScale(irr::core::vector3df(m_player_base_scale));
             m_player_anim->setPosition(irr::core::vector3df(0.0f, m_player_base_y, 0.0f));
