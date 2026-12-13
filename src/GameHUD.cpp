@@ -1305,11 +1305,23 @@ void GameHUD::render_micro_menu(int sw, int sh) {
                 [this]() { toggle_modal(HudModal::Settings); }, m_font_11);
 }
 
-void GameHUD::render_toast(int sw, int) {
-    if (m_toast_timer <= 0.0f || m_toast_text.empty()) return;
-    const irr::core::recti tr(sw / 2 - 280, 92, sw / 2 + 280, 124);
-    draw_panel(tr, color_f(0.05f, 0.06f, 0.10f, 0.86f), color_f(0.86f, 0.68f, 0.26f, 0.85f), 1);
-    draw_text(m_font_14, m_toast_text, tr, color_f(0.99f, 0.86f, 0.38f), true, true);
+void GameHUD::render_toast(int sw, int sh) {
+    if (m_toast_timer > 0.0f && !m_toast_text.empty()) {
+        const irr::core::recti tr(sw / 2 - 280, 92, sw / 2 + 280, 124);
+        draw_panel(tr, color_f(0.05f, 0.06f, 0.10f, 0.86f), color_f(0.86f, 0.68f, 0.26f, 0.85f), 1);
+        draw_text(m_font_14, m_toast_text, tr, color_f(0.99f, 0.86f, 0.38f), true, true);
+    }
+    const float portal_progress = m_world ? m_world->get_portal_cast_progress() : 0.0f;
+    if (portal_progress > 0.0f) {
+        const int bw = 420, bh = 18;
+        const irr::core::recti bar(sw / 2 - bw / 2, sh / 2 - 92, sw / 2 + bw / 2, sh / 2 - 92 + bh);
+        draw_panel(bar, color_f(0.04f, 0.06f, 0.10f, 0.92f), color_f(0.18f, 0.83f, 0.75f), 1);
+        const irr::core::recti fill(bar.UpperLeftCorner.X + 2, bar.UpperLeftCorner.Y + 2,
+            bar.UpperLeftCorner.X + 2 + static_cast<int>((bw - 4) * portal_progress), bar.LowerRightCorner.Y - 2);
+        if (fill.getWidth() > 0) m_driver->draw2DRectangle(color_f(0.18f, 0.83f, 0.75f), fill);
+        draw_text(m_font_14, "Создание парных порталов...", make_rect(bar.UpperLeftCorner.X, bar.UpperLeftCorner.Y - 25, bw, 20),
+                  color_f(0.88f, 0.96f, 0.98f), true, true);
+    }
 }
 
 void GameHUD::render_modal_inventory(int sw, int sh) {

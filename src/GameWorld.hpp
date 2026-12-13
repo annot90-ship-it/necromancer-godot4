@@ -282,6 +282,7 @@ public:
     bool is_bone_shield_unlocked() const { return get_talent_rank("bone_shield") > 0; }
     float get_scroll_power_timer() const { return m_scroll_power_timer; }
     float get_scroll_armor_timer() const { return m_scroll_armor_timer; }
+    float get_portal_cast_progress() const { return (m_portal_cast_remaining > 0.0f) ? clampf(1.0f - m_portal_cast_remaining / 3.0f, 0.0f, 1.0f) : 0.0f; }
 
     float get_ability_cooldown(const std::string& id) const;
     float get_ability_max_cooldown(const std::string& id) const;
@@ -318,6 +319,9 @@ private:
     void update_enemies_and_culling(float delta);
     void update_projectiles_and_vfx(float delta);
     void update_pickups(float delta);
+    void update_portals(float delta);
+    void create_portal_pair();
+    void teleport_to_portal_destination(const irr::core::vector3df& destination);
     void refresh_minimap_blips();
 
     void play_player_clip(const std::string& clip, float speed_scale = 1.0f, bool force = false);
@@ -491,6 +495,17 @@ private:
     std::deque<ChatLogEntry> m_chat_log;
     bool m_shop_open_req = false;
     bool m_char_equip_anim_req = false;
+
+    // Temporary paired portals: field portal <-> Sanctuary portal.
+    float m_portal_cast_remaining = 0.0f;
+    float m_portal_touch_cooldown = 0.0f;
+    float m_portal_lifetime = 0.0f;
+    bool m_portal_pair_active = false;
+    bool m_portal_entry_armed = false;
+    irr::core::vector3df m_portal_field_pos{0, 0, 0};
+    irr::core::vector3df m_portal_sanctuary_pos{0, 0, 0};
+    irr::scene::ISceneNode* m_portal_field_root = nullptr;
+    irr::scene::ISceneNode* m_portal_sanctuary_root = nullptr;
 
     // RTT Paperdoll scene
     irr::video::ITexture* m_rtt_tex = nullptr;

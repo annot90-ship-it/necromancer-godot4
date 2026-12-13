@@ -1203,6 +1203,7 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
     }
 
     update_player(delta, keys, key_down, ui_blocks_world);
+    update_portals(delta);
     update_camera(delta);
     update_minions(delta);
 
@@ -1465,7 +1466,7 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
     const bool in_shallow = (water_y > -500.0f && water_depth > 0.10f && m_player_pos.Y <= water_y + 0.25f);
     m_is_swimming = (water_y > -500.0f && water_depth > 0.90f && m_player_pos.Y <= water_y + 0.15f);
 
-    const bool jump_held = !ui_blocks_world && key_down[keys.jump];
+    const bool jump_held = !ui_blocks_world && key_down[keys.jump] && m_portal_cast_remaining <= 0.0f;
     if (m_is_swimming) {
         if (jump_held) {
             m_player_vel.Y = JUMP_VELOCITY * 0.85f;
@@ -1483,7 +1484,7 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
 
     float fb_input = 0.0f;
     float lr_input = 0.0f;
-    if (!ui_blocks_world) {
+    if (!ui_blocks_world && m_portal_cast_remaining <= 0.0f) {
         if (key_down[keys.move_forward]) fb_input += 1.0f;
         if (key_down[keys.move_back]) fb_input -= 1.0f;
         if (key_down[keys.move_right]) lr_input += 1.0f;
@@ -2416,11 +2417,16 @@ void GameWorld::trigger_ability(const std::string& ability_id) {
     else if (ability_id == "bone_shield") cast_bone_shield();
     else if (ability_id == "dark_heal") cast_dark_heal();
     else if (ability_id == "recall_sanctuary") {
-        if (m_recall_cd > 0.0f) return;
+        if (m_recall_cd > 0.0f || m_portal_cast_remaining > 0.0f) return;
+        if (m_portal_pair_active) {
+            push_toast("Парные порталы уже открыты");
+            return;
+        }
         m_recall_cd = 8.0f;
-        teleport_to_zone(0);
+        m_portal_cast_remaining = 3.0f;
+        m_portal_field_pos = m_player_pos;
         if (m_audio) m_audio->play_cast();
-        push_toast("Возвращение в Святилище");
+        push_toast("Создание порталов: не двигайтесь 3 секунды");
     }
 }
 
@@ -2729,6 +2735,100 @@ void GameWorld::apply_player_stats(bool restore_full) {
         m_hp = std::min(m_max_hp, m_hp + std::max(0.0f, m_max_hp - prev_hp));
         m_mana = std::min(m_max_mana, m_mana + std::max(0.0f, m_max_mana - prev_mana));
     }
+}
+
+void GameWorld::update_portals(float delta) {
+    m_portal_touch_cooldown = std::max(0.0f, m_portal_touch_cooldown - delta);
+    if (m_portal_cast_remaining > 0.0f) {
+        m_portal_cast_remaining = std::max(0.0f, m_portal_cast_remaining - delta);
+        if (m_portal_cast_remaining <= 0.0f) create_portal_pair();
+    }
+    if (!m_portal_pair_active) return;
+
+    m_portal_lifetime = std::max(0.0f, m_portal_lifetime - delta);
+    if (m_portal_lifetime <= 0.0f) {
+        if (m_portal_field_root) { m_portal_field_root->remove(); m_portal_field_root = nullptr; }
+        if (m_portal_sanctuary_root) { m_portal_sanctuary_root->remove(); m_portal_sanctuary_root = nullptr; }
+        m_portal_pair_active = false;
+        m_portal_entry_armed = false;
+        push_toast("Парные порталы закрылись");
+        return;
+    }
+
+    const float field_d2 = m_player_pos.getDistanceFromSQ(m_portal_field_pos);
+    const float sanctuary_d2 = m_player_pos.getDistanceFromSQ(m_portal_sanctuary_pos);
+    if (!m_portal_entry_armed) {
+        if (field_d2 > 9.0f && sanctuary_d2 > 9.0f) m_portal_entry_armed = true;
+        return;
+    }
+    if (m_portal_touch_cooldown > 0.0f) return;
+    if (field_d2 <= 3.24f) {
+        teleport_to_portal_destination(m_portal_sanctuary_pos);
+        m_portal_touch_cooldown = 1.25f;
+        push_toast("Переход через портал в Святилище");
+    } else if (sanctuary_d2 <= 3.24f) {
+        teleport_to_portal_destination(m_portal_field_pos);
+        m_portal_touch_cooldown = 1.25f;
+        push_toast("Переход через портал в исходную зону");
+    }
+}
+
+void GameWorld::create_portal_pair() {
+    m_portal_field_pos.Y = WorldData::get_terrain_height(m_portal_field_pos.X, m_portal_field_pos.Z);
+    m_portal_sanctuary_pos.set(0.0f, WorldData::get_terrain_height(0.0f, 0.0f), 0.0f);
+    auto make_portal = [&](const irr::core::vector3df& pos, irr::video::SColor color) -> irr::scene::ISceneNode* {
+        if (!m_smgr) return nullptr;
+        irr::scene::ISceneNode* root = m_smgr->addEmptySceneNode();
+        if (!root) return nullptr;
+        root->setPosition(pos + irr::core::vector3df(0.0f, 0.02f, 0.0f));
+        irr::scene::IMesh* ring_mesh = create_torus_mesh(0.70f, 0.88f, 32, 8, color, true);
+        if (ring_mesh) {
+            irr::scene::IMeshSceneNode* ring = m_smgr->addMeshSceneNode(ring_mesh, root);
+            ring_mesh->drop();
+            if (ring) {
+                ring->setPosition(irr::core::vector3df(0.0f, 1.15f, 0.0f));
+                ring->setRotation(irr::core::vector3df(90.0f, 0.0f, 0.0f));
+                ring->setScale(irr::core::vector3df(1.0f, 1.65f, 1.0f));
+            }
+        }
+        irr::scene::IMesh* inner_mesh = create_torus_mesh(0.48f, 0.57f, 28, 6, color, true);
+        if (inner_mesh) {
+            irr::scene::IMeshSceneNode* inner = m_smgr->addMeshSceneNode(inner_mesh, root);
+            inner_mesh->drop();
+            if (inner) {
+                inner->setPosition(irr::core::vector3df(0.0f, 1.15f, 0.0f));
+                inner->setRotation(irr::core::vector3df(90.0f, 0.0f, 0.0f));
+                inner->setScale(irr::core::vector3df(1.0f, 1.65f, 1.0f));
+            }
+        }
+        return root;
+    };
+    if (m_portal_field_root) m_portal_field_root->remove();
+    if (m_portal_sanctuary_root) m_portal_sanctuary_root->remove();
+    m_portal_field_root = make_portal(m_portal_field_pos, color_f(0.18f, 0.74f, 0.98f));
+    m_portal_sanctuary_root = make_portal(m_portal_sanctuary_pos, color_f(0.36f, 0.92f, 0.72f));
+    m_portal_pair_active = true;
+    m_portal_entry_armed = false;
+    m_portal_lifetime = 300.0f;
+    push_toast("Парные порталы открыты на 5 минут");
+}
+
+void GameWorld::teleport_to_portal_destination(const irr::core::vector3df& destination) {
+    const float tx = destination.X;
+    const float tz = destination.Z + 2.8f;
+    m_player_pos.set(tx, WorldData::get_terrain_height(tx, tz) + 0.15f, tz);
+    m_player_vel.set(0.0f, 0.0f, 0.0f);
+    m_on_floor = true;
+    if (m_player_root) m_player_root->setPosition(m_player_pos);
+    for (auto& u : m_minions) {
+        const float sx = m_player_pos.X + std::sin(m_cam_yaw) * u.form_local_z + std::cos(m_cam_yaw) * u.form_local_x;
+        const float sz = m_player_pos.Z + std::cos(m_cam_yaw) * u.form_local_z - std::sin(m_cam_yaw) * u.form_local_x;
+        u.pos.set(sx, WorldData::get_terrain_height(sx, sz) + 0.02f, sz);
+        u.vel.set(0.0f, 0.0f, 0.0f);
+        if (u.root) u.root->setPosition(u.pos);
+    }
+    update_enemies_and_culling(0.0f);
+    refresh_minimap_blips();
 }
 
 void GameWorld::teleport_to_zone(int zone_level) {
