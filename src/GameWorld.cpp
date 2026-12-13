@@ -236,7 +236,10 @@ void GameWorld::init() {
         std::vector<std::pair<std::string, std::string>> saved_paths;
         std::ifstream path_file("model_paths.ini");
         std::string id, path;
-        while (path_file >> id >> std::quoted(path)) saved_paths.emplace_back(id, path);
+        while (path_file >> id >> std::quoted(path)) {
+            m_model_paths[id] = path;
+            saved_paths.emplace_back(id, path);
+        }
         for (const auto& entry : saved_paths) replace_model_file(entry.first, entry.second);
     }
     refresh_minimap_blips();
@@ -3251,7 +3254,7 @@ bool GameWorld::replace_model_file(const std::string& model_id, const std::strin
         if (old_mesh) old_mesh->drop();
     }
 
-    m_model_paths[model_id] = path;
+    m_model_paths[asset_id] = path;
     std::ofstream path_file("model_paths.ini", std::ios::trunc);
     if (path_file) {
         for (const auto& entry : m_model_paths) path_file << entry.first << " " << std::quoted(entry.second) << "\n";
