@@ -99,6 +99,8 @@ struct EnemyUnit {
     float patrol_phase = 0.0f;
     bool dead = false;
     double respawn_at_sec = 0.0;
+    double corpse_visible_until_sec = 0.0;
+    float death_elapsed = 0.0f;
     float attack_cooldown = 0.0f;
     float slow_timer = 0.0f;
     float hit_flash_timer = 0.0f;
@@ -197,6 +199,11 @@ struct SquadCaps {
     int total = 1;
 };
 
+struct ModelAdjustment {
+    float scale = 1.0f;
+    float ground_offset = 0.0f;
+};
+
 class GameWorld {
 public:
     GameWorld(irr::IrrlichtDevice* device, AudioSystem* audio);
@@ -236,6 +243,8 @@ public:
     void collect_nearby_loot();
 
     void apply_graphics_settings(float render_dist, bool shadows_on, int fps_limit);
+    ModelAdjustment get_model_adjustment(const std::string& model_id) const;
+    void set_model_adjustment(const std::string& model_id, float scale, float ground_offset);
 
     // Separate RTT render for Character Paperdoll (only drawn when Character window is open)
     irr::video::ITexture* render_character_preview(float spin_yaw_deg, float delta);
@@ -461,6 +470,7 @@ private:
     int m_player_gold = 25;
     bool m_auto_loot_enabled = false;
     std::unordered_map<std::string, int> m_talent_ranks;
+    std::unordered_map<std::string, ModelAdjustment> m_model_adjustments;
     std::unordered_map<std::string, Item> m_equipped_gear;
     std::array<Item, 8> m_bag_slots;
     std::vector<Item> m_inventory;

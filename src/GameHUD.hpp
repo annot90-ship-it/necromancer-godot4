@@ -178,7 +178,9 @@ private:
 
     int m_talent_tab = 0; // 0=army, 1=magic, 2=blood
     int m_shop_tab = 0;   // 0=buy, 1=upgrade, 2=sell
-    int m_settings_tab = 0; // 0=gfx, 1=audio, 2=keys
+    int m_settings_tab = 0; // 0=gfx, 1=audio, 2=keys, 3=3D models
+    int m_model_setting_index = 0;
+    std::string m_selected_talent_id = "minion_ranks";
 
     // Selection in inventory/character window
     std::string m_selected_source; // "inv", "equip", "bag"

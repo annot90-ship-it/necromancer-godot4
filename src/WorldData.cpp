@@ -365,32 +365,32 @@ const std::vector<ZoneSpec>& WorldData::get_zone_specs() {
         {
             1, 1, 5, "steppe_beast", "Тирисфальские холмы", "Степной хищник", "Король грибов",
             80.0f, 10.0f, 4.4f, 2.0f, 1.25f, false, color_f(0.85f, 0.47f, 0.02f),
-            28.0f, 268.0f, 8, 180, {"bunny", "frog", "birb"}, "mushroom_king"
+            28.0f, 268.0f, 2, 180, {"bunny", "frog", "birb"}, "mushroom_king"
         },
         {
             2, 6, 10, "bog_crawler", "Болото", "Болотный ползун", "Топкий прародитель",
             115.0f, 14.0f, 4.4f, 2.15f, 1.30f, false, color_f(0.52f, 0.80f, 0.09f),
-            274.0f, 748.0f, 20, 720, {"frog", "fish", "cactoro", "tribal"}, "fish"
+            274.0f, 748.0f, 2, 720, {"frog", "fish", "cactoro", "tribal"}, "fish"
         },
         {
             3, 11, 15, "fjord_raider", "Предгорье", "Налётчик предгорий", "Вождь Кровавого Топора",
             155.0f, 17.0f, 4.4f, 2.2f, 1.35f, false, color_f(0.98f, 0.45f, 0.09f),
-            754.0f, 1228.0f, 28, 1050, {"tribal", "orc", "dino"}, "orc_skull"
+            754.0f, 1228.0f, 3, 1050, {"tribal", "orc", "dino"}, "orc_skull"
         },
         {
             4, 16, 20, "crag_golem", "Драконье Плато", "Страж каньонов", "Демон ущелий",
             210.0f, 21.0f, 4.2f, 2.4f, 1.55f, false, color_f(0.22f, 0.74f, 0.97f),
-            1234.0f, 1708.0f, 28, 1020, {"ninja", "alien", "orc"}, "demon"
+            1234.0f, 1708.0f, 3, 1020, {"ninja", "alien", "orc"}, "demon"
         },
         {
             5, 21, 25, "mountain_dragon", "Грозовые Хребты", "Горный страж", "Владыка вершин",
             195.0f, 24.0f, 4.7f, 9.5f, 1.65f, true, color_f(0.96f, 0.25f, 0.37f),
-            1714.0f, 2188.0f, 28, 980, {"yeti", "blue_demon", "ninja", "alien"}, "demon"
+            1714.0f, 2188.0f, 3, 980, {"yeti", "blue_demon", "ninja", "alien"}, "demon"
         },
         {
             6, 26, 30, "coastal_reaver", "Ледяные Террасы", "Рыцарь льда", "Хранитель Ледяной Короны",
             255.0f, 28.0f, 4.5f, 2.35f, 1.45f, false, color_f(0.18f, 0.83f, 0.75f),
-            2194.0f, 2668.0f, 30, 1020, {"blue_demon", "yeti", "fish"}, "blue_demon"
+            2194.0f, 2668.0f, 3, 1020, {"blue_demon", "yeti", "fish"}, "blue_demon"
         }
     };
     return specs;

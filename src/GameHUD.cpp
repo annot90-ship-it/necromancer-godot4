@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <ctime>
 #include <sstream>
+#include <utility>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -1648,7 +1649,7 @@ void GameHUD::render_modal_talents(int sw, int sh) {
     const int base_y = canvas.UpperLeftCorner.Y + 18;
 
     auto node_pos = [&](int col, int row) -> irr::core::position2di {
-        return irr::core::position2di(base_x + col * 184, base_y + row * 92);
+        return irr::core::position2di(base_x + col * 184, base_y + row * 76);
     };
 
     // Connector arrows first
@@ -1736,10 +1737,33 @@ void GameHUD::render_modal_talents(int sw, int sh) {
         const std::string tid = td.id;
         m_click_zones.push_back(ClickZone{
             nr,
-            [this, tid]() { m_world->allocate_talent(tid); },
+            [this, tid]() { m_selected_talent_id = tid; m_world->allocate_talent(tid); },
             nullptr,
-            [this, td, cur, can_learn, by_id]() { set_talent_tooltip(td, cur, can_learn, by_id); }
+            [this, td, cur, can_learn, by_id, tid]() { m_selected_talent_id = tid; set_talent_tooltip(td, cur, can_learn, by_id); }
         });
+    }
+
+    // Persistent description panel: descriptions remain visible even when the cursor leaves a node.
+    const TalentDef* selected_talent = nullptr;
+    for (const auto& td : defs) {
+        if (td.branch != active_branch) continue;
+        if (td.id == m_selected_talent_id) { selected_talent = &td; break; }
+        if (!selected_talent) selected_talent = &td;
+    }
+    if (selected_talent) {
+        const irr::core::recti info(canvas.UpperLeftCorner.X + 8, canvas.LowerRightCorner.Y - 78,
+                                    canvas.LowerRightCorner.X - 8, canvas.LowerRightCorner.Y - 8);
+        draw_panel(info, color_f(0.06f, 0.09f, 0.14f, 0.98f), color_f(0.52f, 0.62f, 0.74f), 1);
+        draw_text(m_font_11, selected_talent->name, make_rect(info.UpperLeftCorner.X + 8, info.UpperLeftCorner.Y + 5, info.getWidth() - 16, 16), color_f(0.99f, 0.84f, 0.38f));
+        std::string desc = selected_talent->desc;
+        if (desc.size() > 100) {
+            size_t cut = desc.rfind(' ', 100);
+            if (cut == std::string::npos || cut < 55) cut = 100;
+            desc.insert(cut, "\n");
+        }
+        draw_text(m_font_11, desc, make_rect(info.UpperLeftCorner.X + 8, info.UpperLeftCorner.Y + 23, info.getWidth() - 16, 30), color_f(0.86f, 0.90f, 0.96f));
+        draw_text(m_font_11, "Эффект за ранг: " + selected_talent->per_rank,
+                  make_rect(info.UpperLeftCorner.X + 8, info.LowerRightCorner.Y - 17, info.getWidth() - 16, 14), color_f(0.34f, 0.92f, 0.56f));
     }
 
     // Footer bar
@@ -1851,12 +1875,12 @@ void GameHUD::render_modal_shop(int sw, int sh) {
                 draw_text(m_font_14, item.name, make_rect(cx + 52, cy + 8, 236, 20), rc);
                 draw_text(m_font_11, LootSystem::get_slot_label(item.slot) + " · " + replace_newlines(LootSystem::format_item_stats(item), ", "),
                           make_rect(cx + 52, cy + 32, 236, 22), color_f(0.84f, 0.90f, 0.94f));
+                m_click_zones.push_back(ClickZone{card, nullptr, nullptr, [this, item]() { set_item_tooltip(item, "shop"); }});
                 char pbuf[32];
                 snprintf(pbuf, sizeof(pbuf), "Купить\n%d зол.", item.buy_price);
                 const int sidx = static_cast<int>(i);
                 make_button(make_rect(cx + 296, cy + 12, 92, 40), pbuf, color_f(0.96f, 0.74f, 0.24f),
                             [this, sidx]() { m_world->buy_merchant_item(sidx); }, m_font_11, gold < item.buy_price);
-                m_click_zones.push_back(ClickZone{card, nullptr, nullptr, [this, item]() { set_item_tooltip(item, "shop"); }});
             } else {
                 draw_panel(card, color_f(0.05f, 0.06f, 0.09f, 0.8f), color_f(0.24f, 0.28f, 0.34f), 1);
                 draw_text(m_font_14, "Продано", card, color_f(0.50f, 0.55f, 0.62f), true, true);
@@ -2011,10 +2035,10 @@ void GameHUD::render_modal_settings(int sw, int sh) {
     make_button(make_rect(x0 + w - 134, y0 + 12, 118, 30), "Закрыть [Esc]", color_f(0.94f, 0.27f, 0.27f),
                 [this]() { m_rebinding_action.clear(); m_modal = HudModal::None; });
 
-    const char* tabs[3] = {"Графика", "Звук", "Назначение клавиш"};
-    for (int t = 0; t < 3; ++t) {
+    const char* tabs[4] = {"Графика", "Звук", "Клавиши", "3D модели"};
+    for (int t = 0; t < 4; ++t) {
         const bool sel = (m_settings_tab == t);
-        make_button(make_rect(x0 + 16 + t * 182, y0 + 50, 176, 30), tabs[t],
+        make_button(make_rect(x0 + 16 + t * 148, y0 + 50, 142, 30), tabs[t],
                     sel ? color_f(0.86f, 0.68f, 0.26f) : color_f(0.36f, 0.42f, 0.50f),
                     [this, t]() { m_settings_tab = t; }, m_font_11, false,
                     sel ? color_f(0.16f, 0.14f, 0.08f, 0.98f) : color_f(0.08f, 0.10f, 0.15f, 0.94f));
@@ -2096,7 +2120,7 @@ void GameHUD::render_modal_settings(int sw, int sh) {
         char sb[24];
         snprintf(sb, sizeof(sb), "%d%%", static_cast<int>(std::lround(m_sfx_vol * 100.0f)));
         draw_text(m_font_14, sb, make_rect(body.UpperLeftCorner.X + 546, body.UpperLeftCorner.Y + 132, 60, 24), color_f(0.95f, 0.90f, 0.72f));
-    } else {
+    } else if (m_settings_tab == 2) {
         struct KbRow { std::string act; std::string lbl; irr::EKEY_CODE* ptr; };
         const auto& defs = action_defs();
         std::vector<KbRow> rows;
@@ -2135,6 +2159,52 @@ void GameHUD::render_modal_settings(int sw, int sh) {
                         m_toast_text = "Клавиши сброшены по умолчанию";
                         m_toast_timer = 2.6f;
                     });
+    } else {
+        const std::vector<std::pair<std::string, std::string>> model_entries = {
+            {"necromancer", "Некромант"},
+            {"skeleton_minion", "Скелет-воин"},
+            {"skeleton_tank", "Скелет-танк"},
+            {"skeleton_mage", "Скелет-маг"},
+            {"skeleton_crossbow", "Скелет-арбалетчик"},
+            {"bunny", "Зона 1 · Кролик"}, {"frog", "Зоны 1–2 · Лягушка"},
+            {"birb", "Зона 1 · Птица"}, {"mushroom_king", "Босс · Король грибов"},
+            {"cactoro", "Зона 2 · Какторо"}, {"tribal", "Зоны 2–3 · Племенной воин"},
+            {"dino", "Зона 3 · Динозавр"}, {"orc", "Зоны 3–4 · Орк"},
+            {"orc_skull", "Зона 3 · Орк-череп"}, {"yeti", "Зоны 5–6 · Йети"},
+            {"blue_demon", "Зоны 5–6 · Синий демон"}, {"ninja", "Зоны 4–5 · Ниндзя"},
+            {"alien", "Зона 4 · Пришелец"}, {"demon", "Зоны 4–5 · Демон"},
+            {"fish", "Зоны 2–6 · Рыба"}
+        };
+        m_model_setting_index = clamp_i(m_model_setting_index, 0, static_cast<int>(model_entries.size()) - 1);
+        const auto& selected = model_entries[static_cast<size_t>(m_model_setting_index)];
+        const ModelAdjustment adj = m_world->get_model_adjustment(selected.first);
+        draw_text(m_font_14, "Настройка выбранной 3D-модели", make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 12, 540, 22), color_f(0.92f, 0.84f, 0.54f));
+        make_button(make_rect(body.UpperLeftCorner.X + 18, body.UpperLeftCorner.Y + 54, 42, 34), "<", color_f(0.30f, 0.42f, 0.58f),
+                    [this, count = static_cast<int>(model_entries.size())]() { m_model_setting_index = (m_model_setting_index + count - 1) % count; }, m_font_14);
+        draw_panel(make_rect(body.UpperLeftCorner.X + 68, body.UpperLeftCorner.Y + 54, 470, 34), color_f(0.07f, 0.10f, 0.16f), color_f(0.45f, 0.52f, 0.64f), 1);
+        draw_text(m_font_14, selected.second, make_rect(body.UpperLeftCorner.X + 76, body.UpperLeftCorner.Y + 54, 454, 34), color_f(0.96f, 0.92f, 0.82f), true, true);
+        make_button(make_rect(body.UpperLeftCorner.X + 546, body.UpperLeftCorner.Y + 54, 42, 34), ">", color_f(0.30f, 0.42f, 0.58f),
+                    [this, count = static_cast<int>(model_entries.size())]() { m_model_setting_index = (m_model_setting_index + 1) % count; }, m_font_14);
+
+        char scale_text[96];
+        snprintf(scale_text, sizeof(scale_text), "Размер модели: %.2f x", adj.scale);
+        draw_text(m_font_14, scale_text, make_rect(body.UpperLeftCorner.X + 20, body.UpperLeftCorner.Y + 116, 300, 24), color_f(0.86f, 0.90f, 0.96f));
+        make_button(make_rect(body.UpperLeftCorner.X + 330, body.UpperLeftCorner.Y + 110, 88, 34), "− 0.10", color_f(0.36f, 0.48f, 0.62f),
+                    [this, id = selected.first, adj]() { m_world->set_model_adjustment(id, adj.scale - 0.10f, adj.ground_offset); }, m_font_11);
+        make_button(make_rect(body.UpperLeftCorner.X + 426, body.UpperLeftCorner.Y + 110, 88, 34), "+ 0.10", color_f(0.22f, 0.74f, 0.97f),
+                    [this, id = selected.first, adj]() { m_world->set_model_adjustment(id, adj.scale + 0.10f, adj.ground_offset); }, m_font_11);
+
+        char ground_text[96];
+        snprintf(ground_text, sizeof(ground_text), "Привязка к земле: %+.2f м", adj.ground_offset);
+        draw_text(m_font_14, ground_text, make_rect(body.UpperLeftCorner.X + 20, body.UpperLeftCorner.Y + 174, 310, 24), color_f(0.86f, 0.90f, 0.96f));
+        make_button(make_rect(body.UpperLeftCorner.X + 330, body.UpperLeftCorner.Y + 168, 88, 34), "− 0.05", color_f(0.36f, 0.48f, 0.62f),
+                    [this, id = selected.first, adj]() { m_world->set_model_adjustment(id, adj.scale, adj.ground_offset - 0.05f); }, m_font_11);
+        make_button(make_rect(body.UpperLeftCorner.X + 426, body.UpperLeftCorner.Y + 168, 88, 34), "+ 0.05", color_f(0.22f, 0.74f, 0.97f),
+                    [this, id = selected.first, adj]() { m_world->set_model_adjustment(id, adj.scale, adj.ground_offset + 0.05f); }, m_font_11);
+        make_button(make_rect(body.UpperLeftCorner.X + 20, body.LowerRightCorner.Y - 48, 176, 32), "Сбросить настройки", color_f(0.82f, 0.64f, 0.25f),
+                    [this, id = selected.first]() { m_world->set_model_adjustment(id, 1.0f, 0.0f); }, m_font_11);
+        draw_text(m_font_11, "Масштаб и высота применяются сразу и сохраняются в model_settings.ini.\nНастройки независимы для некроманта, каждого скелета и каждого вида монстров.",
+                  make_rect(body.UpperLeftCorner.X + 20, body.LowerRightCorner.Y - 96, 560, 42), color_f(0.70f, 0.78f, 0.88f));
     }
 }
 
