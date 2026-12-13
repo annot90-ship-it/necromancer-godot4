@@ -2473,6 +2473,10 @@ bool GameHUD::OnEvent(const irr::SEvent& event) {
                 m_inv_scroll_row = std::max(0, m_inv_scroll_row + (m.Wheel < 0.0f ? 1 : -1));
             } else if (m_modal == HudModal::Shop && pt_in_rect(m_mouse_x, m_mouse_y, m_shop_scroll_rect)) {
                 m_shop_scroll_row = std::max(0, m_shop_scroll_row + (m.Wheel < 0.0f ? 1 : -1));
+            } else if (m_modal == HudModal::Settings && m_settings_tab == 3 && pt_in_rect(m_mouse_x, m_mouse_y, m_model_list_rect)) {
+                const int count = 26;
+                m_model_scroll_row = clamp_i(m_model_scroll_row + (m.Wheel < 0.0f ? 1 : -1), 0, count - 8);
+                m_model_setting_index = clamp_i(m_model_setting_index + (m.Wheel < 0.0f ? 1 : -1), 0, count - 1);
             } else if (m_world && !is_ui_blocking_world()) {
                 m_world->on_mouse_wheel(m.Wheel);
             }
@@ -2485,6 +2489,13 @@ bool GameHUD::OnEvent(const irr::SEvent& event) {
 void GameHUD::handle_mouse_move(int x, int y) {
     m_mouse_x = x;
     m_mouse_y = y;
+
+    if (m_left_drag_pending && m_lmb_down && !m_left_drag_look &&
+        std::hypot(static_cast<float>(x - m_left_press_x), static_cast<float>(y - m_left_press_y)) >= 5.0f) {
+        m_left_drag_pending = false;
+        m_left_drag_look = true;
+        start_mouse_look();
+    }
 
     if (m_world && m_world->is_mouse_look()) {
         if (m_ignore_next_warp && x == m_warp_x && y == m_warp_y) {
@@ -2602,7 +2613,10 @@ bool GameHUD::handle_mouse_press(int x, int y, bool is_rmb) {
             if (pt_in_rect(x, y, br)) return true;
         }
         if (!is_ui_blocking_world() && m_world) {
-            m_world->handle_world_left_click(x, y);
+            m_left_drag_pending = true;
+            m_left_drag_look = false;
+            m_left_press_x = x;
+            m_left_press_y = y;
             return true;
         }
         return false;
@@ -2631,6 +2645,17 @@ bool GameHUD::handle_mouse_release(int x, int y, bool is_rmb) {
     if (is_rmb) {
         release_mouse_look();
         return false;
+    }
+    if (m_left_drag_look) {
+        m_left_drag_look = false;
+        m_left_drag_pending = false;
+        release_mouse_look();
+        return true;
+    }
+    if (m_left_drag_pending) {
+        m_left_drag_pending = false;
+        if (m_world && !is_ui_blocking_world()) m_world->handle_world_left_click(x, y);
+        return true;
     }
     m_paperdoll_dragging = false;
     m_dragging_dist_slider = false;
