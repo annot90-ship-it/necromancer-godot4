@@ -2110,7 +2110,9 @@ void GameWorld::update_pickups(float delta) {
             continue;
         }
         if (pk.bob_node) {
-            pk.bob_node->setPosition(irr::core::vector3df(0.0f, 0.36f + std::sin(pk.age * 3.4f) * 0.08f, 0.0f));
+            const float bob_base = pk.items.empty() ? 0.10f : 0.36f;
+            const float bob_amplitude = pk.items.empty() ? 0.02f : 0.08f;
+            pk.bob_node->setPosition(irr::core::vector3df(0.0f, bob_base + std::sin(pk.age * 3.4f) * bob_amplitude, 0.0f));
             irr::core::vector3df r = pk.bob_node->getRotation();
             r.Y += delta * 92.0f;
             pk.bob_node->setRotation(r);
