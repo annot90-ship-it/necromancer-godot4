@@ -885,7 +885,7 @@ void GameWorld::create_player() {
     }
     m_minion_assets["crossbow"] = m_loader.load_skinned_gltf("assets/models/Skeleton_Rogue_GameReady.glb", ModelLoader::skeleton_clips());
 
-    m_player_pos.set(0.0f, WorldData::get_terrain_height(0.0f, 0.0f) + 0.02f, 0.0f);
+    m_player_pos.set(0.0f, WorldData::get_terrain_height(0.0f, 0.0f), 0.0f);
     m_cam_yaw = 0.0f;
     m_model_yaw = 0.0f;
 
@@ -1418,7 +1418,7 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
             m_dead = false;
             m_hp = m_max_hp;
             m_mana = m_max_mana;
-            m_player_pos.set(0.0f, WorldData::get_terrain_height(0.0f, 0.0f) + 0.02f, 0.0f);
+            m_player_pos.set(0.0f, WorldData::get_terrain_height(0.0f, 0.0f), 0.0f);
             m_player_vel.set(0, 0, 0);
             if (m_player_root) m_player_root->setPosition(m_player_pos);
             play_player_clip("idle", 1.0f, true);
@@ -1598,6 +1598,14 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
             } else {
                 play_player_clip("walk", clampf(horiz_spd / 4.2f, 0.85f, 1.65f));
             }
+        }
+        const bool missing_idle = m_necro_asset.clips.count("idle") == 0;
+        const bool missing_walk = m_necro_asset.clips.count("walk") == 0 && m_necro_asset.clips.count("run") == 0;
+        if (missing_idle || (horiz_spd > 0.35f && missing_walk)) {
+            m_player_anim_phase = std::fmod(m_player_anim_phase + delta * (horiz_spd > 0.35f ? 7.0f : 1.8f), TAU_F);
+            const float bob = horiz_spd > 0.35f ? std::fabs(std::sin(m_player_anim_phase)) * 0.025f : std::sin(m_player_anim_phase) * 0.012f;
+            m_player_anim->setPosition(irr::core::vector3df(0.0f, m_player_base_y + target_y_off + bob, 0.0f));
+            m_player_anim->setRotation(irr::core::vector3df(target_pitch, 0.0f, std::sin(m_player_anim_phase) * 1.8f));
         }
     }
 }
@@ -1822,22 +1830,30 @@ void GameWorld::update_minions(float delta) {
 
         u.pos.X += u.vel.X * delta;
         u.pos.Z += u.vel.Z * delta;
-        u.pos.Y = WorldData::get_terrain_height(u.pos.X, u.pos.Z) + 0.01f;
+        u.pos.Y = WorldData::get_terrain_height(u.pos.X, u.pos.Z);
 
         if (u.root) u.root->setPosition(u.pos);
         if (u.anim_node) {
             u.anim_node->setRotation(irr::core::vector3df(0.0f, u.model_yaw * (180.0f / PI_F) + 180.0f, 0.0f));
         }
 
+        const float hspd = std::hypot(u.vel.X, u.vel.Z);
+        std::string requested_clip = "idle";
+        if (u.action_lock_timer > 0.0f) requested_clip = (u.unit_type == "mage" || u.unit_type == "crossbow") ? "attack_ranged" : "attack";
+        else if (hspd > 0.3f) requested_clip = (want_run || hspd > 7.8f) ? "run" : ((u.unit_type == "crossbow") ? "walk_alt" : "walk");
         if (u.action_lock_timer <= 0.0f) {
-            const float hspd = std::hypot(u.vel.X, u.vel.Z);
-            if (hspd <= 0.3f) {
-                play_minion_clip(u, "idle", 1.0f);
-            } else if (want_run || hspd > 7.8f) {
-                play_minion_clip(u, "run", clampf(hspd / 6.0f, 0.75f, 1.9f));
-            } else {
-                play_minion_clip(u, (u.unit_type == "crossbow") ? "walk_alt" : "walk", clampf(hspd / 3.8f, 0.75f, 1.9f));
-            }
+            if (hspd <= 0.3f) play_minion_clip(u, "idle", 1.0f);
+            else if (want_run || hspd > 7.8f) play_minion_clip(u, "run", clampf(hspd / 6.0f, 0.75f, 1.9f));
+            else play_minion_clip(u, (u.unit_type == "crossbow") ? "walk_alt" : "walk", clampf(hspd / 3.8f, 0.75f, 1.9f));
+        }
+        const auto anim_asset = m_minion_assets.find(u.unit_type);
+        const bool has_requested_clip = anim_asset != m_minion_assets.end() && anim_asset->second.clips.count(requested_clip) > 0;
+        if (u.anim_node && !has_requested_clip) {
+            u.anim_phase = std::fmod(u.anim_phase + delta * (hspd > 0.3f ? 8.0f : 2.0f), TAU_F);
+            const float bob = hspd > 0.3f ? std::fabs(std::sin(u.anim_phase)) * 0.035f : std::sin(u.anim_phase) * 0.012f;
+            const float yaw_deg = u.model_yaw * (180.0f / PI_F) + 180.0f;
+            u.anim_node->setPosition(irr::core::vector3df(0.0f, u.base_y + bob, 0.0f));
+            u.anim_node->setRotation(irr::core::vector3df(std::sin(u.anim_phase) * 2.2f, yaw_deg, std::sin(u.anim_phase) * 1.4f));
         }
     }
 }
@@ -2460,7 +2476,7 @@ void GameWorld::summon_squad() {
             configure_minion_stats(u, hp_m, dmg_m, false);
             const float sx = m_player_pos.X + std::sin(m_cam_yaw) * sl.lz + std::cos(m_cam_yaw) * sl.lx;
             const float sz = m_player_pos.Z + std::cos(m_cam_yaw) * sl.lz - std::sin(m_cam_yaw) * sl.lx;
-            u.pos.set(sx, WorldData::get_terrain_height(sx, sz) + 0.02f, sz);
+            u.pos.set(sx, WorldData::get_terrain_height(sx, sz), sz);
             if (m_smgr) {
                 u.root = m_smgr->addEmptySceneNode();
                 u.root->setPosition(u.pos);
@@ -2549,7 +2565,7 @@ void GameWorld::summon_unit_type(const std::string& kind, bool consume_mana) {
             configure_minion_stats(u, hp_m, dmg_m, false);
             const float sx = m_player_pos.X + std::sin(m_cam_yaw) * u.form_local_z + std::cos(m_cam_yaw) * u.form_local_x;
             const float sz = m_player_pos.Z + std::cos(m_cam_yaw) * u.form_local_z - std::sin(m_cam_yaw) * u.form_local_x;
-            u.pos.set(sx, WorldData::get_terrain_height(sx, sz) + 0.02f, sz);
+            u.pos.set(sx, WorldData::get_terrain_height(sx, sz), sz);
             if (m_smgr) {
                 u.root = m_smgr->addEmptySceneNode();
                 u.root->setPosition(u.pos);

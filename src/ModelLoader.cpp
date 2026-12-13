@@ -138,6 +138,22 @@ bool name_has_trunk_keyword(const std::string& raw) {
            s.find("branch") != std::string::npos;
 }
 
+bool is_left_upper_arm(const std::string& raw) {
+    const std::string s = to_lower_ascii(raw);
+    return s.find("leftarm") != std::string::npos || s.find("left_arm") != std::string::npos ||
+           s.find("upperarm_l") != std::string::npos || s.find("l_upperarm") != std::string::npos ||
+           s.find("shoulder_l") != std::string::npos || s.find("lshoulder") != std::string::npos ||
+           s.find("bip01 l upperarm") != std::string::npos;
+}
+
+bool is_right_upper_arm(const std::string& raw) {
+    const std::string s = to_lower_ascii(raw);
+    return s.find("rightarm") != std::string::npos || s.find("right_arm") != std::string::npos ||
+           s.find("upperarm_r") != std::string::npos || s.find("r_upperarm") != std::string::npos ||
+           s.find("shoulder_r") != std::string::npos || s.find("rshoulder") != std::string::npos ||
+           s.find("bip01 r upperarm") != std::string::npos;
+}
+
 } // namespace
 
 ModelLoader::ModelLoader(irr::IrrlichtDevice* device) : m_device(device) {
@@ -634,6 +650,16 @@ SkinnedModelAsset ModelLoader::load_skinned_fbx(const std::string& path, irr::vi
         const irr::core::vector3df pos(static_cast<float>(lt.translation.x), static_cast<float>(lt.translation.y), static_cast<float>(lt.translation.z));
         irr::core::quaternion rot_lh(static_cast<float>(lt.rotation.x), static_cast<float>(lt.rotation.y), static_cast<float>(lt.rotation.z), static_cast<float>(lt.rotation.w));
         rot_lh.normalize();
+        // Some shipped FBX monsters contain a rig but only a bind-pose T-stance.
+        // Relax recognizable upper-arm joints so they no longer stand with both arms horizontal.
+        const std::string joint_name = node->name.data ? node->name.data : "";
+        const float arm_angle = is_left_upper_arm(joint_name) ? 38.0f : (is_right_upper_arm(joint_name) ? -38.0f : 0.0f);
+        if (std::fabs(arm_angle) > 0.01f) {
+            irr::core::quaternion arm_pose;
+            arm_pose.fromAngleAxis(arm_angle, irr::core::vector3df(0.0f, 0.0f, 1.0f));
+            rot_lh = rot_lh * arm_pose;
+            rot_lh.normalize();
+        }
         const irr::core::vector3df scl(static_cast<float>(lt.scale.x), static_cast<float>(lt.scale.y), static_cast<float>(lt.scale.z));
         jnt->LocalMatrix = make_lh_trs_matrix(pos, rot_lh, scl);
     }

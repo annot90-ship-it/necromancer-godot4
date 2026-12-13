@@ -66,6 +66,7 @@ struct MinionUnit {
     std::string cur_clip;
     float base_scale = 1.0f;
     float base_y = 0.0f;
+    float anim_phase = 0.0f;
 };
 
 struct EnemyUnit {
@@ -399,6 +400,7 @@ private:
     irr::scene::ICameraSceneNode* m_camera = nullptr;
     float m_player_base_scale = 1.0f;
     float m_player_base_y = 0.0f;
+    float m_player_anim_phase = 0.0f;
     std::string m_player_cur_clip;
 
     irr::core::vector3df m_player_pos{0, 0, 0};
