@@ -904,8 +904,34 @@ SkinnedModelAsset ModelLoader::load_skinned_fbx(const std::string& path, irr::vi
 
                 auto* rk = mesh->addRotationKey(jnt);
                 rk->frame = f;
+                // Apply the same bind-pose arm relaxation to every sampled FBX
+                // animation key; otherwise walk/idle keys restore the exported F-pose.
+                irr::core::quaternion anim_rot(
+                    static_cast<float>(lt.rotation.x), static_cast<float>(lt.rotation.y),
+                    static_cast<float>(lt.rotation.z), static_cast<float>(lt.rotation.w));
+                const std::string anim_joint_name = scene->nodes[n]->name.data ? scene->nodes[n]->name.data : "";
+                float anim_arm_angle = is_left_upper_arm(anim_joint_name) ? 58.0f
+                    : (is_right_upper_arm(anim_joint_name) ? -58.0f : 0.0f);
+                if (std::fabs(anim_arm_angle) < 0.01f) {
+                    const std::string lower_joint = to_lower_ascii(anim_joint_name);
+                    const bool arm_like = lower_joint.find("arm") != std::string::npos ||
+                                          lower_joint.find("shoulder") != std::string::npos;
+                    const bool side_tag = lower_joint.find(".l") != std::string::npos ||
+                                          lower_joint.find(".r") != std::string::npos ||
+                                          lower_joint.find("_l") != std::string::npos ||
+                                          lower_joint.find("_r") != std::string::npos;
+                    if (arm_like && (side_tag || std::fabs(scene->nodes[n]->local_transform.translation.x) > 0.04)) {
+                        anim_arm_angle = (scene->nodes[n]->local_transform.translation.x >= 0.0) ? 58.0f : -58.0f;
+                    }
+                }
+                if (std::fabs(anim_arm_angle) > 0.01f) {
+                    irr::core::quaternion arm_pose;
+                    arm_pose.fromAngleAxis(anim_arm_angle, irr::core::vector3df(0.0f, 0.0f, 1.0f));
+                    anim_rot = anim_rot * arm_pose;
+                    anim_rot.normalize();
+                }
                 // Conjugate for Irrlicht getMatrix_transposed()
-                rk->rotation.set(-static_cast<float>(lt.rotation.x), -static_cast<float>(lt.rotation.y), -static_cast<float>(lt.rotation.z), static_cast<float>(lt.rotation.w));
+                rk->rotation.set(-anim_rot.X, -anim_rot.Y, -anim_rot.Z, anim_rot.W);
                 rk->rotation.normalize();
 
                 auto* sk = mesh->addScaleKey(jnt);

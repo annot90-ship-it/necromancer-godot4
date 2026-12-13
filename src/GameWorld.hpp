@@ -321,7 +321,7 @@ private:
     void update_pickups(float delta);
     void update_portals(float delta);
     void create_portal_pair();
-    void teleport_to_portal_destination(const irr::core::vector3df& destination);
+    void teleport_to_portal_destination(const irr::core::vector3df& destination, const irr::core::vector3df& exit_offset);
     void refresh_minimap_blips();
 
     void play_player_clip(const std::string& clip, float speed_scale = 1.0f, bool force = false);
@@ -503,6 +503,7 @@ private:
     bool m_portal_pair_active = false;
     bool m_portal_entry_armed = false;
     irr::core::vector3df m_portal_field_pos{0, 0, 0};
+    irr::core::vector3df m_portal_return_pos{0, 0, 0};
     irr::core::vector3df m_portal_sanctuary_pos{0, 0, 0};
     irr::scene::ISceneNode* m_portal_field_root = nullptr;
     irr::scene::ISceneNode* m_portal_sanctuary_root = nullptr;

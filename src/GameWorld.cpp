@@ -2427,7 +2427,10 @@ void GameWorld::trigger_ability(const std::string& ability_id) {
         }
         m_recall_cd = 8.0f;
         m_portal_cast_remaining = 3.0f;
+        m_portal_return_pos = m_player_pos;
         m_portal_field_pos = m_player_pos;
+        m_player_vel.X = 0.0f;
+        m_player_vel.Z = 0.0f;
         if (m_audio) m_audio->play_cast();
         push_toast("Создание порталов: не двигайтесь 3 секунды");
     }
@@ -2766,19 +2769,24 @@ void GameWorld::update_portals(float delta) {
     }
     if (m_portal_touch_cooldown > 0.0f) return;
     if (field_d2 <= 3.24f) {
-        teleport_to_portal_destination(m_portal_sanctuary_pos);
+        teleport_to_portal_destination(m_portal_sanctuary_pos, irr::core::vector3df(0.0f, 0.0f, 2.8f));
         m_portal_touch_cooldown = 1.25f;
         push_toast("Переход через портал в Святилище");
     } else if (sanctuary_d2 <= 3.24f) {
-        teleport_to_portal_destination(m_portal_field_pos);
+        teleport_to_portal_destination(m_portal_return_pos, irr::core::vector3df(0.0f, 0.0f, 0.0f));
         m_portal_touch_cooldown = 1.25f;
         push_toast("Переход через портал в исходную зону");
     }
 }
 
 void GameWorld::create_portal_pair() {
+    // Place the field gate a short step in front of the caster so the cast
+    // cannot count as entering the portal on the same frame it appears.
+    const irr::core::vector3df forward(std::sin(m_cam_yaw), 0.0f, std::cos(m_cam_yaw));
+    m_portal_field_pos = m_portal_return_pos + forward * 2.2f;
     m_portal_field_pos.Y = WorldData::get_terrain_height(m_portal_field_pos.X, m_portal_field_pos.Z);
-    m_portal_sanctuary_pos.set(0.0f, WorldData::get_terrain_height(0.0f, 0.0f), 0.0f);
+    const float sanctuary_gate_z = SAFE_ZONE_RADIUS * 0.55f;
+    m_portal_sanctuary_pos.set(0.0f, WorldData::get_terrain_height(0.0f, sanctuary_gate_z), sanctuary_gate_z);
     auto make_portal = [&](const irr::core::vector3df& pos, irr::video::SColor color) -> irr::scene::ISceneNode* {
         if (!m_smgr) return nullptr;
         irr::scene::ISceneNode* root = m_smgr->addEmptySceneNode();
@@ -2811,14 +2819,14 @@ void GameWorld::create_portal_pair() {
     m_portal_field_root = make_portal(m_portal_field_pos, color_f(0.18f, 0.74f, 0.98f));
     m_portal_sanctuary_root = make_portal(m_portal_sanctuary_pos, color_f(0.36f, 0.92f, 0.72f));
     m_portal_pair_active = true;
-    m_portal_entry_armed = false;
+    m_portal_entry_armed = true;
     m_portal_lifetime = 300.0f;
     push_toast("Парные порталы открыты на 5 минут");
 }
 
-void GameWorld::teleport_to_portal_destination(const irr::core::vector3df& destination) {
-    const float tx = destination.X;
-    const float tz = destination.Z + 2.8f;
+void GameWorld::teleport_to_portal_destination(const irr::core::vector3df& destination, const irr::core::vector3df& exit_offset) {
+    const float tx = destination.X + exit_offset.X;
+    const float tz = destination.Z + exit_offset.Z;
     m_player_pos.set(tx, WorldData::get_terrain_height(tx, tz) + 0.15f, tz);
     m_player_vel.set(0.0f, 0.0f, 0.0f);
     m_on_floor = true;
