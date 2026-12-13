@@ -2697,7 +2697,7 @@ void GameWorld::apply_player_stats(bool restore_full) {
     const float hp_mult = (1.0f + static_cast<float>(armor_rank) * 0.08f) * ((m_scroll_armor_timer > 0.0f) ? 1.20f : 1.0f);
     const float hp_flat = (pact_rank > 0) ? 120.0f : 0.0f;
 
-    m_max_hp = std::round((50.0f + static_cast<float>(stamina) * 4.0f + hp_flat) * hp_mult);
+    m_max_hp = std::round((28.0f + static_cast<float>(stamina) * 3.0f + hp_flat) * hp_mult);
     m_max_mana = 40.0f + static_cast<float>(intellect) * 12.0f + static_cast<float>(mana_rank) * 45.0f;
     m_mana_regen = (4.5f + static_cast<float>(intellect) * 0.12f + static_cast<float>(lvl_bonus) * 0.25f) * (1.0f + static_cast<float>(mana_rank) * 0.30f);
 

@@ -1330,7 +1330,7 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
 
     // Left Paperdoll Panel
     const int lp_x = x0 + 12, lp_y = y0 + 64, lp_w = 416, lp_h = h - 76;
-    draw_panel(make_rect(lp_x, lp_y, lp_w, lp_h), color_f(0.04f, 0.05f, 0.09f, 0.96f), color_f(0.45f, 0.38f, 0.24f), 2);
+    draw_panel(make_rect(lp_x, lp_y, lp_w, lp_h), color_f(0.04f, 0.05f, 0.09f, 0.62f), color_f(0.45f, 0.38f, 0.24f), 2);
 
     char banner[64];
     snprintf(banner, sizeof(banner), "НЕКРОМАНТ - УРОВЕНЬ %d", m_world->get_level());
@@ -1381,7 +1381,7 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
 
     // Center 3D Paperdoll RTT
     m_paperdoll_vp_rect = make_rect(lp_x + 84, lp_y + 40, 248, 300);
-    draw_panel(m_paperdoll_vp_rect, color_f(0.03f, 0.04f, 0.08f), color_f(0.42f, 0.36f, 0.24f), 2);
+    draw_panel(m_paperdoll_vp_rect, color_f(0.03f, 0.04f, 0.08f, 0.25f), color_f(0.42f, 0.36f, 0.24f), 2);
     if (irr::video::ITexture* rtt = m_world->render_character_preview(m_paperdoll_spin_deg, m_frame_delta)) {
         const irr::core::dimension2du tsz = rtt->getOriginalSize();
         const irr::core::recti dst(m_paperdoll_vp_rect.UpperLeftCorner.X + 4, m_paperdoll_vp_rect.UpperLeftCorner.Y + 4,
@@ -1420,7 +1420,7 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
 
     // Right Panel: 8 Bag Slots + Inventory Grid + Inspector
     const int rp_x = lp_x + lp_w + 12, rp_y = lp_y, rp_w = w - 24 - lp_w - 12, rp_h = lp_h;
-    draw_panel(make_rect(rp_x, rp_y, rp_w, rp_h), color_f(0.04f, 0.05f, 0.09f, 0.96f), color_f(0.45f, 0.38f, 0.24f), 2);
+    draw_panel(make_rect(rp_x, rp_y, rp_w, rp_h), color_f(0.04f, 0.05f, 0.09f, 0.62f), color_f(0.45f, 0.38f, 0.24f), 2);
 
     const auto& inv = m_world->get_inventory();
     int used_count = 0;
