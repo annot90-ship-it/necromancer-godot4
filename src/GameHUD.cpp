@@ -2267,17 +2267,13 @@ void GameHUD::render_modal_settings(int sw, int sh) {
         const int current_xp_mult = m_world->get_xp_multiplier();
         draw_text(m_font_14, "Опыт: x" + std::to_string(current_xp_mult),
                   make_rect(bx + 4, by + 48, 220, 24), color_f(0.30f, 0.90f, 0.72f));
-        draw_text(m_font_11, "Множитель опыта:", make_rect(bx + 4, by + 82, 160, 20), color_f(0.88f, 0.90f, 0.96f));
-        auto set_xp = [this](int value) { m_world->set_xp_multiplier(value); };
-        const int presets[9] = {1, 2, 3, 4, 5, 10, 20, 50, 100};
-        for (int i = 0; i < 9; ++i) {
-            const int value = presets[i];
-            const int x = bx + 4 + i * 66;
-            const bool selected = current_xp_mult == value;
-            make_button(make_rect(x, by + 104, 60, 30), "x" + std::to_string(value),
-                        selected ? color_f(0.28f, 0.84f, 0.56f) : color_f(0.36f, 0.46f, 0.60f),
-                        [set_xp, value]() { set_xp(value); }, m_font_11);
-        }
+        draw_text(m_font_11, "Множитель опыта: x1–x100", make_rect(bx + 4, by + 82, 190, 20), color_f(0.88f, 0.90f, 0.96f));
+        m_xp_slider_rect = make_rect(bx + 198, by + 84, 300, 16);
+        draw_bar(m_xp_slider_rect, static_cast<float>(current_xp_mult - 1) / 99.0f,
+                 color_f(0.22f, 0.74f, 0.97f), color_f(0.06f, 0.08f, 0.12f),
+                 color_f(0.42f, 0.48f, 0.58f), "", nullptr);
+        draw_text(m_font_11, "x" + std::to_string(current_xp_mult),
+                  make_rect(bx + 510, by + 80, 72, 22), color_f(0.32f, 0.90f, 0.72f), true, true);
         draw_text(m_font_11, "Боевые параметры (шаг 10%; диапазон 25–300%):",
                   make_rect(bx + 4, by + 142, 590, 18), color_f(0.95f, 0.82f, 0.46f));
         const float ability = m_world->get_admin_ability_damage();
@@ -2610,6 +2606,10 @@ void GameHUD::handle_mouse_move(int x, int y) {
         } else if (m_dragging_sfx_slider && m_sfx_slider_rect.getWidth() > 0) {
             m_sfx_vol = clampf(static_cast<float>(x - m_sfx_slider_rect.UpperLeftCorner.X) / static_cast<float>(m_sfx_slider_rect.getWidth()), 0.0f, 1.0f);
             if (m_audio) m_audio->set_sfx_volume(m_sfx_vol);
+        } else if (m_dragging_xp_slider && m_xp_slider_rect.getWidth() > 0) {
+            const float f = clampf(static_cast<float>(x - m_xp_slider_rect.UpperLeftCorner.X) /
+                                   static_cast<float>(m_xp_slider_rect.getWidth()), 0.0f, 1.0f);
+            m_world->set_xp_multiplier(1 + static_cast<int>(std::lround(f * 99.0f)));
         } else if (m_dragging_admin_slider >= 0 && m_dragging_admin_slider < 6) {
             const auto& slider = m_admin_slider_rects[static_cast<size_t>(m_dragging_admin_slider)];
             if (slider.getWidth() > 0) {
@@ -2669,6 +2669,11 @@ bool GameHUD::handle_mouse_press(int x, int y, bool is_rmb) {
             }
             if (m_settings_tab == 1 && pt_in_rect(x, y, m_sfx_slider_rect)) {
                 m_dragging_sfx_slider = true;
+                handle_mouse_move(x, y);
+                return true;
+            }
+            if (m_settings_tab == 4 && pt_in_rect(x, y, m_xp_slider_rect)) {
+                m_dragging_xp_slider = true;
                 handle_mouse_move(x, y);
                 return true;
             }
@@ -2749,6 +2754,10 @@ bool GameHUD::handle_mouse_release(int x, int y, bool is_rmb) {
     if (is_rmb) {
         release_mouse_look();
         return false;
+    }
+    if (m_dragging_xp_slider) {
+        m_dragging_xp_slider = false;
+        return true;
     }
     if (m_dragging_admin_slider >= 0) {
         m_dragging_admin_slider = -1;

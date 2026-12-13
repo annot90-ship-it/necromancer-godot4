@@ -223,6 +223,8 @@ private:
     irr::core::recti m_dist_slider_rect;
     irr::core::recti m_music_slider_rect;
     irr::core::recti m_sfx_slider_rect;
+    irr::core::recti m_xp_slider_rect;
+    bool m_dragging_xp_slider = false;
     std::array<irr::core::recti, 6> m_admin_slider_rects{};
     int m_dragging_admin_slider = -1;
 
