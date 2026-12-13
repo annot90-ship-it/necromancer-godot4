@@ -1407,6 +1407,9 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
                 const std::string locomotion_clip = is_moving ? "move" : "idle";
                 const bool has_locomotion_clip = asset_it != m_monster_assets.end() &&
                     asset_it->second.clips.find(locomotion_clip) != asset_it->second.clips.end();
+                const std::string attack_clip = e.is_ranged ? "attack_ranged" : "attack";
+                const bool has_attack_clip = asset_it != m_monster_assets.end() &&
+                    asset_it->second.clips.find(attack_clip) != asset_it->second.clips.end();
                 const float yaw_deg = e.model_yaw * (180.0f / PI_F) + 180.0f;
                 if (!has_locomotion_clip) {
                     e.anim_phase = std::fmod(e.anim_phase + delta * (is_moving ? 8.0f : 1.8f), TAU_F);
@@ -1421,7 +1424,10 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
                     e.anim_node->setRotation(irr::core::vector3df(model_x_rotation(m_monster_assets, e.variant_id) - attack_lean, yaw_deg, roll));
                 } else {
                     e.anim_node->setPosition(irr::core::vector3df(0.0f, e.model_base_y, 0.0f));
-                    e.anim_node->setRotation(irr::core::vector3df(model_x_rotation(m_monster_assets, e.variant_id), yaw_deg, 0.0f));
+                    const float attack_phase = clampf(1.0f - e.attack_anim_timer / 0.45f, 0.0f, 1.0f);
+                    const float attack_lean = (!has_attack_clip && e.attack_anim_timer > 0.0f)
+                        ? std::sin(attack_phase * PI_F) * 11.0f : 0.0f;
+                    e.anim_node->setRotation(irr::core::vector3df(model_x_rotation(m_monster_assets, e.variant_id) - attack_lean, yaw_deg, 0.0f));
                 }
             }
             if (e.hit_flash_timer <= 0.0f && e.attack_anim_timer <= 0.0f) {
@@ -1910,8 +1916,10 @@ void GameWorld::update_minions(float delta) {
             u.anim_phase = std::fmod(u.anim_phase + delta * (hspd > 0.3f ? 8.0f : 2.0f), TAU_F);
             const float bob = hspd > 0.3f ? std::fabs(std::sin(u.anim_phase)) * 0.035f : std::sin(u.anim_phase) * 0.012f;
             const float yaw_deg = u.model_yaw * (180.0f / PI_F) + 180.0f;
+            const float attack_phase = clampf(1.0f - u.action_lock_timer / 0.52f, 0.0f, 1.0f);
+            const float attack_lean = (u.action_lock_timer > 0.0f) ? std::sin(attack_phase * PI_F) * 11.0f : 0.0f;
             u.anim_node->setPosition(irr::core::vector3df(0.0f, u.base_y + bob, 0.0f));
-            u.anim_node->setRotation(irr::core::vector3df(model_x_rotation(m_minion_assets, u.unit_type) + std::sin(u.anim_phase) * 2.2f, yaw_deg, std::sin(u.anim_phase) * 1.4f));
+            u.anim_node->setRotation(irr::core::vector3df(model_x_rotation(m_minion_assets, u.unit_type) - attack_lean + std::sin(u.anim_phase) * 2.2f, yaw_deg, std::sin(u.anim_phase) * 1.4f));
         }
     }
 }
