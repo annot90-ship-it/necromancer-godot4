@@ -1399,7 +1399,7 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
         const irr::core::recti dst(m_paperdoll_vp_rect.UpperLeftCorner.X + 4, m_paperdoll_vp_rect.UpperLeftCorner.Y + 4,
                                    m_paperdoll_vp_rect.LowerRightCorner.X - 4, m_paperdoll_vp_rect.LowerRightCorner.Y - 4);
         const irr::core::recti src(0, 0, static_cast<irr::s32>(tsz.Width), static_cast<irr::s32>(tsz.Height));
-        m_driver->draw2DImage(rtt, dst, src, nullptr, irr::video::SColor(255, 255, 255, 255), true);
+        m_driver->draw2DImage(rtt, dst, src, nullptr, nullptr, true);
     }
     make_button(make_rect(m_paperdoll_vp_rect.UpperLeftCorner.X + 6, m_paperdoll_vp_rect.UpperLeftCorner.Y + 6, 24, 24),
                 "0", color_f(0.76f, 0.62f, 0.28f), [this]() { m_paperdoll_spin_deg = 0.0f; });
