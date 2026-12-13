@@ -658,7 +658,21 @@ SkinnedModelAsset ModelLoader::load_skinned_fbx(const std::string& path, irr::vi
         // Some shipped FBX monsters contain a rig but only a bind-pose T-stance.
         // Relax recognizable upper-arm joints so they no longer stand with both arms horizontal.
         const std::string joint_name = node->name.data ? node->name.data : "";
-        const float arm_angle = is_left_upper_arm(joint_name) ? 38.0f : (is_right_upper_arm(joint_name) ? -38.0f : 0.0f);
+        float arm_angle = is_left_upper_arm(joint_name) ? 58.0f : (is_right_upper_arm(joint_name) ? -58.0f : 0.0f);
+        // Handle exporter-specific joint names such as "Arm.L", "upper_arm.R",
+        // or unnamed side-specific arm bones by using their local lateral offset.
+        if (std::fabs(arm_angle) < 0.01f) {
+            const std::string lower_joint = to_lower_ascii(joint_name);
+            const bool arm_like = lower_joint.find("arm") != std::string::npos ||
+                                  lower_joint.find("shoulder") != std::string::npos;
+            const bool side_tag = lower_joint.find(".l") != std::string::npos ||
+                                  lower_joint.find(".r") != std::string::npos ||
+                                  lower_joint.find("_l") != std::string::npos ||
+                                  lower_joint.find("_r") != std::string::npos;
+            if (arm_like && (side_tag || std::fabs(lt.translation.x) > 0.04)) {
+                arm_angle = (lt.translation.x >= 0.0) ? 58.0f : -58.0f;
+            }
+        }
         if (std::fabs(arm_angle) > 0.01f) {
             irr::core::quaternion arm_pose;
             arm_pose.fromAngleAxis(arm_angle, irr::core::vector3df(0.0f, 0.0f, 1.0f));
