@@ -1317,7 +1317,7 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
     const int x0 = (sw - w) / 2;
     const int y0 = (sh - h) / 2;
     const irr::core::recti win(x0, y0, x0 + w, y0 + h);
-    draw_panel(win, color_f(0.055f, 0.068f, 0.105f, 0.97f), color_f(0.76f, 0.60f, 0.24f), 2);
+    draw_panel(win, color_f(0.055f, 0.068f, 0.105f, 0.68f), color_f(0.76f, 0.60f, 0.24f), 2);
     m_blocking_rects.push_back(win);
 
     // Header

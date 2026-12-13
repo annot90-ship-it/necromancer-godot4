@@ -513,6 +513,11 @@ SkinnedModelAsset ModelLoader::load_skinned_gltf(const std::string& path, const 
 
     for (const auto& req : clips) {
         const cgltf_animation* anim = find_gltf_anim(req.candidate_names);
+        // Some bundled models use exporter-generated animation names. Keep at least
+        // their first real animation as idle instead of leaving the rig in T-pose.
+        if (!anim && req.logical_name == "idle" && data->animations_count > 0) {
+            anim = &data->animations[0];
+        }
         if (!anim) continue;
 
         float max_t = 0.0f;
@@ -854,6 +859,11 @@ SkinnedModelAsset ModelLoader::load_skinned_fbx(const std::string& path, irr::vi
 
     for (const auto& req : clips) {
         const ufbx_anim_stack* stack = find_fbx_anim(req.candidate_names);
+        // Fall back to the first authored FBX take for idle when its exported name
+        // differs from the aliases used by the game.
+        if (!stack && req.logical_name == "idle" && scene->anim_stacks.count > 0) {
+            stack = scene->anim_stacks.data[0];
+        }
         if (!stack || !stack->anim) continue;
 
         const double dur = std::max(0.05, stack->time_end - stack->time_begin);
