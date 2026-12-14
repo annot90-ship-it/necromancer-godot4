@@ -502,6 +502,11 @@ private:
     irr::scene::IAnimatedMeshSceneNode* m_fisher_node = nullptr;
     irr::scene::ISceneNode* m_raft_root = nullptr;
     irr::scene::IMeshSceneNode* m_raft_sail = nullptr;
+    irr::scene::IMeshSceneNode* m_fishing_rod_node = nullptr;
+    irr::scene::IMeshSceneNode* m_fishing_line_node = nullptr;
+    irr::scene::IMeshSceneNode* m_fishing_float_node = nullptr;
+    irr::scene::IMeshSceneNode* m_fishing_hook_node = nullptr;
+    irr::core::vector3df m_fishing_target_pos{0.0f, 0.0f, 0.0f};
     bool m_fishing_unlocked = false;
     bool m_raft_unlocked = false;
     bool m_raft_active = false;
