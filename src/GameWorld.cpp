@@ -1326,7 +1326,8 @@ void GameWorld::spawn_all_zone_encounters() {
         const int lvl_offset = std::max(0, mob_lvl - spec.min_mob_level);
         const float lvl_stat_mult = 1.0f + static_cast<float>(lvl_offset) * 0.08f;
         e.xp_reward = std::max(1, static_cast<int>(std::lround(static_cast<float>(td.xp) * (1.0f + static_cast<float>(mob_lvl - 1) * 0.10f) * 0.70f * 0.60f)));
-        e.base_max_hp = std::round(spec.base_hp * td.hp_mult * lvl_stat_mult);
+        const float boss_hp_mult = (e.is_boss || e.is_miniboss) ? 20.0f : 1.0f;
+        e.base_max_hp = std::round(spec.base_hp * td.hp_mult * lvl_stat_mult * boss_hp_mult);
         e.max_hp = std::max(1.0f, std::round(e.base_max_hp * m_admin_enemy_hp));
         e.hp = e.max_hp;
         e.base_damage = std::max(1.0f, std::round(spec.damage * td.dmg_mult * (1.0f + static_cast<float>(lvl_offset) * 0.06f) * 0.5f));
@@ -1428,12 +1429,18 @@ void GameWorld::spawn_all_zone_encounters() {
     static const char* kBossVariants[6] = {"mushroom_king", "orc_skull", "demon", "yeti", "blue_demon", "orc"};
     const ZoneSpec& z6_spec = zone_specs.back();
 
+    const float boss_center_angle = PI_F * 0.5f;
+    const float boss_angle_step = 200.0f / boss_mid_r;
     for (int i = 0; i < 6; ++i) {
         const std::string v_id = kBossVariants[i];
-        const float a = (static_cast<float>(i) / 6.0f) * TAU_F;
-        const float r = boss_mid_r + ((i % 2 == 0) ? 34.0f : -34.0f);
+        const float a = boss_center_angle + (static_cast<float>(i) - 2.5f) * boss_angle_step;
         const int b_lvl = (i % 2 == 0) ? 31 : 32;
-        spawn_enemy(z6_spec, v_id, "boss", 7, b_lvl, std::cos(a) * r, std::sin(a) * r, false, 0.0f);
+        spawn_enemy(z6_spec, v_id, "boss", 7, b_lvl, std::cos(a) * boss_mid_r, std::sin(a) * boss_mid_r, false, 0.0f);
+    }
+    for (int i = 0; i < 3; ++i) {
+        const std::string v_id = kBossVariants[(i + 1) % 6];
+        const float a = boss_center_angle + PI_F + (static_cast<float>(i) - 1.0f) * boss_angle_step;
+        spawn_enemy(z6_spec, v_id, "miniboss", 7, 31, std::cos(a) * boss_mid_r, std::sin(a) * boss_mid_r, false, 0.0f);
     }
     for (int p = 0; p < 6; ++p) {
         const std::string v_id = kBossVariants[(p + 2) % 6];
@@ -3110,16 +3117,16 @@ void GameWorld::cast_curse_weakness() {
         }
     }
     spawn_pulse_ring(center, color_f(0.72f, 0.28f, 0.92f), 10.5f);
-    const float weaken = (m_curse_weakness_rank >= 2) ? 0.35f : 0.25f;
-    const float vuln = (m_curse_weakness_rank >= 2) ? 0.32f : 0.22f;
+    const float weaken = (m_curse_weakness_rank >= 2) ? 0.20f : 0.15f;
+    const float vuln = (m_curse_weakness_rank >= 2) ? 0.15f : 0.10f;
     int affected = 0;
     for (int idx : m_active_enemy_indices) {
         EnemyUnit& e = m_enemies[static_cast<size_t>(idx)];
         if (!e.dead && e.pos.getDistanceFromSQ(center) <= 10.5f * 10.5f) {
-            e.curse_timer = 10.0f;
+            e.curse_timer = 5.0f;
             e.curse_weaken = weaken;
             e.curse_vuln = vuln;
-            e.slow_timer = std::max(e.slow_timer, 3.5f);
+            e.slow_timer = std::max(e.slow_timer, 2.0f);
             e.player_aggro_timer = std::max(e.player_aggro_timer, 12.0f);
             ++affected;
         }
@@ -3350,9 +3357,19 @@ void GameWorld::damage_enemy(int enemy_idx, float amount, int source_kind, bool 
     if (enemy_idx < 0 || enemy_idx >= static_cast<int>(m_enemies.size())) return;
     EnemyUnit& e = m_enemies[static_cast<size_t>(enemy_idx)];
     if (e.dead) return;
-    const float curse_army_bonus = (e.curse_timer > 0.0f && source_kind == 1) ? 0.20f : 0.0f;
+    const int level_diff = e.mob_level - m_player_level;
+    bool extreme_level_hit = false;
+    if (level_diff >= 7) {
+        if (randf01() >= 0.01f) return;
+        amount = 1.0f;
+        extreme_level_hit = true;
+    } else if (level_diff > 0) {
+        static const float hit_chance_by_level[] = {1.0f, 0.75f, 0.60f, 0.40f, 0.20f, 0.10f, 0.10f};
+        if (randf01() >= hit_chance_by_level[std::min(level_diff, 6)]) return;
+    }
+    const float curse_army_bonus = (e.curse_timer > 0.0f && source_kind == 1) ? 0.10f : 0.0f;
     const float curse_mult = (e.curse_timer > 0.0f) ? (1.0f + e.curse_vuln + curse_army_bonus) : 1.0f;
-    const float applied = std::max(1.0f, amount * curse_mult);
+    const float applied = extreme_level_hit ? 1.0f : std::max(1.0f, amount * curse_mult);
     e.hp = std::max(0.0f, e.hp - applied);
     e.hit_flash_timer = 0.22f;
     e.player_aggro_timer = std::max(e.player_aggro_timer, (source_kind == 0) ? 14.0f : 12.0f);
@@ -3423,7 +3440,7 @@ void GameWorld::award_xp(int amount) {
         m_player_xp -= m_player_xp_next;
         m_player_level += 1;
         m_talent_points += 1;
-        m_player_xp_next = static_cast<int>(std::lround(static_cast<float>(m_player_xp_next) * 1.42f + 87.75f));
+        m_player_xp_next = static_cast<int>(std::lround(static_cast<float>(m_player_xp_next) * 1.42f + 175.5f));
         leveled = true;
     }
     if (m_player_level >= MAX_PLAYER_LEVEL) {
@@ -3485,8 +3502,9 @@ SquadCaps GameWorld::compute_squad_caps() const {
     const int legion_bonus = (get_talent_rank("legion") > 0) ? 2 : 0;
     const int triad_bonus = m_syn_triad ? 1 : 0;
     const int non_minion = c.tank + c.crossbow + c.mage;
-    c.minion = std::min(base_minions + legion_bonus + triad_bonus + gear.max_minions, std::max(0, MAX_ARMY - non_minion));
-    c.total = std::min(MAX_ARMY, non_minion + c.minion);
+    const int total_army_cap = MAX_ARMY + std::max(0, gear.max_minions);
+    c.minion = std::min(base_minions + legion_bonus + triad_bonus + gear.max_minions, std::max(0, total_army_cap - non_minion));
+    c.total = std::min(total_army_cap, non_minion + c.minion);
     return c;
 }
 
@@ -3617,7 +3635,7 @@ void GameWorld::summon_squad() {
                                    m_syn_army_magic, m_grave_resilience_rank, unholy_rank, vamp_rank, true);
             updated.push_back(u);
             ++cnt;
-        } else if (cnt < known_limit(sl.kind) && static_cast<int>(updated.size()) < MAX_ARMY) {
+        } else if (cnt < known_limit(sl.kind) && static_cast<int>(updated.size()) < caps.total) {
             MinionUnit u;
             u.id = m_next_minion_id++;
             u.unit_type = sl.kind;
@@ -3695,7 +3713,7 @@ void GameWorld::summon_unit_type(const std::string& kind, bool consume_mana) {
     for (const auto& u : m_minions) {
         if (u.unit_type == kind) ++existing_count;
     }
-    if (existing_count >= cap_for_kind || static_cast<int>(m_minions.size()) >= MAX_ARMY) {
+    if (existing_count >= cap_for_kind || static_cast<int>(m_minions.size()) >= caps.total) {
         push_toast("Достигнут лимит этого типа миньонов!");
         return;
     }
@@ -3787,17 +3805,30 @@ int GameWorld::get_talent_rank(const std::string& id) const {
     return (it != m_talent_ranks.end()) ? it->second : 0;
 }
 
-void GameWorld::allocate_talent(const std::string& talent_id) {
-    if (m_talent_points <= 0) return;
+bool GameWorld::can_allocate_talent(const std::string& talent_id) const {
+    if (m_talent_points <= 0) return false;
     const auto& defs = WorldData::get_talent_defs();
     const TalentDef* found = nullptr;
     for (const auto& td : defs) {
         if (td.id == talent_id) { found = &td; break; }
     }
-    if (!found) return;
+    if (!found) return false;
     const int cur = get_talent_rank(talent_id);
-    if (cur >= found->max_rank || m_player_level < found->min_level) return;
-    if (!found->req_id.empty() && get_talent_rank(found->req_id) < found->req_rank) return;
+    if (cur >= found->max_rank || m_player_level < found->min_level) return false;
+    if (!found->req_id.empty() && get_talent_rank(found->req_id) < found->req_rank) return false;
+    const bool increases_army = talent_id == "minion_ranks" || talent_id == "tank_ranks" ||
+        talent_id == "mage_ranks" || talent_id == "crossbow_ranks" || talent_id == "legion";
+    if (increases_army) {
+        const GearBonuses gear = LootSystem::compute_gear_bonuses(m_equipped_gear);
+        const int total_army_cap = MAX_ARMY + std::max(0, gear.max_minions);
+        if (compute_squad_caps().total >= total_army_cap) return false;
+    }
+    return true;
+}
+
+void GameWorld::allocate_talent(const std::string& talent_id) {
+    if (!can_allocate_talent(talent_id)) return;
+    const int cur = get_talent_rank(talent_id);
 
     m_talent_ranks[talent_id] = cur + 1;
     m_talent_points -= 1;
@@ -4240,6 +4271,67 @@ void GameWorld::collect_nearby_loot() {
     if (!any) push_toast("Рядом нет трофеев для сбора");
 }
 
+void GameWorld::move_item(const std::string& source_type, int source_index, const std::string& source_slot,
+                         const std::string& target_type, int target_index, const std::string& target_slot) {
+    auto slot_compatible = [](const std::string& item_slot, const std::string& slot) {
+        if (item_slot == slot) return true;
+        const bool item_ring = item_slot == "ring1" || item_slot == "ring2";
+        const bool target_ring = slot == "ring1" || slot == "ring2";
+        return item_ring && target_ring;
+    };
+    if (source_type == "inv" && target_type == "inv") {
+        if (source_index < 0 || target_index < 0 || source_index >= static_cast<int>(m_inventory.size()) ||
+            target_index >= static_cast<int>(m_inventory.size()) || source_index == target_index ||
+            !m_inventory[static_cast<size_t>(source_index)].valid) return;
+        std::swap(m_inventory[static_cast<size_t>(source_index)], m_inventory[static_cast<size_t>(target_index)]);
+        if (m_audio) m_audio->play_ui_click();
+        return;
+    }
+    bool gear_changed = false;
+    if (source_type == "inv" && target_type == "equip") {
+        if (source_index < 0 || source_index >= static_cast<int>(m_inventory.size())) return;
+        Item& incoming = m_inventory[static_cast<size_t>(source_index)];
+        auto eq_it = m_equipped_gear.find(target_slot);
+        if (!incoming.valid || incoming.kind != "equipment" || incoming.item_level > m_player_level ||
+            eq_it == m_equipped_gear.end() || !slot_compatible(incoming.slot, target_slot)) return;
+        Item previous = eq_it->second;
+        Item equipped = incoming;
+        equipped.slot = target_slot;
+        if (previous.valid) previous.slot = target_slot;
+        eq_it->second = equipped;
+        incoming = previous;
+        gear_changed = true;
+    } else if (source_type == "equip" && target_type == "inv") {
+        auto eq_it = m_equipped_gear.find(source_slot);
+        if (eq_it == m_equipped_gear.end() || !eq_it->second.valid ||
+            target_index < 0 || target_index >= static_cast<int>(m_inventory.size())) return;
+        Item& destination = m_inventory[static_cast<size_t>(target_index)];
+        if (destination.valid && (destination.kind != "equipment" || destination.item_level > m_player_level ||
+            !slot_compatible(destination.slot, source_slot))) return;
+        std::swap(eq_it->second, destination);
+        if (eq_it->second.valid) eq_it->second.slot = source_slot;
+        if (destination.valid) destination.slot = source_slot;
+        gear_changed = true;
+    } else if (source_type == "equip" && target_type == "equip") {
+        if (source_slot == target_slot) return;
+        auto from_it = m_equipped_gear.find(source_slot);
+        auto to_it = m_equipped_gear.find(target_slot);
+        if (from_it == m_equipped_gear.end() || to_it == m_equipped_gear.end() || !from_it->second.valid ||
+            !slot_compatible(from_it->second.slot, target_slot) ||
+            (to_it->second.valid && !slot_compatible(to_it->second.slot, source_slot))) return;
+        std::swap(from_it->second, to_it->second);
+        if (from_it->second.valid) from_it->second.slot = source_slot;
+        if (to_it->second.valid) to_it->second.slot = target_slot;
+        gear_changed = true;
+    }
+    if (gear_changed) {
+        if (m_audio) m_audio->play_ui_click();
+        m_char_equip_anim_req = true;
+        apply_player_stats(false);
+        reconcile_squad_caps();
+    }
+}
+
 void GameWorld::equip_or_use_item(int inv_idx) {
     if (inv_idx < 0 || inv_idx >= static_cast<int>(m_inventory.size())) return;
     Item& item = m_inventory[static_cast<size_t>(inv_idx)];
@@ -4304,10 +4396,21 @@ void GameWorld::equip_or_use_item(int inv_idx) {
         push_toast("Нельзя надеть предмет выше вашего уровня!");
         return;
     }
-    auto it_eq = m_equipped_gear.find(item.slot);
+    std::string target_slot = item.slot;
+    if (target_slot == "ring1" || target_slot == "ring2") {
+        const std::string other_slot = (target_slot == "ring1") ? "ring2" : "ring1";
+        auto preferred = m_equipped_gear.find(target_slot);
+        auto other = m_equipped_gear.find(other_slot);
+        if (preferred != m_equipped_gear.end() && preferred->second.valid &&
+            other != m_equipped_gear.end() && !other->second.valid) target_slot = other_slot;
+    }
+    auto it_eq = m_equipped_gear.find(target_slot);
     if (it_eq == m_equipped_gear.end()) return;
     Item prev = it_eq->second;
-    it_eq->second = item;
+    Item equipped = item;
+    equipped.slot = target_slot;
+    if (prev.valid) prev.slot = target_slot;
+    it_eq->second = equipped;
     m_inventory[static_cast<size_t>(inv_idx)] = prev;
     if (m_audio) m_audio->play_ui_click();
     m_char_equip_anim_req = true;

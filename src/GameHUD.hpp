@@ -72,6 +72,11 @@ private:
         std::function<void()> on_lmb;
         std::function<void()> on_rmb;
         std::function<void()> on_hover;
+        std::string drag_source;
+        int drag_index = -1;
+        std::string drag_slot;
+        Item drag_item;
+        bool can_drag = false;
     };
 
     void reset_default_keybinds();
@@ -186,6 +191,12 @@ private:
     int m_drag_start_x = 0;
     int m_drag_start_y = 0;
     bool m_drag_active = false;
+    std::string m_drag_item_source;
+    int m_drag_item_index = -1;
+    std::string m_drag_item_slot;
+    Item m_drag_item_preview;
+    bool m_drag_item_pending = false;
+    bool m_drag_item_active = false;
 
     bool m_paperdoll_dragging = false;
     float m_paperdoll_spin_deg = 0.0f;

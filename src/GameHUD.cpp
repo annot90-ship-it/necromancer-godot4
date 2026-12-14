@@ -466,7 +466,7 @@ const std::unordered_map<std::string, ActionAbilityDef>& GameHUD::action_defs() 
         {"auto_attack", {"auto_attack", "Авто", "Автоатака посохом", "0", "", color_f(0.92f, 0.74f, 0.34f),
             "Включает или отключает автоматическую атаку посохом: вблизи — удар, на дистанции — заряд."}},
         {"curse_weakness", {"curse_weakness", "Прокл.", "Проклятие немощи", "20", "curse_weakness", color_f(0.60f, 0.92f, 0.32f),
-            "Ослабляет врагов в радиусе 10.5 м на 10 сек.: их атаки слабее на 25%/35%, входящий урон +22%/+32% (+20% от армии)."}},
+            "Ослабляет врагов в радиусе 10.5 м на 5 сек.: их атаки слабее на 15%/20%, входящий урон +10%/+15% (+10% от армии)."}},
         {"corpse_explosion", {"corpse_explosion", "Труп", "Взрыв трупа", "24", "corpse_explosion", color_f(0.96f, 0.40f, 0.24f),
             "Подрывает до 3 ближайших павших врагов в 14 м: наносит тяжёлый тёмный АоЕ-урон."}},
         {"death_grip", {"death_grip", "Хватка", "Хватка смерти", "18", "death_grip", color_f(0.42f, 0.82f, 0.98f),
@@ -1370,6 +1370,12 @@ void GameHUD::render() {
         case HudModal::None: break;
     }
 
+    for (auto it = m_click_zones.rbegin(); it != m_click_zones.rend(); ++it) {
+        if (pt_in_rect(m_mouse_x, m_mouse_y, it->rect) && it->on_hover) {
+            it->on_hover();
+            break;
+        }
+    }
     render_tooltip(sw, sh);
     render_drag_preview();
 }
@@ -2274,7 +2280,7 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
             if (item.upgrade_level > 0) {
                 draw_text(m_font_11, "+" + std::to_string(item.upgrade_level), make_rect(sx + 4, sy + 2, 24, 14), color_f(0.99f, 0.85f, 0.30f));
             }
-            m_click_zones.push_back(ClickZone{
+            ClickZone zone{
                 br,
                 [this, slot_id]() {
                     m_selected_source = "equip";
@@ -2284,11 +2290,20 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
                 },
                 [this, slot_id]() { m_world->unequip_gear(slot_id); },
                 [this, item]() { set_item_tooltip(item, "equip"); }
-            });
+            };
+            zone.drag_source = "equip";
+            zone.drag_slot = slot_id;
+            zone.drag_item = item;
+            zone.can_drag = true;
+            m_click_zones.push_back(std::move(zone));
         } else {
             draw_panel(br, color_f(0.05f, 0.07f, 0.11f, 0.90f), color_f(0.26f, 0.30f, 0.38f), 2);
             draw_icon(get_item_icon(slot_id, color_f(0.32f, 0.36f, 0.44f)), make_rect(sx + 6, sy + 6, 40, 40),
                       irr::video::SColor(95, 130, 140, 160));
+            ClickZone zone{br, nullptr, nullptr, nullptr};
+            zone.drag_source = "equip";
+            zone.drag_slot = slot_id;
+            m_click_zones.push_back(std::move(zone));
         }
         draw_text(m_font_11, LootSystem::get_slot_label(slot_id), make_rect(sx - 6, sy + 53, 64, 14),
                   (it != eq.end() && it->second.valid) ? color_f(0.84f, 0.80f, 0.66f) : color_f(0.55f, 0.60f, 0.68f), true, true);
@@ -2437,14 +2452,23 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
                     draw_text(m_font_11, badge, make_rect(cx + 28, cy + 36, 28, 16), bcol, true, true);
                 }
 
-                m_click_zones.push_back(ClickZone{
+                ClickZone zone{
                     cr,
                     [this, idx]() { m_selected_source = "inv"; m_selected_inv_idx = idx; m_selected_slot_id.clear(); m_selected_bag_idx = -1; },
                     [this, idx]() { m_world->equip_or_use_item(idx); },
                     [this, item]() { set_item_tooltip(item, "inv"); }
-                });
+                };
+                zone.drag_source = "inv";
+                zone.drag_index = idx;
+                zone.drag_item = item;
+                zone.can_drag = true;
+                m_click_zones.push_back(std::move(zone));
             } else {
                 draw_panel(cr, color_f(0.05f, 0.07f, 0.11f, 0.84f), color_f(0.20f, 0.24f, 0.30f), 1);
+                ClickZone zone{cr, nullptr, nullptr, nullptr};
+                zone.drag_source = "inv";
+                zone.drag_index = idx;
+                m_click_zones.push_back(std::move(zone));
             }
         }
     }
@@ -2637,15 +2661,13 @@ void GameHUD::render_modal_talents(int sw, int sh) {
     }
 
     // Talent Nodes
-    const int pts = m_world->get_talent_points();
     const int plvl = m_world->get_level();
     for (const auto& td : defs) {
         if (td.branch != active_branch) continue;
         const irr::core::position2di p = node_pos(td.col, td.row);
         const int cur = ranks.count(td.id) ? ranks.at(td.id) : 0;
-        const bool req_met = td.req_id.empty() || ((ranks.count(td.req_id) ? ranks.at(td.req_id) : 0) >= td.req_rank);
         const bool lvl_met = (plvl >= td.min_level);
-        const bool can_learn = (pts > 0 && cur < td.max_rank && lvl_met && req_met);
+        const bool can_learn = m_world->can_allocate_talent(td.id);
         const bool is_sel = (m_selected_talent_id == td.id);
 
         irr::video::SColor bd = color_f(0.34f, 0.38f, 0.46f);
@@ -2657,7 +2679,7 @@ void GameHUD::render_modal_talents(int sw, int sh) {
         } else if (can_learn) {
             bd = color_f(0.24f, 0.94f, 0.48f);
             bg = color_f(0.07f, 0.20f, 0.12f, 0.98f);
-        } else if (cur > 0) {
+        } else if (cur > 0 && can_learn) {
             bd = color_f(0.88f, 0.70f, 0.26f);
             bg = color_f(0.11f, 0.14f, 0.20f, 0.98f);
         } else {
@@ -2694,7 +2716,7 @@ void GameHUD::render_modal_talents(int sw, int sh) {
         draw_panel(cap_bg, color_f(0.03f, 0.04f, 0.08f, 0.80f),
                    is_sel ? active_bcol : color_f(0.22f, 0.26f, 0.34f, 0.55f), 1);
         const irr::video::SColor cap_c = (cur >= td.max_rank) ? color_f(0.98f, 0.86f, 0.44f)
-            : (can_learn ? color_f(0.38f, 0.96f, 0.58f) : ((cur > 0) ? color_f(0.88f, 0.92f, 0.96f) : color_f(0.66f, 0.72f, 0.80f)));
+            : (can_learn ? color_f(0.38f, 0.96f, 0.58f) : ((cur > 0 && can_learn) ? color_f(0.88f, 0.92f, 0.96f) : color_f(0.66f, 0.72f, 0.80f)));
         draw_text(m_font_11, truncate_utf8_px(m_font_11, td.name, cap_bg.getWidth() - 6), cap_bg, cap_c, true, true, true, &cap_bg);
 
         const std::string tid = td.id;
@@ -3950,6 +3972,13 @@ void GameHUD::render_tooltip(int sw, int sh) {
 }
 
 void GameHUD::render_drag_preview() {
+    if (m_drag_item_active) {
+        const irr::video::SColor rc = LootSystem::get_rarity_color(m_drag_item_preview.rarity);
+        const irr::core::recti dr(m_mouse_x - 26, m_mouse_y - 26, m_mouse_x + 26, m_mouse_y + 26);
+        draw_panel(dr, LootSystem::get_rarity_bg(m_drag_item_preview.rarity), rc, 2);
+        draw_icon(get_item_icon(m_drag_item_preview.icon_key, rc), make_rect(m_mouse_x - 22, m_mouse_y - 22, 44, 44));
+        return;
+    }
     if (!m_drag_active) return;
     std::string ab_id;
     if (!m_drag_ability.empty()) {
@@ -3981,7 +4010,7 @@ void GameHUD::set_item_tooltip(const Item& item, const std::string& source_kind)
     m_tooltip.stats = LootSystem::format_item_stats(item);
 
     if (source_kind == "inv") {
-        m_tooltip.hint = (item.kind == "consumable") ? "ПКМ — использовать" : "ПКМ — надеть · ЛКМ — выбрать";
+        m_tooltip.hint = (item.kind == "consumable") ? "ПКМ — использовать" : "ПКМ — надеть · ЛКМ — выбрать/перетащить";
     } else if (source_kind == "shop") {
         char shb[64];
         snprintf(shb, sizeof(shb), "Товар лавки · Цена покупки: %d зол.", item.buy_price);
@@ -3993,6 +4022,11 @@ void GameHUD::set_item_tooltip(const Item& item, const std::string& source_kind)
     if ((source_kind == "inv" || source_kind == "shop") && item.kind == "equipment") {
         const auto& eq = m_world->get_equipped_gear();
         auto eq_it = eq.find(item.slot);
+        if ((item.slot == "ring1" || item.slot == "ring2") && eq_it != eq.end() && eq_it->second.valid) {
+            const std::string other_slot = (item.slot == "ring1") ? "ring2" : "ring1";
+            auto other = eq.find(other_slot);
+            if (other != eq.end() && !other->second.valid) eq_it = other;
+        }
         const Item* cur_eq = (eq_it != eq.end() && eq_it->second.valid) ? &eq_it->second : nullptr;
         std::ostringstream os;
         if (cur_eq) os << "При замене (" << cur_eq->name << "):\n";
@@ -4074,6 +4108,11 @@ void GameHUD::toggle_modal(HudModal target) {
     m_drag_ability.clear();
     m_drag_slot = -1;
     m_drag_active = false;
+    m_drag_item_source.clear();
+    m_drag_item_index = -1;
+    m_drag_item_slot.clear();
+    m_drag_item_pending = false;
+    m_drag_item_active = false;
     m_modal = (m_modal == target) ? HudModal::None : target;
     if (m_audio) m_audio->play_ui_click();
 }
@@ -4218,6 +4257,10 @@ void GameHUD::handle_mouse_move(int x, int y) {
     if (m_lmb_down && m_paperdoll_dragging) {
         m_paperdoll_spin_deg += static_cast<float>(x - m_last_mouse_x) * 0.85f;
     }
+    if (m_lmb_down && m_drag_item_pending && !m_drag_item_active &&
+        std::hypot(static_cast<float>(x - m_drag_start_x), static_cast<float>(y - m_drag_start_y)) > 6.0f) {
+        m_drag_item_active = true;
+    }
     if (m_lmb_down && (m_drag_slot >= 0 || !m_drag_ability.empty()) && !m_drag_active) {
         if (std::hypot(static_cast<float>(x - m_drag_start_x), static_cast<float>(y - m_drag_start_y)) > 6.0f) {
             m_drag_active = true;
@@ -4337,6 +4380,16 @@ bool GameHUD::handle_mouse_press(int x, int y, bool is_rmb) {
 
         for (auto it = m_click_zones.rbegin(); it != m_click_zones.rend(); ++it) {
             if (pt_in_rect(x, y, it->rect)) {
+                if (it->can_drag) {
+                    m_drag_item_source = it->drag_source;
+                    m_drag_item_index = it->drag_index;
+                    m_drag_item_slot = it->drag_slot;
+                    m_drag_item_preview = it->drag_item;
+                    m_drag_item_pending = true;
+                    m_drag_item_active = false;
+                    m_drag_start_x = x;
+                    m_drag_start_y = y;
+                }
                 if (it->on_lmb) {
                     it->on_lmb();
                     if (m_audio) m_audio->play_ui_click();
@@ -4408,6 +4461,27 @@ bool GameHUD::handle_mouse_release(int x, int y, bool is_rmb) {
     if (m_left_drag_pending) {
         m_left_drag_pending = false;
         if (m_world && !is_ui_blocking_world()) m_world->handle_world_left_click(x, y);
+        return true;
+    }
+    if (m_drag_item_pending) {
+        const bool was_drag = m_drag_item_active;
+        const std::string source_type = m_drag_item_source;
+        const int source_index = m_drag_item_index;
+        const std::string source_slot = m_drag_item_slot;
+        m_drag_item_source.clear();
+        m_drag_item_index = -1;
+        m_drag_item_slot.clear();
+        m_drag_item_pending = false;
+        m_drag_item_active = false;
+        if (was_drag && m_world) {
+            for (auto it = m_click_zones.rbegin(); it != m_click_zones.rend(); ++it) {
+                if (pt_in_rect(x, y, it->rect) && !it->drag_source.empty()) {
+                    m_world->move_item(source_type, source_index, source_slot,
+                                       it->drag_source, it->drag_index, it->drag_slot);
+                    break;
+                }
+            }
+        }
         return true;
     }
     m_paperdoll_dragging = false;

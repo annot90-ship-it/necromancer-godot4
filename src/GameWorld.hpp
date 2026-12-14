@@ -283,10 +283,13 @@ public:
     // Gameplay triggers from HUD
     void trigger_ability(const std::string& ability_id);
     void command_minions_attack();
+    bool can_allocate_talent(const std::string& talent_id) const;
     void allocate_talent(const std::string& talent_id);
     void respec_talents();
     void teleport_to_zone(int zone_level);
 
+    void move_item(const std::string& source_type, int source_index, const std::string& source_slot,
+                   const std::string& target_type, int target_index, const std::string& target_slot);
     void equip_or_use_item(int inv_idx);
     void unequip_gear(const std::string& slot_id);
     void unequip_bag(int bag_idx);
@@ -605,7 +608,7 @@ private:
     // RPG state
     int m_player_level = 1;
     int m_player_xp = 0;
-    int m_player_xp_next = 293;
+    int m_player_xp_next = 586;
     int m_xp_multiplier = 1;
     float m_admin_ability_damage = 1.0f;
     float m_admin_enemy_damage = 1.0f;

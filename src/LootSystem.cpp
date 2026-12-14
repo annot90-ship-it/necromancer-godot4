@@ -145,7 +145,7 @@ int LootSystem::roll_gold_for_kill(int zone_level, const std::string& tier) {
     else if (tier == "elite") amount = base * 2.2f + randf_range(3.0f, 8.0f);
     else if (tier == "heavy") amount = base * 1.5f + randf_range(1.0f, 5.0f);
     else amount = base * randf_range(0.75f, 1.35f);
-    return std::max(1, static_cast<int>(std::lround(amount * 0.60f)));
+    return std::max(1, static_cast<int>(std::lround(amount * 0.30f)));
 }
 
 std::string LootSystem::roll_rarity(const std::string& tier, int zone_level) {
