@@ -1326,7 +1326,7 @@ void GameWorld::spawn_all_zone_encounters() {
         const int lvl_offset = std::max(0, mob_lvl - spec.min_mob_level);
         const float lvl_stat_mult = 1.0f + static_cast<float>(lvl_offset) * 0.08f;
         e.xp_reward = std::max(1, static_cast<int>(std::lround(static_cast<float>(td.xp) * (1.0f + static_cast<float>(mob_lvl - 1) * 0.10f) * 0.70f * 0.60f)));
-        const float boss_hp_mult = (e.is_boss || e.is_miniboss) ? 20.0f : 1.0f;
+        const float boss_hp_mult = (e.zone_level == 7 && (e.is_boss || e.is_miniboss)) ? 20.0f : 1.0f;
         e.base_max_hp = std::round(spec.base_hp * td.hp_mult * lvl_stat_mult * boss_hp_mult);
         e.max_hp = std::max(1.0f, std::round(e.base_max_hp * m_admin_enemy_hp));
         e.hp = e.max_hp;

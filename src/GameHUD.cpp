@@ -2679,9 +2679,6 @@ void GameHUD::render_modal_talents(int sw, int sh) {
         } else if (can_learn) {
             bd = color_f(0.24f, 0.94f, 0.48f);
             bg = color_f(0.07f, 0.20f, 0.12f, 0.98f);
-        } else if (cur > 0 && can_learn) {
-            bd = color_f(0.88f, 0.70f, 0.26f);
-            bg = color_f(0.11f, 0.14f, 0.20f, 0.98f);
         } else {
             tint = irr::video::SColor(220, 92, 98, 114);
         }
@@ -2716,7 +2713,7 @@ void GameHUD::render_modal_talents(int sw, int sh) {
         draw_panel(cap_bg, color_f(0.03f, 0.04f, 0.08f, 0.80f),
                    is_sel ? active_bcol : color_f(0.22f, 0.26f, 0.34f, 0.55f), 1);
         const irr::video::SColor cap_c = (cur >= td.max_rank) ? color_f(0.98f, 0.86f, 0.44f)
-            : (can_learn ? color_f(0.38f, 0.96f, 0.58f) : ((cur > 0 && can_learn) ? color_f(0.88f, 0.92f, 0.96f) : color_f(0.66f, 0.72f, 0.80f)));
+            : (can_learn ? color_f(0.38f, 0.96f, 0.58f) : color_f(0.66f, 0.72f, 0.80f));
         draw_text(m_font_11, truncate_utf8_px(m_font_11, td.name, cap_bg.getWidth() - 6), cap_bg, cap_c, true, true, true, &cap_bg);
 
         const std::string tid = td.id;
