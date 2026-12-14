@@ -1352,6 +1352,8 @@ void GameHUD::render() {
     render_world_nameplates(sw, sh);
     render_player_and_target_frames(sw, sh);
     render_minimap(sw, sh);
+    render_quest_tracker(sw, sh);
+    render_minion_command_panel(sw);
     render_buff_bar(sw);
     render_chat_log(sw, sh);
     render_action_bar(sw, sh);
@@ -1862,6 +1864,58 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
         oy = static_cast<float>(cy) - ppos.Z * scale_px;
     }
 
+    auto draw_map_line = [&](irr::core::position2di a, irr::core::position2di b, irr::video::SColor col) {
+        if (!is_world_map) {
+            m_driver->draw2DLine(a, b, col);
+            return;
+        }
+        float x0 = static_cast<float>(a.X), y0 = static_cast<float>(a.Y);
+        float x1 = static_cast<float>(b.X), y1 = static_cast<float>(b.Y);
+        const float dx = x1 - x0, dy = y1 - y0;
+        float t0 = 0.0f, t1 = 1.0f;
+        const float p[4] = {-dx, dx, -dy, dy};
+        const float q[4] = {
+            x0 - static_cast<float>(box.UpperLeftCorner.X),
+            static_cast<float>(box.LowerRightCorner.X - 1) - x0,
+            y0 - static_cast<float>(box.UpperLeftCorner.Y),
+            static_cast<float>(box.LowerRightCorner.Y - 1) - y0
+        };
+        for (int edge = 0; edge < 4; ++edge) {
+            if (std::fabs(p[edge]) < 0.0001f) {
+                if (q[edge] < 0.0f) return;
+            } else {
+                const float t = q[edge] / p[edge];
+                if (p[edge] < 0.0f) t0 = std::max(t0, t);
+                else t1 = std::min(t1, t);
+                if (t0 > t1) return;
+            }
+        }
+        const irr::core::position2di ca(
+            static_cast<int>(std::lround(x0 + t0 * dx)),
+            static_cast<int>(std::lround(y0 + t0 * dy)));
+        const irr::core::position2di cb(
+            static_cast<int>(std::lround(x0 + t1 * dx)),
+            static_cast<int>(std::lround(y0 + t1 * dy)));
+        m_driver->draw2DLine(ca, cb, col);
+    };
+    auto draw_map_outline = [&](int cx0, int cy0, int radius, irr::video::SColor col, int segments) {
+        if (!is_world_map) {
+            draw_circle_outline(cx0, cy0, radius, col, segments);
+            return;
+        }
+        if (radius <= 0) return;
+        irr::core::position2di prev(
+            cx0 + radius, cy0);
+        for (int i = 1; i <= segments; ++i) {
+            const float a = static_cast<float>(i) * TAU_F / static_cast<float>(segments);
+            irr::core::position2di next(
+                cx0 + static_cast<int>(std::lround(std::cos(a) * radius)),
+                cy0 + static_cast<int>(std::lround(std::sin(a) * radius)));
+            draw_map_line(prev, next, col);
+            prev = next;
+        }
+    };
+
     auto draw_radar_circle = [&](int dcx, int dcy, int drad, irr::video::SColor col) {
         if (drad <= 0) return;
         if (is_world_map) {
@@ -1916,8 +1970,8 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
         const int island_x = static_cast<int>(std::lround(ox));
         const int island_y = static_cast<int>(std::lround(oy));
         for (int ring = 600; ring <= 2400; ring += 600) {
-            draw_circle_outline(island_x, island_y, static_cast<int>(std::lround(static_cast<float>(ring) * scale_px)),
-                                color_f(0.72f, 0.83f, 0.91f, 0.16f), 72);
+            draw_map_outline(island_x, island_y, static_cast<int>(std::lround(static_cast<float>(ring) * scale_px)),
+                             color_f(0.72f, 0.83f, 0.91f, 0.16f), 72);
         }
         for (int direction = 0; direction < 8; ++direction) {
             const float angle = static_cast<float>(direction) * (TAU_F / 8.0f);
@@ -1925,22 +1979,10 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
             const irr::core::position2di a(island_x, island_y);
             const irr::core::position2di b(island_x + static_cast<int>(std::lround(std::cos(angle) * extent)),
                                            island_y + static_cast<int>(std::lround(std::sin(angle) * extent)));
-            m_driver->draw2DLine(a, b, color_f(0.72f, 0.83f, 0.91f, 0.12f));
-        }
-        const float label_angle = -0.72f;
-        for (const auto& zone : WorldData::get_zone_specs()) {
-            const float radius = (zone.min_radius + zone.max_radius) * 0.5f;
-            const int lx = static_cast<int>(std::lround(ox + std::cos(label_angle) * radius * scale_px));
-            const int ly = static_cast<int>(std::lround(oy + std::sin(label_angle) * radius * scale_px));
-            const irr::core::recti label_rect(lx - 54, ly - 10, lx + 54, ly + 10);
-            if (pt_in_rect(lx, ly, box)) {
-                draw_panel(label_rect, color_f(0.03f, 0.06f, 0.09f, 0.82f), zone.accent, 1);
-                draw_text(m_font_11, std::to_string(zone.level) + ". " + zone.biome_name,
-                          label_rect, color_f(0.94f, 0.96f, 0.98f), true, true);
-            }
+            draw_map_line(a, b, color_f(0.72f, 0.83f, 0.91f, 0.12f));
         }
         const int boss_radius = static_cast<int>(std::lround(((BOSS_ZONE_MIN_RADIUS + BOSS_ZONE_MAX_RADIUS) * 0.5f) * scale_px));
-        draw_circle_outline(island_x, island_y, boss_radius, color_f(1.0f, 0.67f, 0.16f, 0.75f), 96);
+        draw_map_outline(island_x, island_y, boss_radius, color_f(1.0f, 0.67f, 0.16f, 0.75f), 96);
         draw_text(m_font_11, "N", make_rect(box.UpperLeftCorner.X + w / 2 - 7, box.UpperLeftCorner.Y + 7, 14, 16),
                   color_f(0.96f, 0.84f, 0.42f), true, true);
     }
@@ -1997,7 +2039,7 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
         }
         draw_circle_filled(bx, by, br, col, &box);
         if (b.kind == 5) {
-            draw_circle_outline(bx, by, br + 3, color_f(0.99f, 0.88f, 0.30f, 0.85f), 16);
+            draw_map_outline(bx, by, br + 3, color_f(0.99f, 0.88f, 0.30f, 0.85f), 16);
         }
     }
 
@@ -2018,9 +2060,9 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
     const irr::video::SColor pcol = color_f(0.99f, 0.94f, 0.46f);
     draw_circle_filled(px_s, py_s, 4, color_f(0.04f, 0.05f, 0.08f, 0.9f), &box);
     draw_circle_filled(px_s, py_s, 3, pcol, &box);
-    m_driver->draw2DLine(tip, lp, pcol);
-    m_driver->draw2DLine(tip, rp, pcol);
-    m_driver->draw2DLine(lp, rp, pcol);
+    draw_map_line(tip, lp, pcol);
+    draw_map_line(tip, rp, pcol);
+    draw_map_line(lp, rp, pcol);
 
     if (!is_world_map) {
         draw_circle_outline(cx, cy, radar_rad - 1, color_f(0.18f, 0.83f, 0.75f, 0.35f), 48);
@@ -2254,6 +2296,88 @@ void GameHUD::render_micro_menu(int sw, int sh) {
                 [this]() { toggle_modal(HudModal::WorldMap); }, m_font_11); x += bw + gap;
     make_button(make_rect(x, y, bw, bh), "Опц.\n[Esc]", color_f(0.58f, 0.66f, 0.80f),
                 [this]() { toggle_modal(HudModal::Settings); }, m_font_11);
+}
+
+void GameHUD::render_minion_command_panel(int sw) {
+    if (!m_world) return;
+    const int stance = m_world->get_minion_stance();
+    const int panel_w = 438;
+    const int panel_x = (sw - panel_w) / 2;
+    const irr::core::recti panel(panel_x, 8, panel_x + panel_w, 48);
+    draw_panel(panel, color_f(0.035f, 0.045f, 0.075f, 0.92f), color_f(0.68f, 0.54f, 0.28f), 1);
+    m_blocking_rects.push_back(panel);
+
+    const int y = 13;
+    const int h = 30;
+    int x = panel_x + 6;
+    const int widths[4] = {96, 96, 108, 120};
+    const char* labels[4] = {"Все враги", "Защищать", "Следовать", "Приказ атаки"};
+    const irr::video::SColor accents[4] = {
+        stance == 0 ? color_f(0.28f, 0.88f, 0.54f) : color_f(0.34f, 0.48f, 0.54f),
+        stance == 1 ? color_f(0.28f, 0.82f, 0.98f) : color_f(0.34f, 0.48f, 0.54f),
+        stance == 2 ? color_f(0.98f, 0.78f, 0.30f) : color_f(0.34f, 0.48f, 0.54f),
+        color_f(0.94f, 0.34f, 0.28f)
+    };
+    for (int i = 0; i < 3; ++i) {
+        const int mode = i;
+        make_button(make_rect(x, y, widths[i], h), labels[i], accents[i],
+                    [this, mode]() { m_world->set_minion_stance(mode); }, m_font_11, false,
+                    stance == i ? color_f(0.12f, 0.18f, 0.20f, 0.98f) : color_f(0.06f, 0.08f, 0.12f, 0.96f));
+        x += widths[i] + 3;
+    }
+    make_button(make_rect(x, y, widths[3], h), labels[3], accents[3],
+                [this]() { m_world->command_minions_attack(); }, m_font_11, false,
+                color_f(0.18f, 0.08f, 0.08f, 0.98f));
+}
+
+void GameHUD::render_quest_tracker(int sw, int sh) {
+    if (!m_world) return;
+    const auto& active = m_world->get_active_quests();
+    if (active.empty()) return;
+
+    const int x = sw - 238;
+    const int y = 210;
+    const int panel_w = 226;
+    const int visible = std::min(3, static_cast<int>(active.size()));
+    const int row_h = 78;
+    const int panel_h = 30 + visible * row_h + 8;
+    const irr::core::recti panel(x, y, x + panel_w, std::min(sh - 8, y + panel_h));
+    draw_panel(panel, color_f(0.035f, 0.045f, 0.075f, 0.88f), color_f(0.58f, 0.48f, 0.30f), 1);
+    m_blocking_rects.push_back(panel);
+    draw_text(m_font_14, "ЗАДАНИЯ  (" + std::to_string(active.size()) + ")",
+              make_rect(x + 9, y + 5, panel_w - 18, 20), color_f(0.98f, 0.84f, 0.42f));
+
+    for (int i = 0; i < visible; ++i) {
+        const auto& aq = active[static_cast<size_t>(i)];
+        const QuestDef* def = GameWorld::find_quest_def(aq.quest_id);
+        if (!def) continue;
+        const int ry = y + 29 + i * row_h;
+        const irr::core::recti row(x + 6, ry, x + panel_w - 6, ry + row_h - 4);
+        draw_panel(row, color_f(0.055f, 0.075f, 0.105f, 0.92f),
+                   aq.ready_to_turn_in ? color_f(0.32f, 0.92f, 0.48f) : color_f(0.25f, 0.48f, 0.58f), 1);
+        const irr::core::recti title_r(x + 12, ry + 3, x + panel_w - 12, ry + 19);
+        draw_text(m_font_11, truncate_utf8_px(m_font_11, def->title, title_r.getWidth()),
+                  title_r, aq.ready_to_turn_in ? color_f(0.42f, 0.98f, 0.56f) : color_f(0.98f, 0.90f, 0.68f),
+                  false, true, true, &title_r);
+        if (aq.ready_to_turn_in) {
+            draw_text(m_font_11, "Готово — вернитесь к NPC",
+                      make_rect(x + 12, ry + 24, panel_w - 24, 16), color_f(0.48f, 0.98f, 0.58f));
+        } else {
+            const int count = std::min(3, static_cast<int>(def->objectives.size()));
+            for (int oi = 0; oi < count; ++oi) {
+                const auto& obj = def->objectives[static_cast<size_t>(oi)];
+                const int progress = (oi < static_cast<int>(aq.progress.size())) ? aq.progress[static_cast<size_t>(oi)] : 0;
+                const std::string line = obj.label + "  " + std::to_string(progress) + "/" + std::to_string(obj.required_count);
+                const irr::core::recti line_r = make_rect(x + 12, ry + 22 + oi * 16, panel_w - 24, 15);
+                draw_text(m_font_11, truncate_utf8_px(m_font_11, line, line_r.getWidth()),
+                          line_r, color_f(0.80f, 0.88f, 0.94f), false, true, true, &line_r);
+            }
+        }
+        m_click_zones.push_back(ClickZone{row, [this, i]() {
+            m_quest_log_index = i;
+            toggle_modal(HudModal::QuestLog);
+        }, nullptr, nullptr});
+    }
 }
 
 void GameHUD::render_toast(int sw, int sh) {
@@ -3327,7 +3451,7 @@ void GameHUD::render_modal_world_map(int sw, int sh) {
     make_button(make_rect(x0 + w - 142, y0 + 12, 124, 30), "Закрыть [" + key_short(m_keybinds.map_win) + "]",
                 color_f(0.94f, 0.27f, 0.27f), [this]() { m_modal = HudModal::None; });
 
-    const int map_size = std::max(320, std::min(h - 96, w - 360));
+    const int map_size = std::max(180, std::min(h - 96, w - 250));
     const irr::core::recti map_box(x0 + 16, y0 + 54, x0 + 16 + map_size, y0 + 54 + map_size);
     m_world_map_rect = map_box;
     draw_panel(map_box, color_f(0.025f, 0.075f, 0.105f, 0.98f), color_f(0.28f, 0.78f, 0.78f), 2);

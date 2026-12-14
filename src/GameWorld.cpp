@@ -1429,27 +1429,29 @@ void GameWorld::spawn_all_zone_encounters() {
     static const char* kBossVariants[6] = {"mushroom_king", "orc_skull", "demon", "yeti", "blue_demon", "orc"};
     const ZoneSpec& z6_spec = zone_specs.back();
 
-    const float boss_center_angle = PI_F * 0.5f;
-    const float boss_angle_step = 500.0f / boss_mid_r;
+    // Six unique main bosses and six minibosses form an alternating ring
+    // around the complete seventh-zone perimeter (not a short arc).
     for (int i = 0; i < 6; ++i) {
-        const std::string v_id = kBossVariants[i];
-        const float a = boss_center_angle + (static_cast<float>(i) - 2.5f) * boss_angle_step;
-        const int b_lvl = (i % 2 == 0) ? 31 : 32;
-        const auto dry = find_dry_spawn_xz(std::cos(a) * boss_mid_r, std::sin(a) * boss_mid_r,
-                                           BOSS_ZONE_MIN_RADIUS, BOSS_ZONE_MAX_RADIUS);
-        spawn_enemy(z6_spec, v_id, "boss", 7, b_lvl, dry.X, dry.Y, false, 0.0f);
-    }
-    for (int i = 0; i < 6; ++i) {
-        const std::string v_id = kBossVariants[(i + 1) % 6];
-        const float a = boss_center_angle + (static_cast<float>(i) - 2.5f) * boss_angle_step
-                      + (250.0f / boss_mid_r);
-        const auto mini_dry = find_dry_spawn_xz(std::cos(a) * boss_mid_r, std::sin(a) * boss_mid_r,
-                                                BOSS_ZONE_MIN_RADIUS, BOSS_ZONE_MAX_RADIUS);
-        spawn_enemy(z6_spec, v_id, "miniboss", 7, 31, mini_dry.X, mini_dry.Y, false, 0.0f);
+        const float boss_angle = (static_cast<float>(i) / 6.0f) * TAU_F;
+        const float mini_angle = boss_angle + (TAU_F / 12.0f);
+        const std::string boss_variant = kBossVariants[i];
+        const std::string mini_variant = kBossVariants[(i + 1) % 6];
+        const int boss_level = (i % 2 == 0) ? 31 : 32;
+        const auto boss_dry = find_dry_spawn_xz(
+            std::cos(boss_angle) * boss_mid_r, std::sin(boss_angle) * boss_mid_r,
+            BOSS_ZONE_MIN_RADIUS, BOSS_ZONE_MAX_RADIUS);
+        spawn_enemy(z6_spec, boss_variant, "boss", 7, boss_level,
+                    boss_dry.X, boss_dry.Y, false, 0.0f);
+
+        const auto mini_dry = find_dry_spawn_xz(
+            std::cos(mini_angle) * boss_mid_r, std::sin(mini_angle) * boss_mid_r,
+            BOSS_ZONE_MIN_RADIUS, BOSS_ZONE_MAX_RADIUS);
+        spawn_enemy(z6_spec, mini_variant, "miniboss", 7, 31,
+                    mini_dry.X, mini_dry.Y, false, 0.0f);
 
         const int escort_count = 2 + (i % 3);
         for (int k = 0; k < escort_count; ++k) {
-            const float escort_angle = a + (static_cast<float>(k) / static_cast<float>(escort_count)) * TAU_F;
+            const float escort_angle = mini_angle + (static_cast<float>(k) / static_cast<float>(escort_count)) * TAU_F;
             const float escort_radius = 10.0f + static_cast<float>(k % 2) * 4.0f;
             const auto escort_dry = find_dry_spawn_xz(
                 mini_dry.X + std::cos(escort_angle) * escort_radius,
@@ -2261,8 +2263,26 @@ void GameWorld::select_minion(int minion_id) {
     m_selected_minion_id = (m_selected_minion_id == minion_id) ? -1 : minion_id;
 }
 
+void GameWorld::set_minion_stance(int stance) {
+    m_minion_stance = clampi(stance, 0, 2);
+    m_forced_target_enemy_idx = -1;
+    for (auto& u : m_minions) {
+        u.cached_target_idx = -1;
+        u.pending_target_idx = -1;
+        u.windup_timer = 0.0f;
+        u.ai_timer = 0.0f;
+    }
+    const char* labels[3] = {"Миньоны атакуют всех врагов", "Миньоны защищают хозяина", "Миньоны следуют за вами без атаки"};
+    push_toast(labels[m_minion_stance]);
+    if (m_audio) m_audio->play_ui_click();
+}
+
 void GameWorld::command_minions_attack() {
     if (m_dead) return;
+    if (m_minion_stance == 2) {
+        push_toast("Армия в режиме следования — сначала выберите боевой режим.");
+        return;
+    }
     if (m_minions.empty()) {
         push_toast("Нет призванных миньонов!");
         return;
@@ -2327,24 +2347,38 @@ void GameWorld::update_minions(float delta) {
         u.clip_hold_timer = std::max(0.0f, u.clip_hold_timer - delta);
         u.ai_timer -= delta;
 
-        if (m_forced_target_enemy_idx >= 0) {
-            u.cached_target_idx = m_forced_target_enemy_idx;
-        } else if (in_safe) {
+        if (m_minion_stance == 2 || in_safe) {
             u.cached_target_idx = -1;
+        } else if (m_forced_target_enemy_idx >= 0) {
+            u.cached_target_idx = m_forced_target_enemy_idx;
         } else {
             if (u.cached_target_idx >= 0) {
-                if (u.cached_target_idx >= static_cast<int>(m_enemies.size()) ||
-                    m_enemies[static_cast<size_t>(u.cached_target_idx)].dead ||
-                    m_enemies[static_cast<size_t>(u.cached_target_idx)].is_culled ||
-                    m_enemies[static_cast<size_t>(u.cached_target_idx)].pos.getDistanceFromSQ(m_player_pos) > combat_leash_sq) {
+                const EnemyUnit& current = m_enemies[static_cast<size_t>(u.cached_target_idx)];
+                if (u.cached_target_idx >= static_cast<int>(m_enemies.size()) || current.dead || current.is_culled ||
+                    current.pos.getDistanceFromSQ(m_player_pos) > combat_leash_sq ||
+                    (m_minion_stance == 1 && current.cached_target_kind != 1)) {
                     u.cached_target_idx = -1;
                 }
             }
             if (u.cached_target_idx < 0 && u.ai_timer <= 0.0f) {
                 u.ai_timer = 0.22f;
-                u.cached_target_idx = nearest_enemy_within(u.pos, search_lim);
-                if (u.cached_target_idx < 0) {
-                    u.cached_target_idx = nearest_enemy_within(m_player_pos, search_lim);
+                if (m_minion_stance == 0) {
+                    u.cached_target_idx = nearest_enemy_within(u.pos, search_lim);
+                    if (u.cached_target_idx < 0) {
+                        u.cached_target_idx = nearest_enemy_within(m_player_pos, search_lim);
+                    }
+                } else {
+                    float best_d_sq = search_lim * search_lim;
+                    for (int enemy_idx : m_active_enemy_indices) {
+                        if (enemy_idx < 0 || enemy_idx >= static_cast<int>(m_enemies.size())) continue;
+                        const EnemyUnit& candidate = m_enemies[static_cast<size_t>(enemy_idx)];
+                        if (candidate.dead || candidate.is_culled || candidate.cached_target_kind != 1) continue;
+                        const float d_sq = u.pos.getDistanceFromSQ(candidate.pos);
+                        if (d_sq < best_d_sq) {
+                            best_d_sq = d_sq;
+                            u.cached_target_idx = enemy_idx;
+                        }
+                    }
                 }
             }
         }

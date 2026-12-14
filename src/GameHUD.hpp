@@ -110,6 +110,8 @@ private:
     void render_world_nameplates(int sw, int sh);
     void render_player_and_target_frames(int sw, int sh);
     void render_minimap(int sw, int sh);
+    void render_minion_command_panel(int sw);
+    void render_quest_tracker(int sw, int sh);
     void render_buff_bar(int sw);
     void render_radar_contents(const irr::core::recti& box, bool is_world_map, float zoom_factor);
     void render_chat_log(int sw, int sh);

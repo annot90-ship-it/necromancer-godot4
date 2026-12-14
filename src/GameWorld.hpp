@@ -283,6 +283,8 @@ public:
     // Gameplay triggers from HUD
     void trigger_ability(const std::string& ability_id);
     void command_minions_attack();
+    void set_minion_stance(int stance);
+    int get_minion_stance() const { return m_minion_stance; }
     bool can_allocate_talent(const std::string& talent_id) const;
     void allocate_talent(const std::string& talent_id);
     void respec_talents();
@@ -589,6 +591,7 @@ private:
     int m_selected_minion_id = -1;
     int m_next_minion_id = 1;
     int m_forced_target_enemy_idx = -1;
+    int m_minion_stance = 0; // 0=auto attack, 1=defend player, 2=follow only
     int m_known_minions = 1;
     int m_known_tanks = 0;
     int m_known_crossbows = 0;
