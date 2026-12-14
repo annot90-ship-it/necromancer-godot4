@@ -5520,7 +5520,7 @@ irr::scene::IMesh* GameWorld::create_box_mesh(const irr::core::vector3df& sz, ir
     return bm;
 }
 
-} // namespace necro
+
 
 
 void GameWorld::summon_or_dismiss_raft() {
@@ -5622,3 +5622,4 @@ void GameWorld::update_fishing(float delta) {
         if (m_audio) m_audio->play_ui_click();
     }
 }
+} // namespace necro
