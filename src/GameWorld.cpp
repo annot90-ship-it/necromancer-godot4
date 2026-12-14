@@ -2353,11 +2353,15 @@ void GameWorld::update_minions(float delta) {
             u.cached_target_idx = m_forced_target_enemy_idx;
         } else {
             if (u.cached_target_idx >= 0) {
-                const EnemyUnit& current = m_enemies[static_cast<size_t>(u.cached_target_idx)];
-                if (u.cached_target_idx >= static_cast<int>(m_enemies.size()) || current.dead || current.is_culled ||
-                    current.pos.getDistanceFromSQ(m_player_pos) > combat_leash_sq ||
-                    (m_minion_stance == 1 && current.cached_target_kind != 1)) {
+                if (u.cached_target_idx >= static_cast<int>(m_enemies.size())) {
                     u.cached_target_idx = -1;
+                } else {
+                    const EnemyUnit& current = m_enemies[static_cast<size_t>(u.cached_target_idx)];
+                    if (current.dead || current.is_culled ||
+                        current.pos.getDistanceFromSQ(m_player_pos) > combat_leash_sq ||
+                        (m_minion_stance == 1 && current.cached_target_kind != 1)) {
+                        u.cached_target_idx = -1;
+                    }
                 }
             }
             if (u.cached_target_idx < 0 && u.ai_timer <= 0.0f) {
