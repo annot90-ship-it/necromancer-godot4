@@ -34,10 +34,14 @@ struct KeyBindings {
     irr::EKEY_CODE shop_win = irr::KEY_KEY_P;
     irr::EKEY_CODE spellbook_win = irr::KEY_KEY_K;
     irr::EKEY_CODE loot_key = irr::KEY_KEY_G;
-    std::array<irr::EKEY_CODE, 11> bar_keys = {
+    irr::EKEY_CODE target_cycle = irr::KEY_TAB;
+    std::array<irr::EKEY_CODE, 22> bar_keys = {
         irr::KEY_KEY_Q, irr::KEY_KEY_E, irr::KEY_KEY_R, irr::KEY_KEY_F, irr::KEY_KEY_5,
         irr::KEY_KEY_6, irr::KEY_KEY_7, irr::KEY_KEY_8, irr::KEY_KEY_9, irr::KEY_KEY_0,
-        irr::KEY_KEY_T
+        irr::KEY_KEY_T,
+        irr::KEY_KEY_1, irr::KEY_KEY_2, irr::KEY_KEY_3, irr::KEY_KEY_4, irr::KEY_KEY_Z,
+        irr::KEY_KEY_X, irr::KEY_KEY_V, irr::KEY_F1, irr::KEY_F2, irr::KEY_F3,
+        irr::KEY_F4
     };
 };
 
@@ -264,6 +268,7 @@ public:
     void on_mouse_delta(float dx, float dy);
     void on_mouse_wheel(float wheel_delta);
     void handle_world_left_click(int screen_x, int screen_y);
+    void cycle_visible_target();
     void clear_target() { m_selected_enemy_idx = -1; }
     void select_minion(int minion_id);
     int get_selected_minion_id() const { return m_selected_minion_id; }
@@ -403,7 +408,7 @@ private:
     void toggle_auto_attack();
     bool spend_mana(float amount);
     void damage_player(float amount, int attacker_enemy_idx = -1);
-    void damage_minion(int minion_idx, float amount);
+    void damage_minion(int minion_idx, float amount, int attacker_enemy_idx = -1);
     void damage_enemy(int enemy_idx, float amount, int source_kind = 0, bool is_crit = false);
     void spawn_floating_damage(const irr::core::vector3df& world_pos, float amount, irr::video::SColor col, bool is_crit = false);
     void on_enemy_killed(EnemyUnit& e);

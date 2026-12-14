@@ -146,14 +146,65 @@ inline std::vector<std::string> wrap_utf8_lines(irr::gui::IGUIFont* font, const 
     return out;
 }
 
-class PixelCanvas32 {
+class CartoonCanvas {
 public:
-    int w = 32;
-    int h = 32;
+    int w = 64;
+    int h = 64;
     std::vector<irr::video::SColor> px;
 
-    PixelCanvas32(int width, int height, irr::video::SColor fill_col)
+    CartoonCanvas(int width, int height, irr::video::SColor fill_col = irr::video::SColor(0, 0, 0, 0))
         : w(width), h(height), px(static_cast<size_t>(width) * static_cast<size_t>(height), fill_col) {}
+
+    static float smoothstep(float e0, float e1, float x) {
+        const float t = clampf((x - e0) / std::max(0.0001f, e1 - e0), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    }
+
+    static float sd_circle(float px_f, float py_f, float cx, float cy, float r) {
+        return std::hypot(px_f - cx, py_f - cy) - r;
+    }
+
+    static float sd_segment(float px_f, float py_f, float ax, float ay, float bx, float by) {
+        const float pax = px_f - ax, pay = py_f - ay;
+        const float bax = bx - ax, bay = by - ay;
+        const float denom = bax * bax + bay * bay;
+        const float h_t = (denom > 1e-5f) ? clampf((pax * bax + pay * bay) / denom, 0.0f, 1.0f) : 0.0f;
+        return std::hypot(pax - bax * h_t, pay - bay * h_t);
+    }
+
+    static float sd_rounded_box(float px_f, float py_f, float cx, float cy, float hw, float hh, float r) {
+        const float qx = std::abs(px_f - cx) - std::max(0.0f, hw - r);
+        const float qy = std::abs(py_f - cy) - std::max(0.0f, hh - r);
+        const float ox = std::max(qx, 0.0f);
+        const float oy = std::max(qy, 0.0f);
+        return std::hypot(ox, oy) + std::min(std::max(qx, qy), 0.0f) - r;
+    }
+
+    static float sd_triangle(float px_f, float py_f, float x0, float y0, float x1, float y1, float x2, float y2) {
+        auto dot2 = [](float ax, float ay) { return ax * ax + ay * ay; };
+        const float e0x = x1 - x0, e0y = y1 - y0;
+        const float e1x = x2 - x1, e1y = y2 - y1;
+        const float e2x = x0 - x2, e2y = y0 - y2;
+        const float v0x = px_f - x0, v0y = py_f - y0;
+        const float v1x = px_f - x1, v1y = py_f - y1;
+        const float v2x = px_f - x2, v2y = py_f - y2;
+
+        auto proj = [&](float vx, float vy, float ex, float ey) {
+            const float d = clampf((vx * ex + vy * ey) / std::max(1e-5f, dot2(ex, ey)), 0.0f, 1.0f);
+            return std::make_pair(vx - ex * d, vy - ey * d);
+        };
+        const auto p0 = proj(v0x, v0y, e0x, e0y);
+        const auto p1 = proj(v1x, v1y, e1x, e1y);
+        const auto p2 = proj(v2x, v2y, e2x, e2y);
+        const float d2 = std::min({dot2(p0.first, p0.second), dot2(p1.first, p1.second), dot2(p2.first, p2.second)});
+
+        const float s = (e0x * e2y - e0y * e2x >= 0.0f) ? 1.0f : -1.0f;
+        const float c0 = s * (v0x * e0y - v0y * e0x);
+        const float c1 = s * (v1x * e1y - v1y * e1x);
+        const float c2 = s * (v2x * e2y - v2y * e2x);
+        const bool inside = (c0 <= 0.0f && c1 <= 0.0f && c2 <= 0.0f);
+        return inside ? -std::sqrt(d2) : std::sqrt(d2);
+    }
 
     void set_px(int x, int y, irr::video::SColor col) {
         if (x >= 0 && x < w && y >= 0 && y < h) {
@@ -161,60 +212,201 @@ public:
         }
     }
 
-    void set_px_inset(int x, int y, irr::video::SColor col) {
-        if (x >= 1 && x <= w - 2 && y >= 1 && y <= h - 2) {
-            px[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] = col;
-        }
+    void alpha_over(int x, int y, irr::video::SColor col, float cov = 1.0f) {
+        if (x < 0 || x >= w || y < 0 || y >= h || cov <= 0.002f) return;
+        const float src_a = (static_cast<float>(col.getAlpha()) / 255.0f) * clampf(cov, 0.0f, 1.0f);
+        if (src_a <= 0.002f) return;
+        irr::video::SColor& dst = px[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+        const float dst_a = static_cast<float>(dst.getAlpha()) / 255.0f;
+        const float out_a = src_a + dst_a * (1.0f - src_a);
+        if (out_a <= 0.001f) return;
+
+        const float inv = 1.0f / out_a;
+        const float sr = static_cast<float>(col.getRed()), sg = static_cast<float>(col.getGreen()), sb = static_cast<float>(col.getBlue());
+        const float dr = static_cast<float>(dst.getRed()), dg = static_cast<float>(dst.getGreen()), db = static_cast<float>(dst.getBlue());
+        const irr::u32 r = static_cast<irr::u32>(clampi(static_cast<int>(std::lround((sr * src_a + dr * dst_a * (1.0f - src_a)) * inv)), 0, 255));
+        const irr::u32 g = static_cast<irr::u32>(clampi(static_cast<int>(std::lround((sg * src_a + dg * dst_a * (1.0f - src_a)) * inv)), 0, 255));
+        const irr::u32 b = static_cast<irr::u32>(clampi(static_cast<int>(std::lround((sb * src_a + db * dst_a * (1.0f - src_a)) * inv)), 0, 255));
+        const irr::u32 a = static_cast<irr::u32>(clampi(static_cast<int>(std::lround(out_a * 255.0f)), 0, 255));
+        dst = irr::video::SColor(a, r, g, b);
     }
 
-    void draw_rect(int x0, int y0, int rw, int rh, irr::video::SColor col) {
-        for (int y = y0; y < y0 + rh; ++y) {
-            for (int x = x0; x < x0 + rw; ++x) {
-                set_px_inset(x, y, col);
+    template <typename Fn>
+    void shade_region(int x0, int y0, int x1, int y1, Fn&& fn) {
+        const int sx = std::max(0, x0), sy = std::max(0, y0);
+        const int ex = std::min(w - 1, x1), ey = std::min(h - 1, y1);
+        for (int y = sy; y <= ey; ++y) {
+            for (int x = sx; x <= ex; ++x) {
+                fn(x, y);
             }
         }
     }
 
-    void draw_circle(int cx, int cy, int rad, irr::video::SColor col) {
-        const int r2 = rad * rad;
-        for (int y = cy - rad; y <= cy + rad; ++y) {
-            for (int x = cx - rad; x <= cx + rad; ++x) {
-                if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r2) {
-                    set_px_inset(x, y, col);
-                }
-            }
-        }
+    void fill_circle_aa(float cx, float cy, float rad, irr::video::SColor col) {
+        const int pad = static_cast<int>(std::ceil(rad + 2.0f));
+        shade_region(static_cast<int>(std::floor(cx)) - pad, static_cast<int>(std::floor(cy)) - pad,
+                     static_cast<int>(std::ceil(cx)) + pad, static_cast<int>(std::ceil(cy)) + pad,
+                     [&](int x, int y) {
+            const float d = sd_circle(static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f, cx, cy, rad);
+            const float cov = clampf(0.55f - d, 0.0f, 1.0f);
+            if (cov > 0.0f) alpha_over(x, y, col, cov);
+        });
     }
 
-    void draw_line(int x0, int y0, int x1, int y1, irr::video::SColor col) {
-        const int steps = std::max(1, std::max(std::abs(x1 - x0), std::abs(y1 - y0)));
-        for (int i = 0; i <= steps; ++i) {
-            const float t = static_cast<float>(i) / static_cast<float>(steps);
-            set_px_inset(
-                static_cast<int>(std::lround(lerpf(static_cast<float>(x0), static_cast<float>(x1), t))),
-                static_cast<int>(std::lround(lerpf(static_cast<float>(y0), static_cast<float>(y1), t))),
-                col
-            );
-        }
+    void ink_circle(float cx, float cy, float rad, irr::video::SColor fill_col, float ink_w = 2.0f,
+                    irr::video::SColor ink_col = irr::video::SColor(255, 14, 16, 26)) {
+        fill_circle_aa(cx, cy, rad + ink_w, ink_col);
+        fill_circle_aa(cx, cy, rad, fill_col);
     }
 
-    void draw_bg_vignette(irr::video::SColor accent, float base_r = 0.07f, float base_g = 0.09f, float base_b = 0.14f) {
+    void fill_ring_aa(float cx, float cy, float rad, float half_w, irr::video::SColor col) {
+        const int pad = static_cast<int>(std::ceil(rad + half_w + 2.0f));
+        shade_region(static_cast<int>(std::floor(cx)) - pad, static_cast<int>(std::floor(cy)) - pad,
+                     static_cast<int>(std::ceil(cx)) + pad, static_cast<int>(std::ceil(cy)) + pad,
+                     [&](int x, int y) {
+            const float d = std::abs(sd_circle(static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f, cx, cy, rad)) - half_w;
+            const float cov = clampf(0.55f - d, 0.0f, 1.0f);
+            if (cov > 0.0f) alpha_over(x, y, col, cov);
+        });
+    }
+
+    void fill_capsule_aa(float x0, float y0, float x1, float y1, float rad, irr::video::SColor col) {
+        const int pad = static_cast<int>(std::ceil(rad + 2.0f));
+        shade_region(static_cast<int>(std::floor(std::min(x0, x1))) - pad, static_cast<int>(std::floor(std::min(y0, y1))) - pad,
+                     static_cast<int>(std::ceil(std::max(x0, x1))) + pad, static_cast<int>(std::ceil(std::max(y0, y1))) + pad,
+                     [&](int x, int y) {
+            const float d = sd_segment(static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f, x0, y0, x1, y1) - rad;
+            const float cov = clampf(0.55f - d, 0.0f, 1.0f);
+            if (cov > 0.0f) alpha_over(x, y, col, cov);
+        });
+    }
+
+    void ink_capsule(float x0, float y0, float x1, float y1, float rad, irr::video::SColor col, float ink_w = 1.9f,
+                     irr::video::SColor ink_col = irr::video::SColor(255, 14, 16, 26)) {
+        fill_capsule_aa(x0, y0, x1, y1, rad + ink_w, ink_col);
+        fill_capsule_aa(x0, y0, x1, y1, rad, col);
+    }
+
+    void fill_rounded_rect_aa(float x0, float y0, float rw, float rh, float rad, irr::video::SColor col) {
+        const float cx = x0 + rw * 0.5f, cy = y0 + rh * 0.5f;
+        const float hw = rw * 0.5f, hh = rh * 0.5f;
+        shade_region(static_cast<int>(std::floor(x0)) - 2, static_cast<int>(std::floor(y0)) - 2,
+                     static_cast<int>(std::ceil(x0 + rw)) + 2, static_cast<int>(std::ceil(y0 + rh)) + 2,
+                     [&](int x, int y) {
+            const float d = sd_rounded_box(static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f, cx, cy, hw, hh, rad);
+            const float cov = clampf(0.55f - d, 0.0f, 1.0f);
+            if (cov > 0.0f) alpha_over(x, y, col, cov);
+        });
+    }
+
+    void ink_rounded_rect(float x0, float y0, float rw, float rh, float rad, irr::video::SColor col, float ink_w = 2.0f,
+                          irr::video::SColor ink_col = irr::video::SColor(255, 14, 16, 26)) {
+        fill_rounded_rect_aa(x0 - ink_w, y0 - ink_w, rw + ink_w * 2.0f, rh + ink_w * 2.0f, rad + ink_w, ink_col);
+        fill_rounded_rect_aa(x0, y0, rw, rh, rad, col);
+    }
+
+    void fill_tri_aa(float x0, float y0, float x1, float y1, float x2, float y2, irr::video::SColor col) {
+        const int minx = static_cast<int>(std::floor(std::min({x0, x1, x2}))) - 3;
+        const int maxx = static_cast<int>(std::ceil(std::max({x0, x1, x2}))) + 3;
+        const int miny = static_cast<int>(std::floor(std::min({y0, y1, y2}))) - 3;
+        const int maxy = static_cast<int>(std::ceil(std::max({y0, y1, y2}))) + 3;
+        shade_region(minx, miny, maxx, maxy, [&](int x, int y) {
+            const float d = sd_triangle(static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f, x0, y0, x1, y1, x2, y2);
+            const float cov = clampf(0.55f - d, 0.0f, 1.0f);
+            if (cov > 0.0f) alpha_over(x, y, col, cov);
+        });
+    }
+
+    void ink_tri(float x0, float y0, float x1, float y1, float x2, float y2, irr::video::SColor col, float ink_w = 2.0f,
+                 irr::video::SColor ink_col = irr::video::SColor(255, 14, 16, 26)) {
+        const int minx = static_cast<int>(std::floor(std::min({x0, x1, x2}) - ink_w)) - 3;
+        const int maxx = static_cast<int>(std::ceil(std::max({x0, x1, x2}) + ink_w)) + 3;
+        const int miny = static_cast<int>(std::floor(std::min({y0, y1, y2}) - ink_w)) - 3;
+        const int maxy = static_cast<int>(std::ceil(std::max({y0, y1, y2}) + ink_w)) + 3;
+        shade_region(minx, miny, maxx, maxy, [&](int x, int y) {
+            const float d = sd_triangle(static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f, x0, y0, x1, y1, x2, y2);
+            const float cov_in = clampf(0.55f - d, 0.0f, 1.0f);
+            const float cov_ink = clampf(0.55f - (d - ink_w), 0.0f, 1.0f);
+            if (cov_ink > 0.0f) alpha_over(x, y, ink_col, cov_ink);
+            if (cov_in > 0.0f) alpha_over(x, y, col, cov_in);
+        });
+    }
+
+    void ink_star(float cx, float cy, float r_out, float r_in, int pts, float rot, irr::video::SColor col, float ink_w = 1.8f,
+                  irr::video::SColor ink_col = irr::video::SColor(255, 14, 16, 26)) {
+        for (int i = 0; i < pts; ++i) {
+            const float a0 = rot + (static_cast<float>(i) / static_cast<float>(pts)) * TAU_F;
+            const float a_prev = a0 - TAU_F / (2.0f * static_cast<float>(pts));
+            const float a_next = a0 + TAU_F / (2.0f * static_cast<float>(pts));
+            const float ox = cx + std::cos(a0) * r_out, oy = cy + std::sin(a0) * r_out;
+            const float px0 = cx + std::cos(a_prev) * r_in, py0 = cy + std::sin(a_prev) * r_in;
+            const float nx0 = cx + std::cos(a_next) * r_in, ny0 = cy + std::sin(a_next) * r_in;
+            ink_tri(cx, cy, px0, py0, ox, oy, col, ink_w, ink_col);
+            ink_tri(cx, cy, ox, oy, nx0, ny0, col, ink_w, ink_col);
+        }
+        fill_circle_aa(cx, cy, r_in + 0.6f, col);
+    }
+
+    void draw_cartoon_bg(irr::video::SColor accent, float dark_r = 0.07f, float dark_g = 0.09f, float dark_b = 0.16f) {
         const float ar = static_cast<float>(accent.getRed()) / 255.0f;
         const float ag = static_cast<float>(accent.getGreen()) / 255.0f;
         const float ab = static_cast<float>(accent.getBlue()) / 255.0f;
+        const float hw = static_cast<float>(w) * 0.5f - 1.0f;
+        const float hh = static_cast<float>(h) * 0.5f - 1.0f;
+        const float cx = static_cast<float>(w) * 0.5f;
+        const float cy = static_cast<float>(h) * 0.5f;
+        const float corner = std::min(10.0f, static_cast<float>(std::min(w, h)) * 0.18f);
+
         for (int y = 0; y < h; ++y) {
             for (int x = 0; x < w; ++x) {
-                if (x == 0 || y == 0 || x == w - 1 || y == h - 1) {
-                    set_px(x, y, color_f(ar * 0.65f, ag * 0.65f, ab * 0.65f, 1.0f));
-                } else {
-                    const float dx = static_cast<float>(x - w / 2) / static_cast<float>(w / 2);
-                    const float dy = static_cast<float>(y - h / 2) / static_cast<float>(h / 2);
-                    const float d = std::sqrt(dx * dx + dy * dy);
-                    const float glow = std::max(0.0f, 1.0f - d * 0.85f) * 0.22f;
-                    set_px(x, y, color_f(base_r + ar * glow, base_g + ag * glow, base_b + ab * glow, 1.0f));
+                const float fx = static_cast<float>(x) + 0.5f;
+                const float fy = static_cast<float>(y) + 0.5f;
+                const float d = sd_rounded_box(fx, fy, cx, cy, hw, hh, corner);
+                const float alpha = clampf(0.55f - d, 0.0f, 1.0f);
+                if (alpha <= 0.002f) continue;
+
+                const float nx = (fx - cx) / std::max(1.0f, hw);
+                const float ny = (fy - cy) / std::max(1.0f, hh);
+                const float rad_d = std::hypot(nx, ny);
+                const float glow = std::pow(clampf(1.0f - rad_d * 0.78f, 0.0f, 1.0f), 1.6f) * 0.34f;
+                const float top_grad = clampf(0.55f - ny * 0.5f, 0.0f, 1.0f) * 0.10f;
+
+                float r = dark_r + ar * glow + top_grad * 0.6f;
+                float g = dark_g + ag * glow + top_grad * 0.7f;
+                float b = dark_b + ab * glow + top_grad * 0.9f;
+
+                // Crisp upper cartoon gloss arc
+                if (ny < -0.15f && rad_d < 0.88f) {
+                    const float sheen = clampf((-ny - 0.15f) * 0.25f, 0.0f, 0.16f);
+                    r += sheen;
+                    g += sheen;
+                    b += sheen;
                 }
+
+                // Comic ink outer border + tinted inner highlight rim
+                if (d > -2.3f) {
+                    r = 0.055f; g = 0.062f; b = 0.102f;
+                } else if (d > -4.2f) {
+                    r = lerpf(r, ar * 0.88f + 0.12f, 0.72f);
+                    g = lerpf(g, ag * 0.88f + 0.12f, 0.72f);
+                    b = lerpf(b, ab * 0.88f + 0.12f, 0.72f);
+                }
+
+                set_px(x, y, color_f(r, g, b, alpha));
             }
         }
+    }
+
+    void draw_cartoon_medallion_bg(irr::video::SColor accent, irr::video::SColor core_bg) {
+        const float cx = static_cast<float>(w) * 0.5f;
+        const float cy = static_cast<float>(h) * 0.5f;
+        const float rad = static_cast<float>(std::min(w, h)) * 0.5f - 1.5f;
+        fill_circle_aa(cx, cy, rad, irr::video::SColor(255, 14, 16, 26));
+        fill_circle_aa(cx, cy, rad - 2.6f, accent);
+        fill_circle_aa(cx, cy, rad - 5.2f, irr::video::SColor(255, 16, 18, 28));
+        fill_circle_aa(cx, cy, rad - 6.8f, core_bg);
+        fill_circle_aa(cx - rad * 0.22f, cy - rad * 0.28f, rad * 0.28f,
+                       irr::video::SColor(36, 255, 255, 255));
     }
 
     irr::video::ITexture* upload(irr::video::IVideoDriver* driver, const std::string& name) const {
@@ -249,38 +441,38 @@ public:
 
 const std::unordered_map<std::string, ActionAbilityDef>& GameHUD::action_defs() {
     static const std::unordered_map<std::string, ActionAbilityDef> defs = {
-        {"summon_minion", {"summon_minion", "Скелет", "Призыв скелета", "12", "", color_f(0.18f, 0.83f, 0.75f),
+        {"summon_minion", {"summon_minion", "Скелет", "Призыв скелета", "12", "", color_f(0.18f, 0.86f, 0.78f),
             "Призывает 1 скелета-воина ближнего боя за нажатие (до лимита отряда)."}},
-        {"summon_tank", {"summon_tank", "Танк", "Костяной страж", "18", "", color_f(0.22f, 0.74f, 0.97f),
-            "Призывает 1 бронированного костяного стража за нажатие (открывается в талантах)."}},
-        {"summon_mage", {"summon_mage", "Маг", "Маг Плети", "16", "", color_f(0.75f, 0.52f, 0.99f),
-            "Призывает 1 скелета-мага дальнего боя за нажатие (открывается в талантах)."}},
-        {"summon_crossbow", {"summon_crossbow", "Арбалет", "Костяной стрелок", "16", "", color_f(0.20f, 0.83f, 0.60f),
-            "Призывает 1 арбалетчика за нажатие (открывается в талантах)."}},
-        {"summon_squad", {"summon_squad", "Отряд", "Восстановить строй", "0", "", color_f(0.08f, 0.72f, 0.65f),
+        {"summon_tank", {"summon_tank", "Танк", "Костяной страж", "18", "", color_f(0.24f, 0.76f, 0.98f),
+            "Призывает 1 бронированного костяного стража (-15% урона, 15% шипы, высокий агр)."}},
+        {"summon_mage", {"summon_mage", "Маг", "Маг Плети", "16", "", color_f(0.76f, 0.54f, 0.99f),
+            "Призывает 1 скелета-мага: ледяные тёмные залпы замедляют врагов на 30%."}},
+        {"summon_crossbow", {"summon_crossbow", "Арбалет", "Костяной стрелок", "16", "", color_f(0.22f, 0.86f, 0.62f),
+            "Призывает 1 арбалетчика: пробивные болты бьют +15% по проклятым и замедленным целям."}},
+        {"summon_squad", {"summon_squad", "Отряд", "Восстановить строй", "0", "", color_f(0.10f, 0.76f, 0.68f),
             "Воскрешает павших ранее призванных миньонов в пределах текущих лимитов."}},
-        {"blue_skull", {"blue_skull", "Череп", "Синий череп", "12", "blue_skull", color_f(0.22f, 0.74f, 0.97f),
+        {"blue_skull", {"blue_skull", "Череп", "Синий череп", "12", "blue_skull", color_f(0.24f, 0.78f, 0.99f),
             "Выпускает череп ледяного пламени в выбранную или ближайшую цель."}},
-        {"bone_blast", {"bone_blast", "Взрыв", "Костяной взрыв", "26", "bone_blast", color_f(0.51f, 0.55f, 0.97f),
+        {"bone_blast", {"bone_blast", "Взрыв", "Костяной взрыв", "26", "bone_blast", color_f(0.54f, 0.58f, 0.98f),
             "Кольцо костяных шипов: наносит урон по области и замедляет врагов."}},
-        {"bone_shield", {"bone_shield", "Щит", "Костяной щит", "18", "bone_shield", color_f(0.80f, 0.84f, 0.90f),
-            "Снижает входящий урон на 32–48% и ускоряет бег на 18–26% (талант Крови и Кости)."}},
-        {"dark_heal", {"dark_heal", "Лечение", "Тёмное лечение", "22", "dark_heal", color_f(0.29f, 0.87f, 0.50f),
+        {"bone_shield", {"bone_shield", "Щит", "Костяной щит", "18", "bone_shield", color_f(0.84f, 0.88f, 0.95f),
+            "Снижает входящий урон на 45–60% и ускоряет бег на 18–26% (талант Крови и Кости)."}},
+        {"dark_heal", {"dark_heal", "Лечение", "Тёмное лечение", "22", "dark_heal", color_f(0.30f, 0.90f, 0.52f),
             "Исцеляет некроманта и всю армию нежити."}},
-        {"recall_sanctuary", {"recall_sanctuary", "Портал", "Возврат в Святилище", "0", "recall_sanctuary", color_f(0.96f, 0.72f, 0.24f),
+        {"recall_sanctuary", {"recall_sanctuary", "Портал", "Возврат в Святилище", "0", "recall_sanctuary", color_f(0.98f, 0.74f, 0.24f),
             "Создаёт парные порталы на 5 минут: один здесь, второй в Святилище. Войдите в портал для перехода."}},
-        {"attack_target", {"attack_target", "Атака", "Приказ атаки", "0", "", color_f(0.95f, 0.28f, 0.24f),
-            "Приказывает всем призванным миньонам атаковать выбранную цель (выберите врага ЛКМ)."}},
-        {"auto_attack", {"auto_attack", "Авто", "Автоатака посохом", "0", "", color_f(0.88f, 0.72f, 0.34f),
+        {"attack_target", {"attack_target", "Атака", "Приказ атаки", "0", "", color_f(0.96f, 0.30f, 0.26f),
+            "Приказывает всем призванным миньонам атаковать выбранную цель (выберите врага ЛКМ или Tab)."}},
+        {"auto_attack", {"auto_attack", "Авто", "Автоатака посохом", "0", "", color_f(0.92f, 0.74f, 0.34f),
             "Включает или отключает автоматическую атаку посохом: вблизи — удар, на дистанции — заряд."}},
-        {"curse_weakness", {"curse_weakness", "Прокл.", "Проклятие слабости", "20", "curse_weakness", color_f(0.56f, 0.84f, 0.36f),
-            "Ослабляет врагов в радиусе 9 м на 8 сек.: урон по ним +18%/+28%, их атаки слабее на 15%/25%."}},
-        {"corpse_explosion", {"corpse_explosion", "Труп", "Взрыв трупа", "24", "corpse_explosion", color_f(0.95f, 0.38f, 0.24f),
-            "Взрывает ближайший труп врага: наносит урон по области 7.5 м от силы магии и ОЗ трупа."}},
-        {"death_grip", {"death_grip", "Хватка", "Хватка смерти", "18", "death_grip", color_f(0.45f, 0.78f, 0.96f),
-            "Притягивает врага к армии, обездвиживает на 2–3 сек. и направляет миньонов в атаку."}},
-        {"blood_frenzy", {"blood_frenzy", "Ярость", "Кровавая ярость", "24", "blood_frenzy", color_f(0.94f, 0.22f, 0.30f),
-            "На 9 сек. ускоряет атаки героя и армии на 25–45% и даёт 15% вампиризма миньонам."}}
+        {"curse_weakness", {"curse_weakness", "Прокл.", "Проклятие немощи", "20", "curse_weakness", color_f(0.60f, 0.92f, 0.32f),
+            "Ослабляет врагов в радиусе 10.5 м на 10 сек.: их атаки слабее на 25%/35%, входящий урон +22%/+32% (+20% от армии)."}},
+        {"corpse_explosion", {"corpse_explosion", "Труп", "Взрыв трупа", "24", "corpse_explosion", color_f(0.96f, 0.40f, 0.24f),
+            "Подрывает до 3 ближайших павших врагов в 14 м: наносит тяжёлый тёмный АоЕ-урон."}},
+        {"death_grip", {"death_grip", "Хватка", "Хватка смерти", "18", "death_grip", color_f(0.42f, 0.82f, 0.98f),
+            "Притягивает врага к армии, обездвиживает на 2.5–4 сек. и направляет миньонов в атаку."}},
+        {"blood_frenzy", {"blood_frenzy", "Ярость", "Кровавая ярость", "24", "blood_frenzy", color_f(0.96f, 0.24f, 0.32f),
+            "На 10 сек. ускоряет атаки героя и армии на 25–45% и даёт 15% вампиризма всей нежити."}}
     };
     return defs;
 }
@@ -304,7 +496,9 @@ GameHUD::GameHUD(irr::IrrlichtDevice* device, GameWorld* world, AudioSystem* aud
     m_slot_abilities = {
         "blue_skull", "bone_blast", "summon_minion", "dark_heal", "bone_shield",
         "summon_squad", "summon_tank", "summon_mage", "summon_crossbow", "recall_sanctuary",
-        "attack_target"
+        "attack_target",
+        "auto_attack", "curse_weakness", "corpse_explosion", "death_grip", "blood_frenzy",
+        "", "", "", "", "", ""
     };
     reset_default_keybinds();
 }
@@ -340,148 +534,152 @@ void GameHUD::build_static_textures() {
     get_portrait_texture("boss");
     get_endcap_texture(false);
     get_endcap_texture(true);
+    get_minimap_bezel_texture();
     get_talent_backdrop_texture();
 }
 
 irr::video::ITexture* GameHUD::get_portrait_texture(const std::string& kind) {
-    const std::string key = "portrait_" + kind;
+    const std::string key = "portrait_v2_" + kind;
     auto it = m_tex_cache.find(key);
     if (it != m_tex_cache.end()) return it->second;
 
     const int sz = 64;
-    PixelCanvas32 cv(sz, sz, irr::video::SColor(0, 0, 0, 0));
+    CartoonCanvas cv(sz, sz, irr::video::SColor(0, 0, 0, 0));
     const bool is_lich = (kind == "lich");
     const bool is_enemy = (kind == "enemy");
     const bool is_boss = (kind == "boss");
 
-    for (int py = 0; py < sz; ++py) {
-        for (int px = 0; px < sz; ++px) {
-            const float dx = (static_cast<float>(px) - 31.5f) / 31.0f;
-            const float dy = (static_cast<float>(py) - 31.5f) / 31.0f;
-            const float d = std::sqrt(dx * dx + dy * dy);
-            if (d > 1.0f) continue;
+    const irr::video::SColor rim_col = is_boss
+        ? color_f(0.96f, 0.72f, 0.24f)
+        : (is_enemy ? color_f(0.86f, 0.28f, 0.24f) : color_f(0.88f, 0.68f, 0.28f));
+    const irr::video::SColor bg_col = is_boss
+        ? color_f(0.24f, 0.08f, 0.05f)
+        : (is_enemy ? color_f(0.18f, 0.07f, 0.09f) : (is_lich ? color_f(0.08f, 0.13f, 0.24f) : color_f(0.14f, 0.10f, 0.24f)));
 
-            irr::video::SColor bg = color_f(0.11f, 0.09f, 0.17f, 1.0f);
-            if (is_lich) bg = color_f(0.08f, 0.11f, 0.20f, 1.0f);
-            else if (is_enemy) bg = color_f(0.18f, 0.06f, 0.06f, 1.0f);
-            else if (is_boss) bg = color_f(0.24f, 0.07f, 0.04f, 1.0f);
-
-            const float grad = clampf(1.0f - d * 0.75f, 0.0f, 1.0f);
-            bg = lighten_col(bg, grad * 0.18f);
-
-            if (is_enemy || is_boss) {
-                if (is_boss && dy < -0.15f && std::abs(dx) > 0.34f && std::abs(dx) < 0.72f && dy > -0.82f) {
-                    bg = color_f(0.68f, 0.56f, 0.36f, 1.0f);
-                }
-                const float f_dx = dx / 0.40f;
-                const float f_dy = (dy + 0.02f) / 0.44f;
-                if (f_dx * f_dx + f_dy * f_dy < 1.0f) {
-                    bg = is_enemy ? color_f(0.56f, 0.36f, 0.28f, 1.0f) : color_f(0.42f, 0.20f, 0.16f, 1.0f);
-                }
-                if (std::abs(dx) < 0.22f && dy > 0.14f && dy < 0.30f) {
-                    bg = color_f(0.14f, 0.04f, 0.05f, 1.0f);
-                    if ((static_cast<int>((dx + 0.22f) * 28.0f) % 2 == 0) && dy < 0.22f) {
-                        bg = color_f(0.92f, 0.88f, 0.78f, 1.0f);
-                    }
-                }
-                const float e1 = (dx + 0.15f) * (dx + 0.15f) + (dy + 0.08f) * (dy + 0.08f);
-                const float e2 = (dx - 0.15f) * (dx - 0.15f) + (dy + 0.08f) * (dy + 0.08f);
-                if (e1 < 0.0065f || e2 < 0.0065f) {
-                    bg = is_boss ? color_f(1.0f, 0.78f, 0.22f, 1.0f) : color_f(1.0f, 0.28f, 0.18f, 1.0f);
-                }
-            } else {
-                if (dy > -0.68f && std::abs(dx) < (0.64f - std::max(0.0f, -dy) * 0.35f)) {
-                    bg = is_lich ? color_f(0.14f, 0.17f, 0.25f, 1.0f) : color_f(0.22f, 0.14f, 0.30f, 1.0f);
-                }
-                const float f_dx = dx / 0.34f;
-                const float f_dy = (dy + 0.06f) / 0.40f;
-                if (f_dx * f_dx + f_dy * f_dy < 1.0f) {
-                    bg = is_lich ? color_f(0.68f, 0.74f, 0.82f, 1.0f) : color_f(0.45f, 0.44f, 0.56f, 1.0f);
-                }
-                const float e1 = (dx + 0.13f) * (dx + 0.13f) + (dy + 0.06f) * (dy + 0.06f);
-                const float e2 = (dx - 0.13f) * (dx - 0.13f) + (dy + 0.06f) * (dy + 0.06f);
-                if (e1 < 0.0055f || e2 < 0.0055f) {
-                    bg = is_lich ? color_f(0.32f, 0.88f, 1.0f, 1.0f) : color_f(0.76f, 0.46f, 1.0f, 1.0f);
-                }
-            }
-
-            if (d > 0.90f) {
-                bg = is_boss ? color_f(0.94f, 0.72f, 0.24f, 1.0f)
-                             : (is_enemy ? color_f(0.82f, 0.28f, 0.24f, 1.0f) : color_f(0.84f, 0.66f, 0.28f, 1.0f));
-            }
-            cv.set_px(px, py, bg);
+    cv.draw_cartoon_medallion_bg(rim_col, bg_col);
+    if (is_enemy || is_boss) {
+        if (is_boss) {
+            cv.ink_tri(15.0f, 24.0f, 12.0f, 10.0f, 23.0f, 19.0f, color_f(0.86f, 0.74f, 0.44f), 1.8f);
+            cv.ink_tri(49.0f, 24.0f, 52.0f, 10.0f, 41.0f, 19.0f, color_f(0.86f, 0.74f, 0.44f), 1.8f);
         }
+        cv.ink_circle(32.0f, 34.0f, 14.0f, is_boss ? color_f(0.56f, 0.24f, 0.20f) : color_f(0.64f, 0.40f, 0.30f), 2.2f);
+        cv.ink_rounded_rect(23.0f, 38.0f, 18.0f, 7.0f, 3.0f, color_f(0.16f, 0.05f, 0.06f), 1.5f);
+        cv.fill_circle_aa(26.5f, 30.0f, 3.0f, is_boss ? color_f(1.0f, 0.84f, 0.26f) : color_f(1.0f, 0.32f, 0.20f));
+        cv.fill_circle_aa(37.5f, 30.0f, 3.0f, is_boss ? color_f(1.0f, 0.84f, 0.26f) : color_f(1.0f, 0.32f, 0.20f));
+    } else {
+        cv.ink_tri(32.0f, 10.0f, 13.0f, 44.0f, 51.0f, 44.0f, is_lich ? color_f(0.16f, 0.22f, 0.34f) : color_f(0.28f, 0.16f, 0.40f), 2.2f);
+        cv.ink_circle(32.0f, 33.0f, 11.5f, is_lich ? color_f(0.74f, 0.82f, 0.90f) : color_f(0.54f, 0.52f, 0.66f), 2.0f);
+        cv.fill_circle_aa(27.5f, 31.0f, 2.8f, is_lich ? color_f(0.32f, 0.92f, 1.0f) : color_f(0.82f, 0.52f, 1.0f));
+        cv.fill_circle_aa(36.5f, 31.0f, 2.8f, is_lich ? color_f(0.32f, 0.92f, 1.0f) : color_f(0.82f, 0.52f, 1.0f));
     }
+
     irr::video::ITexture* tex = cv.upload(m_driver, key);
     m_tex_cache[key] = tex;
     return tex;
 }
 
 irr::video::ITexture* GameHUD::get_endcap_texture(bool right_side) {
-    const std::string key = std::string("endcap_") + (right_side ? "r" : "l");
+    const std::string key = std::string("endcap_v2_") + (right_side ? "r" : "l");
     auto it = m_tex_cache.find(key);
     if (it != m_tex_cache.end()) return it->second;
 
-    const int w = 44, h = 64;
-    PixelCanvas32 cv(w, h, irr::video::SColor(0, 0, 0, 0));
-    for (int py = 0; py < h; ++py) {
-        const float fy = static_cast<float>(py) / static_cast<float>(h);
-        for (int px = 0; px < w; ++px) {
-            float fx = static_cast<float>(px) / static_cast<float>(w);
-            const float eff_px = right_side ? static_cast<float>(w - 1 - px) : static_cast<float>(px);
-            if (right_side) fx = 1.0f - fx;
-            const float edge_x = 0.16f + (1.0f - fy) * 0.28f + std::sin(fy * PI_F * 2.5f) * 0.08f;
-            if (py >= 6 && eff_px >= edge_x * static_cast<float>(w)) {
-                const float shade = 0.20f + 0.14f * (1.0f - fy) + ((px % 4 == 0 || py % 6 == 0) ? 0.12f : 0.0f);
-                irr::video::SColor col = color_f(shade, shade * 1.02f, shade * 1.12f, 0.96f);
-                if (eff_px <= edge_x * static_cast<float>(w) + 2.0f || py <= 8 || py >= h - 3) {
-                    col = color_f(0.58f, 0.48f, 0.30f, 0.98f);
-                }
-                const float dx_e = fx - 0.64f;
-                const float dy_e = fy - 0.34f;
-                if (dx_e * dx_e + dy_e * dy_e < 0.005f) {
-                    col = color_f(0.28f, 0.84f, 0.98f, 1.0f);
-                }
-                cv.set_px(px, py, col);
-            }
-        }
+    const int w = 64, h = 104;
+    CartoonCanvas cv(w, h, irr::video::SColor(0, 0, 0, 0));
+    auto map_x = [&](float x) { return right_side ? (static_cast<float>(w) - x) : x; };
+
+    // Cartoon horned gargoyle stone wing & glowing crystal orb bracketing the 2-row action bar
+    cv.ink_tri(map_x(60.0f), 14.0f, map_x(16.0f), 26.0f, map_x(58.0f), 46.0f, color_f(0.24f, 0.28f, 0.36f), 2.4f);
+    cv.ink_tri(map_x(58.0f), 38.0f, map_x(8.0f), 52.0f, map_x(58.0f), 74.0f, color_f(0.20f, 0.24f, 0.32f), 2.4f);
+    cv.ink_tri(map_x(58.0f), 64.0f, map_x(20.0f), 84.0f, map_x(58.0f), 96.0f, color_f(0.16f, 0.20f, 0.28f), 2.4f);
+    // Golden trim & runes
+    cv.ink_capsule(map_x(56.0f), 16.0f, map_x(18.0f), 26.0f, 2.2f, color_f(0.88f, 0.68f, 0.26f), 1.6f);
+    cv.ink_capsule(map_x(56.0f), 95.0f, map_x(22.0f), 84.0f, 2.2f, color_f(0.88f, 0.68f, 0.26f), 1.6f);
+    // Glowing arcane medallion eye
+    cv.ink_circle(map_x(40.0f), 53.0f, 9.5f, color_f(0.86f, 0.68f, 0.26f), 2.2f);
+    cv.fill_circle_aa(map_x(40.0f), 53.0f, 6.2f, color_f(0.14f, 0.78f, 0.98f));
+    cv.fill_circle_aa(map_x(38.5f), 50.5f, 2.4f, color_f(0.86f, 0.98f, 1.0f));
+
+    irr::video::ITexture* tex = cv.upload(m_driver, key);
+    m_tex_cache[key] = tex;
+    return tex;
+}
+
+irr::video::ITexture* GameHUD::get_minimap_bezel_texture() {
+    const std::string key = "minimap_bezel_v2";
+    auto it = m_tex_cache.find(key);
+    if (it != m_tex_cache.end()) return it->second;
+
+    const int sz = 256;
+    CartoonCanvas cv(sz, sz, irr::video::SColor(0, 0, 0, 0));
+    const float cx = 128.0f, cy = 128.0f;
+    // Outer ink casing + thick cartoon golden-bronze ring + inner ink rim (center stays transparent!)
+    cv.fill_ring_aa(cx, cy, 118.5f, 7.5f, irr::video::SColor(255, 14, 16, 26));
+    cv.fill_ring_aa(cx, cy, 118.5f, 4.8f, color_f(0.86f, 0.67f, 0.26f));
+    cv.fill_ring_aa(cx, cy, 119.5f, 1.8f, color_f(0.98f, 0.86f, 0.48f));
+    // 4 diagonal rivet gems
+    for (int k = 0; k < 4; ++k) {
+        const float a = (0.25f + static_cast<float>(k) * 0.5f) * PI_F;
+        const float rx = cx + std::cos(a) * 118.5f;
+        const float ry = cy + std::sin(a) * 118.5f;
+        cv.ink_circle(rx, ry, 5.2f, color_f(0.24f, 0.84f, 0.96f), 2.0f);
+        cv.fill_circle_aa(rx - 1.5f, ry - 1.5f, 1.6f, color_f(0.92f, 0.99f, 1.0f));
     }
+
     irr::video::ITexture* tex = cv.upload(m_driver, key);
     m_tex_cache[key] = tex;
     return tex;
 }
 
 irr::video::ITexture* GameHUD::get_talent_backdrop_texture() {
-    const std::string key = "talent_bg_graveyard";
+    const std::string key = "talent_bg_graveyard_v2";
     auto it = m_tex_cache.find(key);
     if (it != m_tex_cache.end()) return it->second;
 
-    const int w = 280, h = 225;
-    PixelCanvas32 cv(w, h, color_f(0.04f, 0.07f, 0.12f, 1.0f));
-    const float mx = static_cast<float>(w) * 0.68f;
-    const float my = static_cast<float>(h) * 0.26f;
+    const int w = 560, h = 450;
+    CartoonCanvas cv(w, h, color_f(0.05f, 0.08f, 0.15f, 1.0f));
+    const float mx = static_cast<float>(w) * 0.72f;
+    const float my = static_cast<float>(h) * 0.25f;
+
     for (int py = 0; py < h; ++py) {
         const float fy = static_cast<float>(py) / static_cast<float>(h);
         for (int px = 0; px < w; ++px) {
             const float fx = static_cast<float>(px) / static_cast<float>(w);
-            irr::video::SColor col = lerp_color(color_f(0.04f, 0.07f, 0.12f, 1.0f), color_f(0.08f, 0.14f, 0.20f, 1.0f), clampf(fy * 1.1f, 0.0f, 1.0f));
+            irr::video::SColor col = lerp_color(color_f(0.05f, 0.08f, 0.16f, 1.0f),
+                                                color_f(0.11f, 0.17f, 0.28f, 1.0f),
+                                                clampf(fy * 1.05f, 0.0f, 1.0f));
             const float dm = std::hypot(static_cast<float>(px) - mx, static_cast<float>(py) - my);
-            if (dm < 24.0f) {
-                col = lerp_color(col, color_f(0.76f, 0.86f, 0.96f, 1.0f), 0.72f);
-            } else if (dm < 72.0f) {
-                const float halo = std::pow(1.0f - (dm - 24.0f) / 48.0f, 2.0f) * 0.26f;
-                col = lerp_color(col, color_f(0.36f, 0.56f, 0.74f, 1.0f), halo);
+            if (dm < 140.0f) {
+                const float halo = std::pow(1.0f - dm / 140.0f, 2.0f) * 0.34f;
+                col = lerp_color(col, color_f(0.38f, 0.68f, 0.88f, 1.0f), halo);
             }
-            const float hill_y = 0.72f + std::sin(fx * 9.0f) * 0.04f + std::cos(fx * 21.0f) * 0.02f;
-            if (fy > hill_y) {
-                col = lerp_color(col, color_f(0.03f, 0.05f, 0.08f, 1.0f), 0.75f);
+            // Distant silhouette hill
+            const float hill1 = 0.68f + std::sin(fx * 7.5f) * 0.04f + std::cos(fx * 16.0f) * 0.02f;
+            if (fy > hill1) {
+                col = lerp_color(col, color_f(0.06f, 0.09f, 0.15f, 1.0f), 0.85f);
             }
-            if (fy > 0.62f && (std::abs(fx - 0.16f) < 0.022f || std::abs(fx - 0.84f) < 0.025f || (fy > 0.68f && std::abs(fx - 0.52f) < 0.018f))) {
-                col = darken_col(col, 0.45f);
+            // Foreground graveyard slope
+            const float hill2 = 0.77f + std::cos(fx * 6.0f + 1.1f) * 0.03f;
+            if (fy > hill2) {
+                col = lerp_color(col, color_f(0.03f, 0.05f, 0.09f, 1.0f), 0.92f);
             }
             cv.set_px(px, py, col);
         }
     }
+    // Cartoon cel moon + craters
+    cv.ink_circle(mx, my, 42.0f, color_f(0.84f, 0.92f, 0.99f), 2.5f, color_f(0.16f, 0.24f, 0.38f));
+    cv.fill_circle_aa(mx - 12.0f, my - 10.0f, 9.0f, color_f(0.72f, 0.82f, 0.92f));
+    cv.fill_circle_aa(mx + 14.0f, my + 8.0f, 6.0f, color_f(0.72f, 0.82f, 0.92f));
+    // Subtle twinkling stars
+    const float stars[6][2] = {{64.f, 52.f}, {132.f, 88.f}, {228.f, 44.f}, {488.f, 68.f}, {516.f, 148.f}, {92.f, 144.f}};
+    for (const auto& s : stars) {
+        cv.fill_circle_aa(s[0], s[1], 2.0f, color_f(0.78f, 0.90f, 1.0f, 0.65f));
+    }
+    // Stylized crooked cartoon tombstones and fence spires
+    cv.ink_rounded_rect(76.0f, 304.0f, 34.0f, 56.0f, 14.0f, color_f(0.12f, 0.16f, 0.24f), 2.2f);
+    cv.ink_rounded_rect(456.0f, 294.0f, 38.0f, 68.0f, 15.0f, color_f(0.12f, 0.16f, 0.24f), 2.2f);
+    cv.ink_capsule(475.0f, 310.0f, 475.0f, 344.0f, 2.5f, color_f(0.24f, 0.34f, 0.44f), 1.0f);
+    cv.ink_capsule(464.0f, 322.0f, 486.0f, 322.0f, 2.5f, color_f(0.24f, 0.34f, 0.44f), 1.0f);
+
     irr::video::ITexture* tex = cv.upload(m_driver, key);
     m_tex_cache[key] = tex;
     return tex;
@@ -489,115 +687,100 @@ irr::video::ITexture* GameHUD::get_talent_backdrop_texture() {
 
 irr::video::ITexture* GameHUD::get_item_icon(const std::string& icon_key, irr::video::SColor accent) {
     char buf[128];
-    snprintf(buf, sizeof(buf), "item_%s_%08X", icon_key.c_str(), accent.color);
+    snprintf(buf, sizeof(buf), "item_v2_%s_%08X", icon_key.c_str(), accent.color);
     const std::string key(buf);
     auto it = m_tex_cache.find(key);
     if (it != m_tex_cache.end()) return it->second;
 
-    PixelCanvas32 cv(32, 32, color_f(0.08f, 0.10f, 0.14f, 1.0f));
-    cv.draw_bg_vignette(accent);
+    CartoonCanvas cv(64, 64);
+    cv.draw_cartoon_bg(accent, 0.08f, 0.10f, 0.17f);
 
     if (icon_key == "staff") {
-        cv.draw_line(7, 25, 22, 10, color_f(0.55f, 0.36f, 0.22f));
-        cv.draw_line(8, 25, 23, 10, color_f(0.42f, 0.26f, 0.15f));
-        cv.draw_circle(23, 9, 4, color_f(0.18f, 0.72f, 0.96f));
-        cv.draw_circle(23, 9, 2, color_f(0.75f, 0.95f, 1.0f));
-        cv.draw_rect(18, 12, 5, 2, color_f(0.85f, 0.72f, 0.30f));
+        cv.ink_capsule(14.0f, 50.0f, 44.0f, 20.0f, 3.2f, color_f(0.58f, 0.36f, 0.20f), 2.0f);
+        cv.ink_capsule(37.0f, 21.0f, 46.0f, 29.0f, 2.5f, color_f(0.92f, 0.74f, 0.28f), 1.8f);
+        cv.ink_circle(47.0f, 17.0f, 8.5f, color_f(0.22f, 0.78f, 0.99f), 2.2f);
+        cv.fill_circle_aa(44.5f, 14.5f, 3.6f, color_f(0.84f, 0.98f, 1.0f));
     } else if (icon_key == "tome" || icon_key == "skull") {
-        cv.draw_rect(8, 7, 16, 18, color_f(0.32f, 0.16f, 0.34f));
-        cv.draw_rect(9, 8, 14, 16, color_f(0.46f, 0.24f, 0.48f));
-        cv.draw_rect(8, 7, 3, 18, color_f(0.82f, 0.66f, 0.28f));
-        cv.draw_circle(17, 15, 4, color_f(0.90f, 0.92f, 0.95f));
-        cv.set_px_inset(15, 14, color_f(0.15f, 0.75f, 0.98f));
-        cv.set_px_inset(19, 14, color_f(0.15f, 0.75f, 0.98f));
-        cv.draw_rect(15, 18, 4, 2, color_f(0.80f, 0.82f, 0.85f));
+        cv.ink_rounded_rect(16.0f, 13.0f, 33.0f, 38.0f, 4.0f, color_f(0.46f, 0.22f, 0.52f), 2.2f);
+        cv.ink_rounded_rect(15.0f, 13.0f, 8.0f, 38.0f, 2.5f, color_f(0.90f, 0.70f, 0.26f), 1.8f);
+        cv.ink_circle(35.0f, 31.0f, 8.0f, accent, 1.8f);
+        cv.fill_circle_aa(35.0f, 31.0f, 4.2f, color_f(0.95f, 0.92f, 1.0f));
     } else if (icon_key == "head") {
-        cv.draw_circle(16, 14, 8, color_f(0.24f, 0.22f, 0.34f));
-        cv.draw_rect(9, 14, 14, 11, color_f(0.24f, 0.22f, 0.34f));
-        cv.draw_circle(16, 15, 5, color_f(0.08f, 0.08f, 0.12f));
-        cv.set_px_inset(14, 15, color_f(0.22f, 0.85f, 0.98f));
-        cv.set_px_inset(18, 15, color_f(0.22f, 0.85f, 0.98f));
-        cv.draw_rect(15, 6, 2, 3, accent);
+        cv.ink_circle(32.0f, 29.0f, 15.0f, color_f(0.28f, 0.26f, 0.42f), 2.2f);
+        cv.ink_rounded_rect(18.0f, 29.0f, 28.0f, 20.0f, 5.0f, color_f(0.24f, 0.22f, 0.36f), 2.0f);
+        cv.fill_circle_aa(32.0f, 32.0f, 8.5f, color_f(0.06f, 0.07f, 0.11f));
+        cv.fill_circle_aa(27.5f, 31.0f, 2.3f, color_f(0.28f, 0.90f, 1.0f));
+        cv.fill_circle_aa(36.5f, 31.0f, 2.3f, color_f(0.28f, 0.90f, 1.0f));
+        cv.ink_circle(32.0f, 15.0f, 3.6f, accent, 1.6f);
     } else if (icon_key == "shoulder") {
-        cv.draw_circle(11, 16, 6, color_f(0.36f, 0.40f, 0.48f));
-        cv.draw_circle(21, 16, 6, color_f(0.36f, 0.40f, 0.48f));
-        cv.draw_line(7, 13, 5, 7, color_f(0.84f, 0.86f, 0.90f));
-        cv.draw_line(25, 13, 27, 7, color_f(0.84f, 0.86f, 0.90f));
-        cv.draw_rect(9, 14, 14, 4, accent);
+        cv.ink_tri(14.0f, 26.0f, 9.0f, 12.0f, 24.0f, 20.0f, color_f(0.86f, 0.90f, 0.95f), 2.0f);
+        cv.ink_tri(50.0f, 26.0f, 55.0f, 12.0f, 40.0f, 20.0f, color_f(0.86f, 0.90f, 0.95f), 2.0f);
+        cv.ink_circle(21.0f, 34.0f, 11.0f, color_f(0.36f, 0.42f, 0.54f), 2.2f);
+        cv.ink_circle(43.0f, 34.0f, 11.0f, color_f(0.36f, 0.42f, 0.54f), 2.2f);
+        cv.ink_rounded_rect(18.0f, 30.0f, 28.0f, 8.0f, 3.5f, accent, 1.8f);
     } else if (icon_key == "chest") {
-        cv.draw_rect(8, 8, 16, 17, color_f(0.26f, 0.22f, 0.36f));
-        cv.draw_rect(5, 9, 4, 9, color_f(0.22f, 0.18f, 0.30f));
-        cv.draw_rect(23, 9, 4, 9, color_f(0.22f, 0.18f, 0.30f));
-        cv.draw_rect(14, 9, 4, 15, accent);
-        cv.draw_rect(12, 8, 8, 3, color_f(0.10f, 0.10f, 0.14f));
+        cv.ink_rounded_rect(10.0f, 18.0f, 44.0f, 16.0f, 5.0f, color_f(0.26f, 0.22f, 0.38f), 2.2f);
+        cv.ink_rounded_rect(17.0f, 16.0f, 30.0f, 35.0f, 6.0f, color_f(0.32f, 0.28f, 0.46f), 2.2f);
+        cv.ink_rounded_rect(27.0f, 18.0f, 10.0f, 31.0f, 3.0f, accent, 1.6f);
+        cv.fill_circle_aa(32.0f, 24.0f, 3.2f, color_f(0.95f, 0.98f, 1.0f));
     } else if (icon_key == "hands") {
-        cv.draw_rect(9, 11, 12, 13, color_f(0.38f, 0.42f, 0.50f));
-        cv.draw_rect(9, 7, 2, 5, color_f(0.48f, 0.52f, 0.60f));
-        cv.draw_rect(13, 6, 2, 6, color_f(0.48f, 0.52f, 0.60f));
-        cv.draw_rect(17, 6, 2, 6, color_f(0.48f, 0.52f, 0.60f));
-        cv.draw_rect(21, 13, 4, 5, color_f(0.48f, 0.52f, 0.60f));
-        cv.draw_rect(9, 21, 12, 4, accent);
+        cv.ink_capsule(18.0f, 28.0f, 18.0f, 14.0f, 3.2f, color_f(0.52f, 0.58f, 0.68f), 1.8f);
+        cv.ink_capsule(26.0f, 27.0f, 26.0f, 11.0f, 3.2f, color_f(0.52f, 0.58f, 0.68f), 1.8f);
+        cv.ink_capsule(34.0f, 27.0f, 34.0f, 12.0f, 3.2f, color_f(0.52f, 0.58f, 0.68f), 1.8f);
+        cv.ink_capsule(42.0f, 30.0f, 48.0f, 24.0f, 3.2f, color_f(0.52f, 0.58f, 0.68f), 1.8f);
+        cv.ink_rounded_rect(16.0f, 25.0f, 24.0f, 23.0f, 5.0f, color_f(0.42f, 0.48f, 0.58f), 2.2f);
+        cv.ink_rounded_rect(16.0f, 41.0f, 24.0f, 8.0f, 3.0f, accent, 1.8f);
     } else if (icon_key == "waist") {
-        cv.draw_rect(5, 13, 22, 6, color_f(0.44f, 0.30f, 0.20f));
-        cv.draw_rect(12, 11, 8, 10, color_f(0.85f, 0.70f, 0.28f));
-        cv.draw_rect(14, 13, 4, 6, accent);
+        cv.ink_rounded_rect(10.0f, 26.0f, 44.0f, 12.0f, 4.0f, color_f(0.52f, 0.34f, 0.20f), 2.2f);
+        cv.ink_rounded_rect(23.0f, 21.0f, 18.0f, 22.0f, 4.0f, color_f(0.90f, 0.72f, 0.26f), 2.0f);
+        cv.ink_circle(32.0f, 32.0f, 4.5f, accent, 1.6f);
     } else if (icon_key == "legs") {
-        cv.draw_rect(9, 7, 14, 6, color_f(0.28f, 0.30f, 0.40f));
-        cv.draw_rect(9, 13, 5, 13, color_f(0.24f, 0.26f, 0.36f));
-        cv.draw_rect(18, 13, 5, 13, color_f(0.24f, 0.26f, 0.36f));
-        cv.draw_rect(9, 17, 5, 2, accent);
-        cv.draw_rect(18, 17, 5, 2, accent);
+        cv.ink_rounded_rect(18.0f, 14.0f, 28.0f, 14.0f, 4.0f, color_f(0.32f, 0.36f, 0.48f), 2.2f);
+        cv.ink_rounded_rect(18.0f, 26.0f, 11.0f, 25.0f, 3.5f, color_f(0.28f, 0.32f, 0.44f), 2.0f);
+        cv.ink_rounded_rect(35.0f, 26.0f, 11.0f, 25.0f, 3.5f, color_f(0.28f, 0.32f, 0.44f), 2.0f);
+        cv.ink_rounded_rect(18.0f, 34.0f, 11.0f, 5.0f, 1.5f, accent, 1.4f);
+        cv.ink_rounded_rect(35.0f, 34.0f, 11.0f, 5.0f, 1.5f, accent, 1.4f);
     } else if (icon_key == "feet") {
-        cv.draw_rect(10, 8, 9, 12, color_f(0.34f, 0.24f, 0.18f));
-        cv.draw_rect(10, 18, 15, 6, color_f(0.28f, 0.19f, 0.14f));
-        cv.draw_rect(10, 8, 9, 3, accent);
+        cv.ink_rounded_rect(18.0f, 15.0f, 18.0f, 24.0f, 4.0f, color_f(0.42f, 0.28f, 0.18f), 2.2f);
+        cv.ink_rounded_rect(18.0f, 36.0f, 30.0f, 13.0f, 5.0f, color_f(0.34f, 0.22f, 0.14f), 2.2f);
+        cv.ink_rounded_rect(18.0f, 15.0f, 18.0f, 6.0f, 2.5f, accent, 1.6f);
     } else if (icon_key == "neck") {
-        cv.draw_circle(16, 13, 7, color_f(0.82f, 0.70f, 0.32f));
-        cv.draw_circle(16, 13, 5, color_f(0.08f, 0.10f, 0.14f));
-        cv.draw_circle(16, 21, 4, accent);
-        cv.draw_circle(16, 21, 2, color_f(0.95f, 0.98f, 1.0f));
+        cv.fill_ring_aa(32.0f, 26.0f, 13.0f, 3.5f, irr::video::SColor(255, 14, 16, 26));
+        cv.fill_ring_aa(32.0f, 26.0f, 13.0f, 2.0f, color_f(0.90f, 0.74f, 0.30f));
+        cv.ink_circle(32.0f, 42.0f, 8.0f, accent, 2.2f);
+        cv.fill_circle_aa(30.0f, 39.5f, 2.8f, color_f(0.95f, 0.99f, 1.0f));
     } else if (icon_key == "ring1" || icon_key == "ring2" || icon_key == "ring") {
-        cv.draw_circle(16, 17, 7, color_f(0.85f, 0.72f, 0.30f));
-        cv.draw_circle(16, 17, 4, color_f(0.08f, 0.10f, 0.14f));
-        cv.draw_circle(16, 10, 3, accent);
-        cv.set_px_inset(15, 9, color_f(1.0f, 1.0f, 1.0f));
+        cv.fill_ring_aa(32.0f, 35.0f, 13.5f, 4.8f, irr::video::SColor(255, 14, 16, 26));
+        cv.fill_ring_aa(32.0f, 35.0f, 13.5f, 2.8f, color_f(0.92f, 0.76f, 0.30f));
+        cv.ink_circle(32.0f, 20.0f, 6.5f, accent, 2.0f);
+        cv.fill_circle_aa(30.0f, 18.0f, 2.2f, color_f(1.0f, 1.0f, 1.0f));
     } else if (icon_key == "bag") {
-        cv.draw_circle(16, 18, 8, color_f(0.50f, 0.34f, 0.20f));
-        cv.draw_rect(11, 9, 10, 5, color_f(0.40f, 0.26f, 0.14f));
-        cv.draw_rect(10, 12, 12, 2, accent);
-        cv.draw_rect(14, 15, 4, 3, color_f(0.88f, 0.72f, 0.28f));
-    } else if (icon_key == "potion_hp") {
-        cv.draw_circle(16, 19, 7, color_f(0.82f, 0.16f, 0.22f));
-        cv.draw_circle(14, 17, 2, color_f(0.98f, 0.65f, 0.68f));
-        cv.draw_rect(13, 8, 6, 5, color_f(0.66f, 0.78f, 0.88f));
-        cv.draw_rect(14, 6, 4, 2, color_f(0.58f, 0.42f, 0.24f));
-    } else if (icon_key == "potion_mana") {
-        cv.draw_circle(16, 19, 7, color_f(0.16f, 0.48f, 0.92f));
-        cv.draw_circle(14, 17, 2, color_f(0.68f, 0.90f, 1.0f));
-        cv.draw_rect(13, 8, 6, 5, color_f(0.66f, 0.78f, 0.88f));
-        cv.draw_rect(14, 6, 4, 2, color_f(0.58f, 0.42f, 0.24f));
-    } else if (icon_key == "scroll_power") {
-        cv.draw_rect(9, 8, 14, 16, color_f(0.86f, 0.77f, 0.58f));
-        cv.draw_rect(8, 7, 16, 3, color_f(0.68f, 0.52f, 0.30f));
-        cv.draw_rect(8, 22, 16, 3, color_f(0.68f, 0.52f, 0.30f));
-        cv.draw_circle(16, 16, 4, color_f(0.76f, 0.24f, 0.94f));
-        cv.draw_line(13, 20, 19, 12, color_f(0.98f, 0.86f, 1.0f));
-        cv.draw_line(14, 13, 19, 12, color_f(0.98f, 0.86f, 1.0f));
-        cv.draw_line(19, 12, 18, 17, color_f(0.98f, 0.86f, 1.0f));
-    } else if (icon_key == "scroll_armor") {
-        cv.draw_rect(9, 8, 14, 16, color_f(0.86f, 0.77f, 0.58f));
-        cv.draw_rect(8, 7, 16, 3, color_f(0.68f, 0.52f, 0.30f));
-        cv.draw_rect(8, 22, 16, 3, color_f(0.68f, 0.52f, 0.30f));
-        cv.draw_rect(12, 12, 8, 7, color_f(0.28f, 0.42f, 0.62f));
-        cv.draw_rect(13, 18, 6, 2, color_f(0.28f, 0.42f, 0.62f));
-        cv.draw_rect(14, 13, 4, 4, color_f(0.96f, 0.82f, 0.32f));
-    } else if (icon_key == "scroll") {
-        cv.draw_rect(9, 8, 14, 16, color_f(0.88f, 0.80f, 0.60f));
-        cv.draw_rect(8, 7, 16, 3, color_f(0.70f, 0.56f, 0.34f));
-        cv.draw_rect(8, 22, 16, 3, color_f(0.70f, 0.56f, 0.34f));
-        cv.draw_circle(16, 16, 3, accent);
+        cv.ink_rounded_rect(22.0f, 14.0f, 20.0f, 10.0f, 4.0f, color_f(0.46f, 0.30f, 0.16f), 2.0f);
+        cv.ink_circle(32.0f, 37.0f, 15.0f, color_f(0.56f, 0.38f, 0.22f), 2.2f);
+        cv.ink_rounded_rect(19.0f, 22.0f, 26.0f, 5.0f, 2.5f, accent, 1.8f);
+        cv.ink_rounded_rect(28.0f, 31.0f, 8.0f, 7.0f, 2.0f, color_f(0.94f, 0.76f, 0.28f), 1.6f);
+    } else if (icon_key == "potion_hp" || icon_key == "potion_mana") {
+        const bool is_hp = (icon_key == "potion_hp");
+        const irr::video::SColor liq = is_hp ? color_f(0.92f, 0.18f, 0.24f) : color_f(0.18f, 0.56f, 0.96f);
+        const irr::video::SColor hi  = is_hp ? color_f(1.0f, 0.68f, 0.72f) : color_f(0.72f, 0.92f, 1.0f);
+        cv.ink_rounded_rect(27.0f, 11.0f, 10.0f, 6.0f, 2.0f, color_f(0.64f, 0.44f, 0.24f), 1.8f);
+        cv.ink_rounded_rect(25.0f, 16.0f, 14.0f, 10.0f, 3.0f, color_f(0.70f, 0.84f, 0.94f), 2.0f);
+        cv.ink_circle(32.0f, 38.0f, 13.5f, liq, 2.4f);
+        cv.fill_circle_aa(27.5f, 33.5f, 4.0f, hi);
+    } else if (icon_key == "scroll_power" || icon_key == "scroll_armor" || icon_key == "scroll") {
+        cv.ink_rounded_rect(17.0f, 15.0f, 30.0f, 34.0f, 4.0f, color_f(0.90f, 0.82f, 0.62f), 2.2f);
+        cv.ink_rounded_rect(14.0f, 12.0f, 36.0f, 7.0f, 3.5f, color_f(0.70f, 0.52f, 0.28f), 2.0f);
+        cv.ink_rounded_rect(14.0f, 45.0f, 36.0f, 7.0f, 3.5f, color_f(0.70f, 0.52f, 0.28f), 2.0f);
+        if (icon_key == "scroll_power") {
+            cv.ink_star(32.0f, 32.0f, 9.5f, 4.2f, 4, 0.0f, color_f(0.82f, 0.30f, 0.98f), 1.6f);
+        } else if (icon_key == "scroll_armor") {
+            cv.ink_rounded_rect(24.0f, 24.0f, 16.0f, 14.0f, 4.0f, color_f(0.28f, 0.48f, 0.72f), 1.8f);
+            cv.fill_circle_aa(32.0f, 31.0f, 3.6f, color_f(0.98f, 0.84f, 0.32f));
+        } else {
+            cv.ink_circle(32.0f, 32.0f, 6.5f, accent, 1.8f);
+        }
     } else {
-        cv.draw_circle(16, 16, 6, accent);
+        cv.ink_circle(32.0f, 32.0f, 12.0f, accent, 2.2f);
     }
 
     irr::video::ITexture* tex = cv.upload(m_driver, key);
@@ -606,111 +789,138 @@ irr::video::ITexture* GameHUD::get_item_icon(const std::string& icon_key, irr::v
 }
 
 irr::video::ITexture* GameHUD::get_ability_icon(const std::string& ability_id, irr::video::SColor accent) {
-    const std::string key = "ability_" + ability_id;
+    const std::string key = "ability_v2_" + ability_id;
     auto it = m_tex_cache.find(key);
     if (it != m_tex_cache.end()) return it->second;
 
-    PixelCanvas32 cv(32, 32, color_f(0.06f, 0.08f, 0.13f, 1.0f));
-    cv.draw_bg_vignette(accent);
+    CartoonCanvas cv(64, 64);
+    if (ability_id == "curse_debuff_world") {
+        cv.draw_cartoon_medallion_bg(color_f(0.64f, 0.96f, 0.28f), color_f(0.16f, 0.06f, 0.24f));
+        // Cursed Hex Eye + broken rune cross — crisp, zero skulls!
+        cv.fill_ring_aa(32.0f, 32.0f, 16.0f, 2.2f, color_f(0.74f, 0.32f, 0.96f));
+        cv.ink_circle(32.0f, 32.0f, 11.0f, color_f(0.62f, 0.98f, 0.28f), 2.0f);
+        cv.fill_capsule_aa(32.0f, 24.0f, 32.0f, 40.0f, 2.4f, irr::video::SColor(255, 16, 12, 26));
+        cv.fill_circle_aa(32.0f, 31.0f, 2.2f, color_f(0.96f, 1.0f, 0.72f));
+        cv.ink_capsule(20.0f, 45.0f, 44.0f, 19.0f, 2.0f, color_f(0.94f, 0.34f, 0.98f), 1.4f);
+        irr::video::ITexture* tex = cv.upload(m_driver, key);
+        m_tex_cache[key] = tex;
+        return tex;
+    }
+
+    cv.draw_cartoon_bg(accent, 0.06f, 0.08f, 0.15f);
 
     if (ability_id == "summon_minion") {
-        cv.draw_circle(16, 13, 6, color_f(0.84f, 0.90f, 0.94f));
-        cv.draw_rect(12, 19, 8, 5, color_f(0.70f, 0.78f, 0.84f));
-        cv.set_px_inset(14, 13, accent);
-        cv.set_px_inset(18, 13, accent);
-        cv.draw_line(7, 25, 25, 25, accent);
+        // Cartoon skeletal warrior helmet + raised sword
+        cv.ink_capsule(44.0f, 44.0f, 50.0f, 16.0f, 2.6f, color_f(0.86f, 0.92f, 0.96f), 1.8f);
+        cv.ink_capsule(40.0f, 36.0f, 49.0f, 38.0f, 2.0f, color_f(0.88f, 0.68f, 0.28f), 1.4f);
+        cv.ink_circle(26.0f, 26.0f, 10.5f, color_f(0.86f, 0.90f, 0.94f), 2.2f);
+        cv.ink_rounded_rect(19.0f, 32.0f, 14.0f, 9.0f, 3.0f, color_f(0.76f, 0.82f, 0.88f), 2.0f);
+        cv.fill_circle_aa(22.5f, 26.0f, 2.6f, accent);
+        cv.fill_circle_aa(29.5f, 26.0f, 2.6f, accent);
     } else if (ability_id == "summon_tank") {
-        cv.draw_circle(16, 16, 8, color_f(0.28f, 0.38f, 0.50f));
-        cv.draw_circle(16, 16, 6, color_f(0.18f, 0.26f, 0.36f));
-        cv.draw_rect(14, 9, 4, 14, accent);
-        cv.draw_rect(10, 14, 12, 4, color_f(0.86f, 0.92f, 0.98f));
+        // Cartoon heavy kite shield with glowing frost rune
+        cv.ink_rounded_rect(18.0f, 14.0f, 28.0f, 26.0f, 6.0f, color_f(0.32f, 0.44f, 0.58f), 2.4f);
+        cv.ink_tri(18.0f, 36.0f, 46.0f, 36.0f, 32.0f, 52.0f, color_f(0.24f, 0.34f, 0.48f), 2.2f);
+        cv.fill_rounded_rect_aa(22.0f, 18.0f, 20.0f, 18.0f, 4.0f, color_f(0.18f, 0.26f, 0.36f));
+        cv.ink_capsule(32.0f, 20.0f, 32.0f, 42.0f, 2.4f, accent, 1.4f);
+        cv.ink_capsule(23.0f, 29.0f, 41.0f, 29.0f, 2.4f, color_f(0.88f, 0.94f, 1.0f), 1.4f);
     } else if (ability_id == "summon_mage") {
-        cv.draw_line(9, 25, 21, 11, color_f(0.46f, 0.32f, 0.22f));
-        cv.draw_circle(21, 10, 5, accent);
-        cv.draw_circle(21, 10, 2, color_f(0.94f, 0.88f, 1.0f));
-        cv.draw_circle(10, 11, 2, color_f(0.75f, 0.52f, 0.99f));
+        // Pointed wizard hat + glowing violet frost orb
+        cv.ink_tri(28.0f, 12.0f, 14.0f, 38.0f, 42.0f, 38.0f, color_f(0.34f, 0.18f, 0.48f), 2.2f);
+        cv.ink_capsule(11.0f, 38.0f, 45.0f, 38.0f, 3.0f, color_f(0.46f, 0.26f, 0.62f), 1.8f);
+        cv.ink_capsule(14.0f, 36.0f, 42.0f, 36.0f, 1.8f, color_f(0.92f, 0.72f, 0.28f), 1.2f);
+        cv.ink_circle(47.0f, 25.0f, 7.5f, accent, 2.0f);
+        cv.fill_circle_aa(45.0f, 23.0f, 3.0f, color_f(0.96f, 0.90f, 1.0f));
     } else if (ability_id == "summon_crossbow") {
-        cv.draw_line(7, 16, 25, 16, color_f(0.84f, 0.72f, 0.38f));
-        cv.draw_line(13, 7, 19, 16, accent);
-        cv.draw_line(13, 25, 19, 16, accent);
-        cv.draw_circle(24, 16, 2, color_f(0.95f, 1.0f, 0.96f));
+        // Stylized cartoon crossbow + emerald bolt
+        cv.ink_capsule(14.0f, 44.0f, 46.0f, 20.0f, 3.2f, color_f(0.54f, 0.36f, 0.20f), 2.0f);
+        cv.ink_capsule(22.0f, 14.0f, 48.0f, 44.0f, 2.4f, accent, 1.8f);
+        cv.fill_capsule_aa(22.0f, 14.0f, 20.0f, 42.0f, 1.0f, color_f(0.92f, 0.94f, 0.98f));
+        cv.fill_capsule_aa(20.0f, 42.0f, 48.0f, 44.0f, 1.0f, color_f(0.92f, 0.94f, 0.98f));
+        cv.ink_tri(43.0f, 22.0f, 52.0f, 15.0f, 48.0f, 26.0f, color_f(0.42f, 0.98f, 0.68f), 1.6f);
     } else if (ability_id == "summon_squad") {
-        for (int ox : {-6, 0, 6}) {
-            cv.draw_circle(16 + ox, 13, 3, color_f(0.86f, 0.92f, 0.94f));
-            cv.draw_rect(14 + ox, 17, 4, 6, accent);
+        // Three spectral helmets on golden battle standard
+        cv.ink_rounded_rect(14.0f, 44.0f, 36.0f, 6.0f, 3.0f, color_f(0.94f, 0.76f, 0.28f), 1.8f);
+        for (float ox : {-13.0f, 0.0f, 13.0f}) {
+            cv.ink_rounded_rect(32.0f + ox - 5.0f, 31.0f, 10.0f, 12.0f, 3.0f, accent, 1.8f);
+            cv.ink_circle(32.0f + ox, 24.0f, 6.0f, color_f(0.88f, 0.94f, 0.98f), 1.8f);
         }
-        cv.draw_rect(8, 25, 16, 2, color_f(0.96f, 0.80f, 0.32f));
     } else if (ability_id == "blue_skull") {
-        cv.draw_circle(16, 15, 7, color_f(0.22f, 0.74f, 0.98f));
-        cv.draw_circle(16, 14, 5, color_f(0.82f, 0.94f, 1.0f));
-        cv.draw_rect(13, 19, 6, 4, color_f(0.70f, 0.86f, 0.96f));
-        cv.set_px_inset(14, 14, color_f(0.06f, 0.22f, 0.45f));
-        cv.set_px_inset(18, 14, color_f(0.06f, 0.22f, 0.45f));
+        // Blazing cartoon frost-flame skull projectile
+        cv.fill_circle_aa(32.0f, 30.0f, 18.0f, irr::video::SColor(110, 42, 188, 255));
+        cv.ink_tri(20.0f, 26.0f, 32.0f, 10.0f, 44.0f, 26.0f, color_f(0.24f, 0.82f, 1.0f), 2.0f);
+        cv.ink_circle(32.0f, 31.0f, 12.0f, color_f(0.84f, 0.96f, 1.0f), 2.2f);
+        cv.ink_rounded_rect(25.0f, 39.0f, 14.0f, 8.0f, 3.0f, color_f(0.72f, 0.88f, 0.98f), 1.8f);
+        cv.fill_circle_aa(27.5f, 30.5f, 3.2f, color_f(0.06f, 0.22f, 0.48f));
+        cv.fill_circle_aa(36.5f, 30.5f, 3.2f, color_f(0.06f, 0.22f, 0.48f));
+        cv.fill_circle_aa(27.5f, 30.5f, 1.4f, color_f(0.42f, 0.96f, 1.0f));
+        cv.fill_circle_aa(36.5f, 30.5f, 1.4f, color_f(0.42f, 0.96f, 1.0f));
     } else if (ability_id == "bone_blast") {
-        for (int k = 0; k < 8; ++k) {
-            const float a = (static_cast<float>(k) / 8.0f) * TAU_F;
-            cv.draw_line(16, 16,
-                         16 + static_cast<int>(std::lround(std::cos(a) * 10.0f)),
-                         16 + static_cast<int>(std::lround(std::sin(a) * 10.0f)), accent);
-        }
-        cv.draw_circle(16, 16, 5, color_f(0.75f, 0.56f, 0.99f));
-        cv.draw_circle(16, 16, 2, color_f(0.96f, 0.94f, 1.0f));
+        // Outward starburst of bone spikes
+        cv.ink_star(32.0f, 32.0f, 21.0f, 9.0f, 8, 0.2f, accent, 2.0f);
+        cv.ink_circle(32.0f, 32.0f, 8.5f, color_f(0.80f, 0.64f, 1.0f), 1.8f);
+        cv.fill_circle_aa(30.0f, 30.0f, 3.6f, color_f(0.98f, 0.96f, 1.0f));
     } else if (ability_id == "bone_shield") {
-        cv.draw_circle(16, 16, 9, color_f(0.45f, 0.52f, 0.62f));
-        cv.draw_circle(16, 16, 6, color_f(0.18f, 0.22f, 0.30f));
-        cv.draw_rect(11, 13, 10, 2, color_f(0.90f, 0.94f, 0.98f));
-        cv.draw_rect(11, 17, 10, 2, color_f(0.90f, 0.94f, 0.98f));
-        cv.draw_circle(16, 16, 2, color_f(0.28f, 0.82f, 1.0f));
+        // Orbiting bone shield crest
+        cv.ink_circle(32.0f, 32.0f, 17.5f, color_f(0.42f, 0.50f, 0.62f), 2.4f);
+        cv.fill_circle_aa(32.0f, 32.0f, 12.5f, color_f(0.16f, 0.20f, 0.30f));
+        cv.ink_rounded_rect(21.0f, 24.0f, 22.0f, 5.0f, 2.5f, color_f(0.92f, 0.95f, 0.98f), 1.5f);
+        cv.ink_rounded_rect(21.0f, 34.0f, 22.0f, 5.0f, 2.5f, color_f(0.92f, 0.95f, 0.98f), 1.5f);
+        cv.ink_circle(32.0f, 31.5f, 4.5f, color_f(0.30f, 0.88f, 1.0f), 1.6f);
     } else if (ability_id == "dark_heal") {
-        cv.draw_rect(14, 7, 4, 18, color_f(0.26f, 0.92f, 0.52f));
-        cv.draw_rect(7, 14, 18, 4, color_f(0.26f, 0.92f, 0.52f));
-        cv.draw_circle(16, 16, 3, color_f(0.84f, 1.0f, 0.88f));
+        // Chunky cartoon emerald healing cross + glowing core
+        cv.ink_rounded_rect(26.0f, 13.0f, 12.0f, 38.0f, 4.0f, color_f(0.24f, 0.92f, 0.50f), 2.2f);
+        cv.ink_rounded_rect(13.0f, 26.0f, 38.0f, 12.0f, 4.0f, color_f(0.24f, 0.92f, 0.50f), 2.2f);
+        cv.fill_rounded_rect_aa(28.0f, 15.0f, 8.0f, 34.0f, 3.0f, color_f(0.32f, 0.96f, 0.58f));
+        cv.fill_rounded_rect_aa(15.0f, 28.0f, 34.0f, 8.0f, 3.0f, color_f(0.32f, 0.96f, 0.58f));
+        cv.fill_circle_aa(32.0f, 32.0f, 5.5f, color_f(0.86f, 1.0f, 0.90f));
     } else if (ability_id == "recall_sanctuary") {
-        cv.draw_circle(16, 16, 9, color_f(0.96f, 0.72f, 0.22f));
-        cv.draw_circle(16, 16, 6, color_f(0.18f, 0.62f, 0.92f));
-        cv.draw_circle(16, 16, 3, color_f(0.85f, 0.96f, 1.0f));
+        // Swirling golden-azure sanctuary portal
+        cv.ink_circle(32.0f, 32.0f, 17.5f, color_f(0.98f, 0.74f, 0.22f), 2.4f);
+        cv.fill_circle_aa(32.0f, 32.0f, 13.0f, color_f(0.14f, 0.56f, 0.90f));
+        cv.fill_ring_aa(32.0f, 32.0f, 9.5f, 1.8f, color_f(0.56f, 0.94f, 1.0f));
+        cv.fill_circle_aa(32.0f, 32.0f, 5.0f, color_f(0.92f, 0.98f, 1.0f));
     } else if (ability_id == "attack_target") {
-        cv.draw_line(7, 25, 24, 8, color_f(0.92f, 0.94f, 0.98f));
-        cv.draw_line(8, 25, 25, 8, accent);
-        cv.draw_line(25, 25, 8, 8, color_f(0.92f, 0.94f, 0.98f));
-        cv.draw_line(24, 25, 7, 8, accent);
-        cv.draw_rect(8, 20, 4, 4, color_f(0.86f, 0.68f, 0.28f));
-        cv.draw_rect(20, 20, 4, 4, color_f(0.86f, 0.68f, 0.28f));
-        cv.draw_circle(16, 16, 2, color_f(1.0f, 0.34f, 0.26f));
+        // Crossed cartoon battle swords
+        cv.ink_capsule(14.0f, 50.0f, 48.0f, 16.0f, 2.8f, color_f(0.90f, 0.94f, 0.98f), 2.0f);
+        cv.ink_capsule(50.0f, 50.0f, 16.0f, 16.0f, 2.8f, color_f(0.90f, 0.94f, 0.98f), 2.0f);
+        cv.ink_capsule(15.0f, 40.0f, 24.0f, 49.0f, 2.4f, color_f(0.90f, 0.70f, 0.26f), 1.6f);
+        cv.ink_capsule(49.0f, 40.0f, 40.0f, 49.0f, 2.4f, color_f(0.90f, 0.70f, 0.26f), 1.6f);
+        cv.ink_circle(32.0f, 33.0f, 5.0f, accent, 1.8f);
     } else if (ability_id == "auto_attack") {
-        cv.draw_line(7, 24, 23, 8, color_f(0.68f, 0.48f, 0.26f));
-        cv.draw_line(8, 25, 24, 9, color_f(0.86f, 0.68f, 0.32f));
-        cv.draw_circle(23, 9, 4, accent);
-        cv.draw_circle(23, 9, 2, color_f(0.98f, 0.96f, 0.78f));
-        cv.draw_circle(11, 21, 3, color_f(0.38f, 0.92f, 0.72f));
+        // Glowing golden-cyan mage staff bolt
+        cv.ink_capsule(14.0f, 50.0f, 42.0f, 22.0f, 3.0f, color_f(0.68f, 0.48f, 0.26f), 2.0f);
+        cv.ink_star(46.0f, 18.0f, 10.5f, 4.5f, 4, 0.35f, accent, 1.8f);
+        cv.fill_circle_aa(46.0f, 18.0f, 4.0f, color_f(0.98f, 0.98f, 0.80f));
+        cv.fill_ring_aa(24.0f, 40.0f, 6.0f, 1.6f, color_f(0.38f, 0.94f, 0.74f));
     } else if (ability_id == "curse_weakness") {
-        cv.draw_circle(16, 16, 8, color_f(0.24f, 0.42f, 0.14f));
-        cv.draw_circle(16, 15, 5, accent);
-        cv.draw_line(9, 23, 23, 9, color_f(0.12f, 0.14f, 0.10f));
-        cv.draw_circle(16, 15, 2, color_f(0.94f, 1.0f, 0.66f));
+        // Cursed Hex Sigil + Eye breaking a golden blade (NO skull!)
+        cv.fill_ring_aa(32.0f, 32.0f, 18.5f, 2.4f, color_f(0.76f, 0.34f, 0.98f));
+        cv.ink_circle(32.0f, 32.0f, 12.5f, color_f(0.58f, 0.94f, 0.30f), 2.2f);
+        cv.fill_capsule_aa(32.0f, 23.0f, 32.0f, 41.0f, 2.5f, irr::video::SColor(255, 16, 14, 28));
+        cv.fill_circle_aa(32.0f, 30.0f, 2.2f, color_f(0.96f, 1.0f, 0.74f));
+        cv.ink_capsule(16.0f, 48.0f, 48.0f, 16.0f, 2.2f, color_f(0.94f, 0.32f, 0.96f), 1.5f);
     } else if (ability_id == "corpse_explosion") {
-        for (int k = 0; k < 8; ++k) {
-            const float a = (static_cast<float>(k) / 8.0f) * TAU_F;
-            cv.draw_line(16, 16,
-                         16 + static_cast<int>(std::lround(std::cos(a) * 11.0f)),
-                         16 + static_cast<int>(std::lround(std::sin(a) * 11.0f)), color_f(0.98f, 0.56f, 0.18f));
-        }
-        cv.draw_circle(16, 16, 6, accent);
-        cv.draw_circle(16, 15, 3, color_f(1.0f, 0.92f, 0.68f));
+        // Explosive magma-crimson detonation
+        cv.ink_star(32.0f, 32.0f, 21.0f, 9.5f, 7, 0.1f, color_f(0.98f, 0.56f, 0.16f), 2.0f);
+        cv.ink_circle(32.0f, 32.0f, 10.5f, accent, 1.8f);
+        cv.fill_circle_aa(31.0f, 30.0f, 5.2f, color_f(1.0f, 0.92f, 0.64f));
     } else if (ability_id == "death_grip") {
-        cv.draw_line(6, 20, 14, 15, accent);
-        cv.draw_line(6, 12, 14, 15, accent);
-        cv.draw_rect(14, 11, 11, 9, color_f(0.26f, 0.52f, 0.76f));
-        cv.draw_rect(16, 8, 2, 5, accent);
-        cv.draw_rect(20, 7, 2, 6, accent);
-        cv.draw_rect(24, 9, 2, 5, accent);
+        // Spectral frost-blue claw & pulling chain
+        cv.ink_capsule(12.0f, 42.0f, 28.0f, 32.0f, 2.6f, accent, 1.8f);
+        cv.ink_capsule(12.0f, 22.0f, 28.0f, 32.0f, 2.6f, accent, 1.8f);
+        cv.ink_rounded_rect(28.0f, 23.0f, 18.0f, 18.0f, 5.0f, color_f(0.28f, 0.56f, 0.82f), 2.0f);
+        cv.ink_capsule(33.0f, 24.0f, 36.0f, 14.0f, 2.4f, accent, 1.6f);
+        cv.ink_capsule(40.0f, 24.0f, 45.0f, 15.0f, 2.4f, accent, 1.6f);
+        cv.ink_capsule(46.0f, 29.0f, 52.0f, 23.0f, 2.4f, accent, 1.6f);
     } else if (ability_id == "blood_frenzy") {
-        cv.draw_circle(16, 17, 8, color_f(0.68f, 0.10f, 0.18f));
-        cv.draw_circle(16, 15, 5, accent);
-        cv.draw_line(16, 6, 13, 14, color_f(1.0f, 0.72f, 0.62f));
-        cv.draw_line(16, 6, 19, 14, color_f(1.0f, 0.72f, 0.62f));
+        // Crimson fury droplet & triple berserk slash
+        cv.ink_circle(32.0f, 37.0f, 13.5f, color_f(0.74f, 0.10f, 0.18f), 2.2f);
+        cv.ink_tri(20.0f, 34.0f, 32.0f, 13.0f, 44.0f, 34.0f, accent, 2.0f);
+        cv.fill_circle_aa(32.0f, 36.0f, 7.0f, color_f(1.0f, 0.42f, 0.44f));
+        cv.fill_capsule_aa(22.0f, 44.0f, 42.0f, 24.0f, 2.0f, color_f(1.0f, 0.86f, 0.72f));
     } else {
-        cv.draw_circle(16, 16, 7, accent);
+        cv.ink_circle(32.0f, 32.0f, 14.0f, accent, 2.2f);
     }
 
     irr::video::ITexture* tex = cv.upload(m_driver, key);
@@ -719,61 +929,293 @@ irr::video::ITexture* GameHUD::get_ability_icon(const std::string& ability_id, i
 }
 
 irr::video::ITexture* GameHUD::get_talent_icon(const std::string& talent_id, irr::video::SColor branch_col) {
-    const std::string key = "talent_" + talent_id;
+    const std::string key = "talent_v2_" + talent_id;
     auto it = m_tex_cache.find(key);
     if (it != m_tex_cache.end()) return it->second;
 
-    if (m_driver) {
-        const std::string path = "assets/ui/talents/" + talent_id + ".png";
-        const bool old_mip = m_driver->getTextureCreationFlag(irr::video::ETCF_CREATE_MIP_MAPS);
-        m_driver->setTextureCreationFlag(irr::video::ETCF_CREATE_MIP_MAPS, false);
-        irr::video::ITexture* loaded = m_driver->getTexture(path.c_str());
-        m_driver->setTextureCreationFlag(irr::video::ETCF_CREATE_MIP_MAPS, old_mip);
-        if (loaded) {
-            m_tex_cache[key] = loaded;
-            return loaded;
+    CartoonCanvas cv(64, 64);
+    cv.draw_cartoon_bg(branch_col, 0.06f, 0.09f, 0.16f);
+
+    if (talent_id == "minion_ranks") {
+        // Skeletal warrior helmet + crossed bone blades
+        cv.ink_capsule(14.0f, 48.0f, 50.0f, 16.0f, 2.5f, color_f(0.84f, 0.90f, 0.94f), 1.8f);
+        cv.ink_capsule(50.0f, 48.0f, 14.0f, 16.0f, 2.5f, color_f(0.84f, 0.90f, 0.94f), 1.8f);
+        cv.ink_circle(32.0f, 30.0f, 11.5f, color_f(0.88f, 0.92f, 0.96f), 2.2f);
+        cv.ink_rounded_rect(24.0f, 37.0f, 16.0f, 8.0f, 3.0f, color_f(0.76f, 0.82f, 0.88f), 1.8f);
+        cv.fill_circle_aa(27.5f, 29.0f, 2.6f, branch_col);
+        cv.fill_circle_aa(36.5f, 29.0f, 2.6f, branch_col);
+    } else if (talent_id == "tank_ranks") {
+        // Heavy riveted tower shield + rune
+        cv.ink_rounded_rect(17.0f, 13.0f, 30.0f, 28.0f, 6.0f, color_f(0.32f, 0.44f, 0.58f), 2.2f);
+        cv.ink_tri(17.0f, 37.0f, 47.0f, 37.0f, 32.0f, 53.0f, color_f(0.24f, 0.34f, 0.46f), 2.2f);
+        cv.ink_capsule(32.0f, 19.0f, 32.0f, 43.0f, 2.4f, color_f(0.24f, 0.84f, 0.98f), 1.4f);
+        cv.ink_capsule(22.0f, 28.0f, 42.0f, 28.0f, 2.4f, color_f(0.92f, 0.96f, 1.0f), 1.4f);
+    } else if (talent_id == "crossbow_ranks") {
+        // Heavy repeating crossbow + emerald bolt
+        cv.ink_capsule(14.0f, 45.0f, 46.0f, 19.0f, 3.0f, color_f(0.54f, 0.36f, 0.20f), 2.0f);
+        cv.ink_capsule(21.0f, 14.0f, 49.0f, 44.0f, 2.5f, branch_col, 1.8f);
+        cv.ink_tri(43.0f, 22.0f, 52.0f, 15.0f, 48.0f, 26.0f, color_f(0.42f, 0.98f, 0.68f), 1.6f);
+    } else if (talent_id == "mage_ranks") {
+        // Necro wizard hat + arcane frost orb
+        cv.ink_tri(28.0f, 12.0f, 13.0f, 40.0f, 43.0f, 40.0f, color_f(0.32f, 0.18f, 0.46f), 2.2f);
+        cv.ink_capsule(11.0f, 40.0f, 45.0f, 40.0f, 3.0f, color_f(0.46f, 0.26f, 0.62f), 1.8f);
+        cv.ink_circle(47.0f, 24.0f, 7.5f, color_f(0.75f, 0.54f, 1.0f), 2.0f);
+        cv.fill_circle_aa(45.5f, 22.0f, 2.8f, color_f(0.96f, 0.92f, 1.0f));
+    } else if (talent_id == "unholy_might") {
+        // Heavy spiked war-axe + glowing edge
+        cv.ink_capsule(18.0f, 50.0f, 44.0f, 14.0f, 3.0f, color_f(0.50f, 0.32f, 0.18f), 2.0f);
+        cv.ink_tri(26.0f, 24.0f, 48.0f, 14.0f, 46.0f, 38.0f, color_f(0.72f, 0.80f, 0.88f), 2.2f);
+        cv.ink_tri(22.0f, 20.0f, 38.0f, 13.0f, 32.0f, 30.0f, branch_col, 1.6f);
+    } else if (talent_id == "skeletal_swiftness") {
+        // Winged boot + speed streaks
+        cv.ink_rounded_rect(18.0f, 18.0f, 16.0f, 22.0f, 4.0f, color_f(0.38f, 0.44f, 0.56f), 2.0f);
+        cv.ink_rounded_rect(18.0f, 36.0f, 28.0f, 11.0f, 4.5f, color_f(0.32f, 0.36f, 0.48f), 2.0f);
+        cv.ink_tri(34.0f, 28.0f, 50.0f, 16.0f, 46.0f, 32.0f, branch_col, 1.8f);
+        cv.fill_capsule_aa(12.0f, 24.0f, 20.0f, 24.0f, 1.6f, color_f(0.68f, 0.98f, 0.92f));
+        cv.fill_capsule_aa(10.0f, 32.0f, 19.0f, 32.0f, 1.6f, color_f(0.68f, 0.98f, 0.92f));
+    } else if (talent_id == "curse_weakness") {
+        // Cursed Hex Eye breaking a blade (distinct from skulls!)
+        cv.fill_ring_aa(32.0f, 32.0f, 18.0f, 2.2f, color_f(0.76f, 0.34f, 0.98f));
+        cv.ink_circle(32.0f, 32.0f, 12.0f, color_f(0.60f, 0.96f, 0.30f), 2.2f);
+        cv.fill_capsule_aa(32.0f, 23.0f, 32.0f, 41.0f, 2.4f, irr::video::SColor(255, 16, 14, 28));
+        cv.ink_capsule(16.0f, 48.0f, 48.0f, 16.0f, 2.0f, color_f(0.94f, 0.32f, 0.96f), 1.4f);
+    } else if (talent_id == "grave_resilience") {
+        // Runic tombstone ward with emerald aura
+        cv.fill_ring_aa(32.0f, 34.0f, 19.0f, 2.2f, branch_col);
+        cv.ink_rounded_rect(20.0f, 16.0f, 24.0f, 33.0f, 11.0f, color_f(0.36f, 0.44f, 0.52f), 2.2f);
+        cv.ink_capsule(32.0f, 24.0f, 32.0f, 42.0f, 2.2f, color_f(0.34f, 0.96f, 0.58f), 1.2f);
+        cv.ink_capsule(25.0f, 31.0f, 39.0f, 31.0f, 2.2f, color_f(0.34f, 0.96f, 0.58f), 1.2f);
+    } else if (talent_id == "legion") {
+        // Crowned battle banner + triple halberd arc
+        cv.ink_rounded_rect(18.0f, 20.0f, 28.0f, 30.0f, 5.0f, color_f(0.14f, 0.44f, 0.40f), 2.2f);
+        cv.ink_tri(18.0f, 22.0f, 22.0f, 11.0f, 27.0f, 22.0f, color_f(0.96f, 0.78f, 0.24f), 1.8f);
+        cv.ink_tri(27.0f, 22.0f, 32.0f, 9.0f,  37.0f, 22.0f, color_f(0.96f, 0.78f, 0.24f), 1.8f);
+        cv.ink_tri(37.0f, 22.0f, 42.0f, 11.0f, 46.0f, 22.0f, color_f(0.96f, 0.78f, 0.24f), 1.8f);
+        cv.ink_star(32.0f, 35.0f, 9.5f, 4.2f, 4, 0.0f, branch_col, 1.6f);
+    } else if (talent_id == "skull_mastery") {
+        // Blazing arcane blue skull orb
+        cv.fill_circle_aa(32.0f, 30.0f, 17.5f, irr::video::SColor(100, 42, 188, 255));
+        cv.ink_circle(32.0f, 31.0f, 12.0f, color_f(0.24f, 0.80f, 1.0f), 2.2f);
+        cv.fill_circle_aa(28.0f, 29.0f, 2.8f, color_f(0.06f, 0.20f, 0.42f));
+        cv.fill_circle_aa(36.0f, 29.0f, 2.8f, color_f(0.06f, 0.20f, 0.42f));
+        cv.fill_ring_aa(32.0f, 18.0f, 7.0f, 1.8f, color_f(0.96f, 0.82f, 0.32f));
+    } else if (talent_id == "mana_well") {
+        // Overflowing sapphire mana chalice
+        cv.ink_tri(18.0f, 18.0f, 46.0f, 18.0f, 32.0f, 40.0f, color_f(0.24f, 0.62f, 0.98f), 2.2f);
+        cv.ink_rounded_rect(28.0f, 38.0f, 8.0f, 11.0f, 2.0f, color_f(0.88f, 0.70f, 0.28f), 1.8f);
+        cv.ink_rounded_rect(21.0f, 47.0f, 22.0f, 5.0f, 2.0f, color_f(0.88f, 0.70f, 0.28f), 1.8f);
+        cv.fill_circle_aa(32.0f, 17.0f, 6.0f, color_f(0.68f, 0.94f, 1.0f));
+    } else if (talent_id == "dark_crit") {
+        // Jagged diamond crit starburst
+        cv.ink_star(32.0f, 32.0f, 20.0f, 7.5f, 4, 0.78f, color_f(0.24f, 0.82f, 1.0f), 2.0f);
+        cv.ink_star(32.0f, 32.0f, 12.0f, 5.0f, 4, 0.0f, color_f(0.94f, 0.98f, 1.0f), 1.6f);
+    } else if (talent_id == "bone_nova_power") {
+        // Bone crystal ring explosion
+        cv.ink_star(32.0f, 32.0f, 21.0f, 9.5f, 8, 0.2f, color_f(0.58f, 0.62f, 0.99f), 2.0f);
+        cv.ink_circle(32.0f, 32.0f, 7.5f, color_f(0.90f, 0.94f, 1.0f), 1.8f);
+    } else if (talent_id == "arcane_imbue") {
+        // Glowing runed staff crest
+        cv.ink_capsule(14.0f, 50.0f, 44.0f, 20.0f, 3.0f, color_f(0.58f, 0.36f, 0.20f), 2.0f);
+        cv.fill_ring_aa(44.0f, 20.0f, 11.0f, 2.2f, color_f(0.32f, 0.88f, 1.0f));
+        cv.ink_circle(44.0f, 20.0f, 6.5f, color_f(0.86f, 0.98f, 1.0f), 1.8f);
+    } else if (talent_id == "mana_efficiency") {
+        // Glowing cyan hourglass
+        cv.ink_tri(18.0f, 15.0f, 46.0f, 15.0f, 32.0f, 32.0f, color_f(0.24f, 0.78f, 0.98f), 2.0f);
+        cv.ink_tri(32.0f, 32.0f, 18.0f, 49.0f, 46.0f, 49.0f, color_f(0.24f, 0.78f, 0.98f), 2.0f);
+        cv.ink_rounded_rect(16.0f, 12.0f, 32.0f, 5.0f, 2.0f, color_f(0.90f, 0.72f, 0.28f), 1.8f);
+        cv.ink_rounded_rect(16.0f, 47.0f, 32.0f, 5.0f, 2.0f, color_f(0.90f, 0.72f, 0.28f), 1.8f);
+    } else if (talent_id == "corpse_explosion") {
+        // Magma crimson AoE detonation
+        cv.ink_star(32.0f, 32.0f, 21.0f, 9.5f, 7, 0.1f, color_f(0.98f, 0.56f, 0.16f), 2.0f);
+        cv.ink_circle(32.0f, 32.0f, 10.0f, color_f(0.96f, 0.30f, 0.24f), 1.8f);
+        cv.fill_circle_aa(32.0f, 31.0f, 4.5f, color_f(1.0f, 0.92f, 0.66f));
+    } else if (talent_id == "soul_conduit") {
+        // Twin swirling soul wisps feeding a bright prism
+        cv.fill_ring_aa(32.0f, 32.0f, 16.5f, 2.4f, color_f(0.32f, 0.88f, 1.0f));
+        cv.ink_circle(19.0f, 24.0f, 5.5f, color_f(0.56f, 0.96f, 1.0f), 1.6f);
+        cv.ink_circle(45.0f, 40.0f, 5.5f, color_f(0.56f, 0.96f, 1.0f), 1.6f);
+        cv.ink_star(32.0f, 32.0f, 10.0f, 4.5f, 4, 0.0f, color_f(0.94f, 0.98f, 1.0f), 1.8f);
+    } else if (talent_id == "frost_nova_skull") {
+        // Giant 6-point frozen ice snowflake crystal
+        cv.ink_star(32.0f, 32.0f, 21.0f, 7.5f, 6, 0.0f, color_f(0.34f, 0.88f, 1.0f), 2.0f);
+        cv.ink_circle(32.0f, 32.0f, 7.0f, color_f(0.88f, 0.98f, 1.0f), 1.6f);
+    } else if (talent_id == "bone_armor") {
+        // Ribcage bone chestplate over crimson core
+        cv.ink_rounded_rect(17.0f, 16.0f, 30.0f, 32.0f, 7.0f, color_f(0.46f, 0.14f, 0.20f), 2.2f);
+        cv.ink_capsule(32.0f, 18.0f, 32.0f, 46.0f, 2.5f, color_f(0.90f, 0.92f, 0.95f), 1.4f);
+        for (float ry : {23.0f, 31.0f, 39.0f}) {
+            cv.ink_capsule(20.0f, ry, 44.0f, ry, 2.2f, color_f(0.92f, 0.94f, 0.96f), 1.2f);
         }
+    } else if (talent_id == "bone_shield") {
+        // Triple bone barrier shield
+        cv.ink_circle(32.0f, 32.0f, 17.5f, color_f(0.44f, 0.50f, 0.62f), 2.4f);
+        cv.fill_circle_aa(32.0f, 32.0f, 12.0f, color_f(0.20f, 0.12f, 0.18f));
+        cv.ink_rounded_rect(21.0f, 24.0f, 22.0f, 5.0f, 2.5f, color_f(0.92f, 0.95f, 0.98f), 1.5f);
+        cv.ink_rounded_rect(21.0f, 34.0f, 22.0f, 5.0f, 2.5f, color_f(0.92f, 0.95f, 0.98f), 1.5f);
+        cv.ink_circle(32.0f, 31.5f, 4.5f, branch_col, 1.6f);
+    } else if (talent_id == "soul_harvest") {
+        // Curved reaper scythe + glowing soul orb
+        cv.ink_capsule(18.0f, 50.0f, 44.0f, 16.0f, 2.8f, color_f(0.54f, 0.36f, 0.22f), 2.0f);
+        cv.ink_tri(18.0f, 16.0f, 48.0f, 14.0f, 32.0f, 28.0f, color_f(0.76f, 0.86f, 0.94f), 2.0f);
+        cv.ink_circle(24.0f, 38.0f, 7.0f, color_f(0.32f, 0.94f, 0.64f), 1.8f);
+    } else if (talent_id == "heal_mastery") {
+        // Emerald-crimson life heart + rune plus
+        cv.ink_circle(24.0f, 26.0f, 10.0f, color_f(0.28f, 0.90f, 0.52f), 2.0f);
+        cv.ink_circle(40.0f, 26.0f, 10.0f, color_f(0.28f, 0.90f, 0.52f), 2.0f);
+        cv.ink_tri(14.5f, 30.0f, 49.5f, 30.0f, 32.0f, 49.0f, color_f(0.28f, 0.90f, 0.52f), 2.0f);
+        cv.fill_capsule_aa(32.0f, 25.0f, 32.0f, 39.0f, 2.2f, color_f(0.94f, 1.0f, 0.94f));
+        cv.fill_capsule_aa(25.0f, 32.0f, 39.0f, 32.0f, 2.2f, color_f(0.94f, 1.0f, 0.94f));
+    } else if (talent_id == "death_grip") {
+        // Spectral frost-crimson claw + chains
+        cv.ink_capsule(12.0f, 42.0f, 28.0f, 32.0f, 2.6f, color_f(0.42f, 0.82f, 0.98f), 1.8f);
+        cv.ink_rounded_rect(28.0f, 23.0f, 18.0f, 18.0f, 5.0f, color_f(0.30f, 0.56f, 0.82f), 2.0f);
+        cv.ink_capsule(33.0f, 24.0f, 37.0f, 14.0f, 2.4f, color_f(0.48f, 0.86f, 1.0f), 1.6f);
+        cv.ink_capsule(41.0f, 24.0f, 46.0f, 15.0f, 2.4f, color_f(0.48f, 0.86f, 1.0f), 1.6f);
+    } else if (talent_id == "crimson_fortitude") {
+        // Ruby core ringed by spikes
+        cv.ink_star(32.0f, 32.0f, 20.0f, 10.0f, 6, 0.25f, color_f(0.84f, 0.86f, 0.90f), 1.8f);
+        cv.ink_circle(32.0f, 32.0f, 10.5f, color_f(0.92f, 0.20f, 0.28f), 2.0f);
+        cv.fill_circle_aa(29.0f, 29.0f, 3.6f, color_f(1.0f, 0.72f, 0.74f));
+    } else if (talent_id == "minion_vampirism") {
+        // Crimson wings + ruby blood drop
+        cv.ink_tri(32.0f, 34.0f, 11.0f, 17.0f, 15.0f, 40.0f, color_f(0.68f, 0.14f, 0.22f), 2.0f);
+        cv.ink_tri(32.0f, 34.0f, 53.0f, 17.0f, 49.0f, 40.0f, color_f(0.68f, 0.14f, 0.22f), 2.0f);
+        cv.ink_circle(32.0f, 38.0f, 8.5f, color_f(0.94f, 0.20f, 0.30f), 2.0f);
+        cv.ink_tri(24.0f, 36.0f, 32.0f, 18.0f, 40.0f, 36.0f, color_f(0.94f, 0.20f, 0.30f), 1.8f);
+    } else if (talent_id == "blood_frenzy") {
+        // Triple berserk claw slashes
+        cv.ink_capsule(14.0f, 46.0f, 34.0f, 16.0f, 2.8f, color_f(0.98f, 0.28f, 0.34f), 1.8f);
+        cv.ink_capsule(24.0f, 49.0f, 44.0f, 19.0f, 2.8f, color_f(0.98f, 0.42f, 0.36f), 1.8f);
+        cv.ink_capsule(34.0f, 50.0f, 52.0f, 24.0f, 2.8f, color_f(0.98f, 0.28f, 0.34f), 1.8f);
+    } else if (talent_id == "dark_pact") {
+        // Horned Archlich crown over ruby seal
+        cv.ink_circle(32.0f, 36.0f, 12.5f, color_f(0.84f, 0.16f, 0.28f), 2.2f);
+        cv.ink_tri(16.0f, 28.0f, 20.0f, 12.0f, 28.0f, 25.0f, color_f(0.92f, 0.72f, 0.28f), 2.0f);
+        cv.ink_tri(27.0f, 25.0f, 32.0f, 10.0f, 37.0f, 25.0f, color_f(0.98f, 0.82f, 0.34f), 2.0f);
+        cv.ink_tri(36.0f, 25.0f, 44.0f, 12.0f, 48.0f, 28.0f, color_f(0.92f, 0.72f, 0.28f), 2.0f);
+        cv.fill_circle_aa(32.0f, 36.0f, 5.2f, color_f(1.0f, 0.76f, 0.76f));
+    } else {
+        cv.ink_star(32.0f, 32.0f, 15.0f, 6.5f, 5, 0.0f, branch_col, 2.0f);
     }
 
-    PixelCanvas32 cv(32, 32, color_f(0.07f, 0.09f, 0.14f, 1.0f));
-    cv.draw_bg_vignette(branch_col);
-    cv.draw_circle(16, 16, 7, branch_col);
     irr::video::ITexture* tex = cv.upload(m_driver, key);
     m_tex_cache[key] = tex;
     return tex;
 }
 
 void GameHUD::draw_panel(const irr::core::recti& r, irr::video::SColor bg, irr::video::SColor border, int border_w) {
-    if (!m_driver) return;
-    // Soft outer drop shadow
-    m_driver->draw2DRectangle(
-        irr::video::SColor(135, 0, 0, 0),
-        irr::core::recti(r.UpperLeftCorner.X + 2, r.UpperLeftCorner.Y + 2, r.LowerRightCorner.X + 3, r.LowerRightCorner.Y + 3)
-    );
-    m_driver->draw2DRectangle(bg, r);
-    for (int i = 0; i < border_w; ++i) {
-        irr::core::recti b(r.UpperLeftCorner.X + i, r.UpperLeftCorner.Y + i,
-                           r.LowerRightCorner.X - i, r.LowerRightCorner.Y - i);
-        m_driver->draw2DRectangleOutline(b, (i == 0) ? border : darken_col(border, 0.35f));
+    if (!m_driver || r.getWidth() <= 0 || r.getHeight() <= 0) return;
+    const int w = r.getWidth();
+    const int h = r.getHeight();
+    const int x0 = r.UpperLeftCorner.X;
+    const int y0 = r.UpperLeftCorner.Y;
+    const int x1 = r.LowerRightCorner.X;
+    const int y1 = r.LowerRightCorner.Y;
+
+    auto draw_rounded_rect = [&](int rx0, int ry0, int rx1, int ry1, int rad, irr::video::SColor c_top, irr::video::SColor c_bot) {
+        const int rw = rx1 - rx0, rh = ry1 - ry0;
+        if (rw <= 0 || rh <= 0) return;
+        const int cr = std::min(rad, std::min(rw, rh) / 2);
+        if (cr <= 1) {
+            m_driver->draw2DRectangle(irr::core::recti(rx0, ry0, rx1, ry1), c_top, c_top, c_bot, c_bot);
+            return;
+        }
+        const int mid_y0 = ry0 + cr;
+        const int mid_y1 = ry1 - cr;
+        if (mid_y1 > mid_y0) {
+            const float f0 = static_cast<float>(cr) / static_cast<float>(rh);
+            const float f1 = static_cast<float>(rh - cr) / static_cast<float>(rh);
+            const irr::video::SColor cm0 = lerp_color(c_top, c_bot, f0);
+            const irr::video::SColor cm1 = lerp_color(c_top, c_bot, f1);
+            m_driver->draw2DRectangle(irr::core::recti(rx0, mid_y0, rx1, mid_y1), cm0, cm0, cm1, cm1);
+        }
+        for (int dy = 0; dy < cr; ++dy) {
+            const float dyf = static_cast<float>(cr - dy) - 0.5f;
+            const int inset = cr - static_cast<int>(std::floor(std::sqrt(std::max(0.0f, static_cast<float>(cr * cr) - dyf * dyf))));
+            const float ft = static_cast<float>(dy) / static_cast<float>(std::max(1, rh));
+            const float fb = static_cast<float>(rh - 1 - dy) / static_cast<float>(std::max(1, rh));
+            const irr::video::SColor ct = lerp_color(c_top, c_bot, ft);
+            const irr::video::SColor cb = lerp_color(c_top, c_bot, fb);
+            if (rx1 - inset > rx0 + inset) {
+                m_driver->draw2DRectangle(ct, irr::core::recti(rx0 + inset, ry0 + dy, rx1 - inset, ry0 + dy + 1));
+                m_driver->draw2DRectangle(cb, irr::core::recti(rx0 + inset, ry1 - 1 - dy, rx1 - inset, ry1 - dy));
+            }
+        }
+    };
+
+    if (w < 14 || h < 14) {
+        if (bg.getAlpha() > 0) m_driver->draw2DRectangle(bg, r);
+        for (int i = 0; i < border_w; ++i) {
+            m_driver->draw2DRectangleOutline(irr::core::recti(x0 + i, y0 + i, x1 - i, y1 - i),
+                                             (i == 0) ? border : darken_col(border, 0.35f));
+        }
+        return;
+    }
+
+    const int rad = std::min(6, std::min(w, h) / 3);
+    // Soft cartoon drop shadow
+    draw_rounded_rect(x0 + 2, y0 + 2, x1 + 3, y1 + 3, rad,
+                      irr::video::SColor(135, 6, 8, 14), irr::video::SColor(135, 6, 8, 14));
+
+    if (bg.getAlpha() > 0) {
+        // Thick comic ink frame + inner colored rim + cel-shaded fill
+        const irr::video::SColor ink_col(std::min<irr::u32>(255, bg.getAlpha() + 35), 14, 16, 26);
+        if (border_w > 0 && border.getAlpha() > 0) {
+            draw_rounded_rect(x0, y0, x1, y1, rad, ink_col, ink_col);
+            draw_rounded_rect(x0 + 1, y0 + 1, x1 - 1, y1 - 1, std::max(1, rad - 1),
+                              lighten_col(border, 0.14f), darken_col(border, 0.24f));
+            const int ins = border_w + 1;
+            draw_rounded_rect(x0 + ins, y0 + ins, x1 - ins, y1 - ins, std::max(1, rad - ins),
+                              lighten_col(bg, 0.08f), darken_col(bg, 0.14f));
+            if (w > 24 && h > 18) {
+                m_driver->draw2DRectangle(irr::video::SColor(48, 255, 255, 255),
+                                          irr::core::recti(x0 + rad + 2, y0 + ins, x1 - rad - 2, y0 + ins + 1));
+            }
+        } else {
+            draw_rounded_rect(x0, y0, x1, y1, rad, lighten_col(bg, 0.08f), darken_col(bg, 0.14f));
+        }
+    } else if (border_w > 0 && border.getAlpha() > 0) {
+        for (int i = 0; i < border_w; ++i) {
+            m_driver->draw2DRectangleOutline(irr::core::recti(x0 + i, y0 + i, x1 - i, y1 - i),
+                                             (i == 0) ? border : darken_col(border, 0.30f));
+        }
     }
 }
 
 void GameHUD::draw_bar(const irr::core::recti& r, float frac, irr::video::SColor fill, irr::video::SColor bg, irr::video::SColor border,
                        const std::string& label, irr::gui::IGUIFont* font) {
-    if (!m_driver) return;
+    if (!m_driver || r.getWidth() <= 0 || r.getHeight() <= 0) return;
+    const int x0 = r.UpperLeftCorner.X, y0 = r.UpperLeftCorner.Y;
+    const int x1 = r.LowerRightCorner.X, y1 = r.LowerRightCorner.Y;
+    // Outer ink outline + colored rim + recessed track
+    m_driver->draw2DRectangle(irr::video::SColor(245, 14, 16, 26), irr::core::recti(x0 - 1, y0 - 1, x1 + 1, y1 + 1));
     m_driver->draw2DRectangle(bg, r);
     const int inner_w = std::max(0, r.getWidth() - 2);
     const int fill_w = static_cast<int>(std::lround(static_cast<float>(inner_w) * clampf(frac, 0.0f, 1.0f)));
     if (fill_w > 0 && r.getHeight() > 2) {
-        const irr::core::recti fr(r.UpperLeftCorner.X + 1, r.UpperLeftCorner.Y + 1,
-                                  r.UpperLeftCorner.X + 1 + fill_w, r.LowerRightCorner.Y - 1);
-        m_driver->draw2DRectangle(fr, lighten_col(fill, 0.16f), lighten_col(fill, 0.16f),
-                                  darken_col(fill, 0.20f), darken_col(fill, 0.20f));
+        const irr::core::recti fr(x0 + 1, y0 + 1, x0 + 1 + fill_w, y1 - 1);
+        m_driver->draw2DRectangle(fr, lighten_col(fill, 0.20f), lighten_col(fill, 0.20f),
+                                  darken_col(fill, 0.22f), darken_col(fill, 0.22f));
+        if (r.getHeight() >= 8 && fill_w >= 4) {
+            m_driver->draw2DRectangle(irr::video::SColor(78, 255, 255, 255),
+                                      irr::core::recti(x0 + 2, y0 + 2, x0 + fill_w, y0 + 3));
+        }
     }
     m_driver->draw2DRectangleOutline(r, border);
     if (!label.empty() && font) {
-        draw_text(font, label, r, irr::video::SColor(255, 246, 250, 248), true, true, true);
+        draw_text(font, label, r, irr::video::SColor(255, 248, 250, 250), true, true, true);
     }
+}
+
+void GameHUD::draw_slider(const irr::core::recti& r, float frac, irr::video::SColor fill) {
+    if (!m_driver || r.getWidth() <= 8) return;
+    const float cl = clampf(frac, 0.0f, 1.0f);
+    draw_bar(r, cl, fill, color_f(0.05f, 0.07f, 0.11f, 0.96f), color_f(0.42f, 0.48f, 0.60f), "", nullptr);
+    const int kx = r.UpperLeftCorner.X + static_cast<int>(std::lround(static_cast<float>(r.getWidth()) * cl));
+    const int ky = (r.UpperLeftCorner.Y + r.LowerRightCorner.Y) / 2;
+    draw_circle_filled(kx, ky, 9, irr::video::SColor(255, 14, 16, 26));
+    draw_circle_filled(kx, ky, 7, lighten_col(fill, 0.25f));
+    draw_circle_filled(kx - 2, ky - 2, 2, irr::video::SColor(220, 255, 255, 255));
 }
 
 void GameHUD::draw_text(irr::gui::IGUIFont* font, const std::string& utf8, const irr::core::recti& r, irr::video::SColor col,
@@ -832,19 +1274,19 @@ bool GameHUD::make_button(const irr::core::recti& r, const std::string& text, ir
                           std::function<void()> on_click, irr::gui::IGUIFont* font, bool disabled,
                           irr::video::SColor bg_override) {
     const bool hovered = !disabled && pt_in_rect(m_mouse_x, m_mouse_y, r);
-    irr::video::SColor bg = (bg_override.getAlpha() > 0) ? bg_override : color_f(0.08f, 0.11f, 0.17f, 0.94f);
+    irr::video::SColor bg = (bg_override.getAlpha() > 0) ? bg_override : color_f(0.10f, 0.14f, 0.22f, 0.96f);
     irr::video::SColor bd = accent;
     if (disabled) {
-        bg = color_f(0.05f, 0.06f, 0.09f, 0.72f);
-        bd = color_f(0.25f, 0.28f, 0.34f, 0.9f);
+        bg = color_f(0.05f, 0.06f, 0.10f, 0.76f);
+        bd = color_f(0.28f, 0.31f, 0.38f, 0.90f);
     } else if (hovered) {
-        bg = lighten_col(bg, 0.14f);
-        bd = lighten_col(accent, 0.25f);
+        bg = lighten_col(bg, 0.16f);
+        bd = lighten_col(accent, 0.28f);
     }
     draw_panel(r, bg, bd, 2);
 
     irr::gui::IGUIFont* f = font ? font : m_font_11;
-    const irr::video::SColor tc = disabled ? color_f(0.45f, 0.48f, 0.54f, 1.0f) : color_f(0.95f, 0.92f, 0.80f, 1.0f);
+    const irr::video::SColor tc = disabled ? color_f(0.46f, 0.50f, 0.56f, 1.0f) : color_f(0.98f, 0.95f, 0.84f, 1.0f);
     auto lines = split_lines(text);
     if (lines.size() <= 1) {
         draw_text(f, text, r, tc, true, true, true);
@@ -982,6 +1424,22 @@ void GameHUD::render_world_nameplates(int sw, int sh) {
 
         const irr::core::position2di sp = coll->getScreenCoordinatesFrom3DPosition(head_pos, cam);
         if (sp.X < -100 || sp.X > sw + 100 || sp.Y < 16 || sp.Y > sh - 40) continue;
+
+        if (e.curse_timer > 0.0f) {
+            const float pulse = 0.5f + 0.5f * std::sin(m_ui_time * 5.2f);
+            const int icon_sz = 26;
+            const int cx = sp.X;
+            const int cy = std::max(18, sp.Y - 36);
+            draw_circle_filled(cx, cy, 15, color_f(0.46f, 0.14f, 0.68f, 0.36f + 0.24f * pulse));
+            draw_circle_outline(cx, cy, 15, color_f(0.64f, 0.96f, 0.28f, 0.72f + 0.24f * pulse), 20);
+            draw_icon(get_ability_icon("curse_debuff_world", color_f(0.64f, 0.96f, 0.28f)),
+                      make_rect(cx - icon_sz / 2, cy - icon_sz / 2, icon_sz, icon_sz));
+            char cbuf[16];
+            snprintf(cbuf, sizeof(cbuf), "%dс", std::max(1, static_cast<int>(std::ceil(e.curse_timer))));
+            const irr::core::recti tbadge(cx + 12, cy - 7, cx + 38, cy + 7);
+            draw_panel(tbadge, color_f(0.10f, 0.04f, 0.14f, 0.92f), color_f(0.62f, 0.94f, 0.28f), 1);
+            draw_text(m_font_11, cbuf, tbadge, color_f(0.86f, 1.0f, 0.62f), true, true);
+        }
 
         const bool is_sel = (sel && sel->id == e.id);
         char lbl[96];
@@ -1274,7 +1732,8 @@ void GameHUD::render_minimap(int sw, int) {
     const int rrad = radar_sz / 2;
     draw_circle_filled(rcx, rcy, rrad + 4, color_f(0.04f, 0.05f, 0.09f, 0.94f));
     render_radar_contents(radar_box, false, m_minimap_zoom);
-    m_blocking_rects.push_back(make_rect(radar_x - 4, radar_y - 4, radar_sz + 8, radar_sz + 8));
+    draw_icon(get_minimap_bezel_texture(), make_rect(radar_x - 6, radar_y - 6, radar_sz + 12, radar_sz + 12));
+    m_blocking_rects.push_back(make_rect(radar_x - 6, radar_y - 6, radar_sz + 12, radar_sz + 12));
 
     // Cardinal compass badges around circular frame
     auto draw_compass = [&](int bx, int by, const char* lbl, irr::video::SColor col) {
@@ -1541,53 +2000,88 @@ void GameHUD::render_chat_log(int, int sh) {
     }
 }
 
+irr::core::recti GameHUD::get_action_slot_rect(int slot_idx, int sw, int sh) const {
+    const int slot_w = 42, slot_h = 42, gap_x = 4;
+    const int bar_inner_w = ACTION_BAR_COLS * slot_w + (ACTION_BAR_COLS - 1) * gap_x;
+    const int total_w = bar_inner_w + 16;
+    const int bar_x = sw / 2 - total_w / 2;
+    const int col = slot_idx % ACTION_BAR_COLS;
+    const int row = slot_idx / ACTION_BAR_COLS; // 0 = lower row, 1 = upper row
+    const int sx = bar_x + 8 + col * (slot_w + gap_x);
+    const int sy = (row == 0) ? (sh - 74) : (sh - 120);
+    return make_rect(sx, sy, slot_w, slot_h);
+}
+
 void GameHUD::render_action_bar(int sw, int sh) {
-    const int slot_w = 38, slot_h = 40, gap = 3;
-    const int bar_inner_w = ACTION_BAR_SLOTS * slot_w + (ACTION_BAR_SLOTS - 1) * gap;
+    const int slot_w = 42, slot_h = 42, gap_x = 4;
+    const int bar_inner_w = ACTION_BAR_COLS * slot_w + (ACTION_BAR_COLS - 1) * gap_x;
     const int total_w = bar_inner_w + 16;
     const int cx = sw / 2;
     const int bar_x = cx - total_w / 2;
-    const int bar_y = sh - 78;
 
-    // Gargoyle Endcaps
-    draw_icon(get_endcap_texture(false), make_rect(bar_x - 30, bar_y - 2, 32, 50));
-    draw_icon(get_endcap_texture(true), make_rect(bar_x + total_w - 2, bar_y - 2, 32, 50));
+    // Cartoon Gargoyle Endcaps framing the 2-row action bar
+    draw_icon(get_endcap_texture(false), make_rect(bar_x - 38, sh - 128, 40, 104));
+    draw_icon(get_endcap_texture(true), make_rect(bar_x + total_w - 2, sh - 128, 40, 104));
 
-    const irr::core::recti bar_panel(bar_x, bar_y, bar_x + total_w, bar_y + 48);
-    draw_panel(bar_panel, color_f(0.055f, 0.065f, 0.095f, 0.96f), color_f(0.58f, 0.48f, 0.30f), 2);
+    const irr::core::recti bar_panel(bar_x, sh - 127, bar_x + total_w, sh - 25);
+    draw_panel(bar_panel, color_f(0.055f, 0.068f, 0.105f, 0.96f), color_f(0.68f, 0.56f, 0.30f), 2);
     m_blocking_rects.push_back(bar_panel);
 
     const auto& defs = action_defs();
 
     for (int i = 0; i < ACTION_BAR_SLOTS; ++i) {
-        const std::string& ab_id = m_slot_abilities[static_cast<size_t>(i)];
-        auto it = defs.find(ab_id);
-        if (it == defs.end()) continue;
-        const ActionAbilityDef& def = it->second;
-
-        const int sx = bar_x + 8 + i * (slot_w + gap);
-        const int sy = bar_y + 4;
-        const irr::core::recti sr(sx, sy, sx + slot_w, sy + slot_h);
+        const irr::core::recti sr = get_action_slot_rect(i, sw, sh);
+        const int sx = sr.UpperLeftCorner.X;
+        const int sy = sr.UpperLeftCorner.Y;
         const bool hov = pt_in_rect(m_mouse_x, m_mouse_y, sr);
+        const std::string& ab_id = m_slot_abilities[static_cast<size_t>(i)];
+        auto it = ab_id.empty() ? defs.end() : defs.find(ab_id);
+
+        if (it == defs.end()) {
+            const bool drag_hover = hov && (m_drag_active || !m_drag_ability.empty() || m_drag_slot >= 0);
+            const irr::video::SColor bd = drag_hover ? color_f(0.32f, 0.94f, 0.62f)
+                                                     : (hov ? color_f(0.56f, 0.62f, 0.74f) : color_f(0.28f, 0.32f, 0.42f));
+            draw_panel(sr, color_f(0.04f, 0.055f, 0.095f, 0.90f), bd, 2);
+            draw_text(m_font_11, key_short(m_keybinds.bar_keys[static_cast<size_t>(i)]),
+                      make_rect(sx + 4, sy + 3, 30, 14), color_f(0.62f, 0.68f, 0.78f));
+            draw_text(m_font_14, "+", sr, color_f(0.30f, 0.36f, 0.48f), true, true, false);
+            m_click_zones.push_back(ClickZone{
+                sr,
+                nullptr,
+                nullptr,
+                [this]() {
+                    m_tooltip = TooltipData{};
+                    m_tooltip.visible = true;
+                    m_tooltip.border_col = color_f(0.42f, 0.52f, 0.68f);
+                    m_tooltip.title_col = color_f(0.86f, 0.90f, 0.96f);
+                    m_tooltip.title = "Свободная ячейка";
+                    m_tooltip.sub = "Быстрая панель (2 ряда)";
+                    m_tooltip.stats = "Перетащите сюда умение из Книги [" + key_short(m_keybinds.spellbook_win) + "] или поменяйте слоты местами.";
+                }
+            });
+            continue;
+        }
+
+        const ActionAbilityDef& def = it->second;
         const bool is_active_toggle =
             (ab_id == "auto_attack" && m_world->is_auto_attack_enabled()) ||
             (ab_id == "bone_shield" && m_world->is_bone_shield_active()) ||
             (ab_id == "blood_frenzy" && m_world->get_blood_frenzy_timer() > 0.0f);
         const irr::video::SColor border_c = is_active_toggle
             ? color_f(0.32f, 0.96f, 0.54f)
-            : (hov ? lighten_col(def.color, 0.25f) : darken_col(def.color, 0.25f));
+            : (hov ? lighten_col(def.color, 0.25f) : darken_col(def.color, 0.18f));
         draw_panel(sr, color_f(0.07f, 0.10f, 0.16f, 0.95f), border_c, 2);
 
-        draw_icon(get_ability_icon(ab_id, def.color), make_rect(sx + 4, sy + 4, slot_w - 8, slot_h - 8));
+        draw_icon(get_ability_icon(ab_id, def.color), make_rect(sx + 3, sy + 3, slot_w - 6, slot_h - 6));
         m_driver->draw2DRectangle(is_active_toggle ? color_f(0.32f, 0.96f, 0.54f) : def.color, make_rect(sx + 2, sy + 2, slot_w - 4, 3));
 
         // Keybind top-left & cost top-right
         draw_text(m_font_11, key_short(m_keybinds.bar_keys[static_cast<size_t>(i)]),
                   make_rect(sx + 4, sy + 3, 28, 14), color_f(0.99f, 0.90f, 0.56f));
         if (def.cost != "0") {
-            draw_text(m_font_11, def.cost, make_rect(sx + 24, sy + 3, slot_w - 28, 14), color_f(0.38f, 0.80f, 1.0f), true, false);
+            draw_text(m_font_11, def.cost, make_rect(sx + 24, sy + 3, slot_w - 27, 14), color_f(0.38f, 0.80f, 1.0f), true, false);
         }
-        draw_text(m_font_11, def.short_name, make_rect(sx + 2, sy + slot_h - 15, slot_w - 4, 14), color_f(0.92f, 0.94f, 0.98f), true, true);
+        draw_text(m_font_11, def.short_name, make_rect(sx + 2, sy + slot_h - 15, slot_w - 4, 14), color_f(0.94f, 0.96f, 0.99f), true, true);
 
         const bool locked = !m_world->is_ability_unlocked(ab_id);
 
@@ -1611,8 +2105,8 @@ void GameHUD::render_action_bar(int sw, int sh) {
         });
     }
 
-    // Purple XP bar beneath action bar
-    const irr::core::recti xp_rect(cx - 230, sh - 22, cx + 230, sh - 10);
+    // Purple XP bar beneath double action bar
+    const irr::core::recti xp_rect(cx - 246, sh - 21, cx + 246, sh - 9);
     m_blocking_rects.push_back(xp_rect);
     if (m_world->get_level() >= m_world->get_max_level()) {
         char xb[64];
@@ -2238,9 +2732,9 @@ void GameHUD::render_modal_talents(int sw, int sh) {
 }
 
 void GameHUD::render_modal_spellbook(int sw, int sh) {
-    const int w = 780, h = 492;
+    const int w = 780, h = 472;
     const int x0 = (sw - w) / 2;
-    const int y0 = std::max(10, (sh - 94 - h) / 2);
+    const int y0 = std::max(8, (sh - 134 - h) / 2);
     const irr::core::recti win(x0, y0, x0 + w, y0 + h);
     draw_panel(win, color_f(0.048f, 0.060f, 0.098f, 0.97f), color_f(0.68f, 0.46f, 0.96f), 2);
     m_blocking_rects.push_back(win);
@@ -2256,7 +2750,7 @@ void GameHUD::render_modal_spellbook(int sw, int sh) {
 
     const auto& defs = action_defs();
     const auto& order = spellbook_order();
-    const int cw = 368, ch = 50;
+    const int cw = 368, ch = 47;
 
     for (size_t i = 0; i < order.size(); ++i) {
         const std::string& ab_id = order[i];
@@ -2267,7 +2761,7 @@ void GameHUD::render_modal_spellbook(int sw, int sh) {
         const int col = static_cast<int>(i % 2);
         const int row = static_cast<int>(i / 2);
         const int cx = body.UpperLeftCorner.X + 8 + col * (cw + 8);
-        const int cy = body.UpperLeftCorner.Y + 8 + row * (ch + 3);
+        const int cy = body.UpperLeftCorner.Y + 6 + row * (ch + 3);
         const irr::core::recti card(cx, cy, cx + cw, cy + ch);
 
         const bool unlocked = m_world->is_ability_unlocked(ab_id);
@@ -2643,9 +3137,9 @@ void GameHUD::apply_display_mode(int width, int height, bool fullscreen) {
 }
 
 void GameHUD::render_modal_settings(int sw, int sh) {
-    const int w = 660, h = 510;
+    const int w = 780, h = 540;
     const int x0 = (sw - w) / 2;
-    const int y0 = (sh - h) / 2;
+    const int y0 = std::max(8, (sh - h) / 2);
     const irr::core::recti win(x0, y0, x0 + w, y0 + h);
     draw_panel(win, color_f(0.05f, 0.07f, 0.12f, 0.97f), color_f(0.55f, 0.64f, 0.78f), 2);
     m_blocking_rects.push_back(win);
@@ -2657,7 +3151,7 @@ void GameHUD::render_modal_settings(int sw, int sh) {
     const char* tabs[5] = {"Графика", "Звук", "Клавиши", "3D модели", "Админ"};
     for (int t = 0; t < 5; ++t) {
         const bool sel = (m_settings_tab == t);
-        make_button(make_rect(x0 + 16 + t * 126, y0 + 50, 120, 30), tabs[t],
+        make_button(make_rect(x0 + 16 + t * 150, y0 + 50, 144, 30), tabs[t],
                     sel ? color_f(0.86f, 0.68f, 0.26f) : color_f(0.36f, 0.42f, 0.50f),
                     [this, t]() { m_settings_tab = t; }, m_font_11, false,
                     sel ? color_f(0.16f, 0.14f, 0.08f, 0.98f) : color_f(0.08f, 0.10f, 0.15f, 0.94f));
@@ -2680,26 +3174,26 @@ void GameHUD::render_modal_settings(int sw, int sh) {
         const char* rl[4]={"1280 x 720","1366 x 768","1600 x 900","1920 x 1080"};
         for(int i=0;i<4;++i){
             const bool sel=m_resolution_width==rw[i] && m_resolution_height==rh[i];
-            make_button(make_rect(body.UpperLeftCorner.X+12+i*150,body.UpperLeftCorner.Y+30,142,28),rl[i],
+            make_button(make_rect(body.UpperLeftCorner.X+12+i*176,body.UpperLeftCorner.Y+30,168,28),rl[i],
                 sel?color_f(0.22f,0.74f,0.97f):color_f(0.36f,0.42f,0.50f),
                 [this,w=rw[i],h=rh[i]](){apply_display_mode(w,h,m_fullscreen);},m_font_11);
         }
         draw_text(m_font_14,"Режим экрана:",make_rect(body.UpperLeftCorner.X+12,body.UpperLeftCorner.Y+66,210,20),color_f(0.86f,0.90f,0.96f));
-        make_button(make_rect(body.UpperLeftCorner.X+230,body.UpperLeftCorner.Y+64,164,28),"Оконный",
+        make_button(make_rect(body.UpperLeftCorner.X+230,body.UpperLeftCorner.Y+64,180,28),"Оконный",
             !m_fullscreen?color_f(0.22f,0.74f,0.97f):color_f(0.36f,0.42f,0.50f),
             [this](){apply_display_mode(m_resolution_width,m_resolution_height,false);},m_font_11);
-        make_button(make_rect(body.UpperLeftCorner.X+402,body.UpperLeftCorner.Y+64,190,28),"Полный экран",
+        make_button(make_rect(body.UpperLeftCorner.X+420,body.UpperLeftCorner.Y+64,200,28),"Полный экран",
             m_fullscreen?color_f(0.22f,0.74f,0.97f):color_f(0.36f,0.42f,0.50f),
             [this](){apply_display_mode(m_resolution_width,m_resolution_height,true);},m_font_11);
         draw_text(m_font_14,"Качество графики:",make_rect(body.UpperLeftCorner.X+12,body.UpperLeftCorner.Y+102,250,20),color_f(0.86f,0.90f,0.96f));
-        make_button(make_rect(body.UpperLeftCorner.X+12,body.UpperLeftCorner.Y+124,184,30),"Низкое (FPS)",color_f(0.28f,0.84f,0.50f),[apply_gfx](){apply_gfx("low",34.0f,false,120);},m_font_11);
-        make_button(make_rect(body.UpperLeftCorner.X+204,body.UpperLeftCorner.Y+124,184,30),"Среднее",color_f(0.22f,0.74f,0.97f),[apply_gfx](){apply_gfx("medium",48.0f,false,60);},m_font_11);
-        make_button(make_rect(body.UpperLeftCorner.X+396,body.UpperLeftCorner.Y+124,196,30),"Высокое",color_f(0.96f,0.62f,0.04f),[apply_gfx](){apply_gfx("high",64.0f,true,60);},m_font_11);
+        make_button(make_rect(body.UpperLeftCorner.X+12,body.UpperLeftCorner.Y+124,200,30),"Низкое (FPS)",color_f(0.28f,0.84f,0.50f),[apply_gfx](){apply_gfx("low",34.0f,false,120);},m_font_11);
+        make_button(make_rect(body.UpperLeftCorner.X+222,body.UpperLeftCorner.Y+124,200,30),"Среднее",color_f(0.22f,0.74f,0.97f),[apply_gfx](){apply_gfx("medium",48.0f,false,60);},m_font_11);
+        make_button(make_rect(body.UpperLeftCorner.X+432,body.UpperLeftCorner.Y+124,200,30),"Высокое",color_f(0.96f,0.62f,0.04f),[apply_gfx](){apply_gfx("high",64.0f,true,60);},m_font_11);
         draw_text(m_font_14,"Дальность прорисовки:",make_rect(body.UpperLeftCorner.X+12,body.UpperLeftCorner.Y+164,190,20),color_f(0.88f,0.92f,0.96f));
-        m_dist_slider_rect=make_rect(body.UpperLeftCorner.X+204,body.UpperLeftCorner.Y+166,300,18);
-        draw_bar(m_dist_slider_rect,(m_render_dist-24.0f)/76.0f,color_f(0.22f,0.74f,0.97f),color_f(0.06f,0.08f,0.12f),color_f(0.42f,0.48f,0.58f),"",nullptr);
+        m_dist_slider_rect=make_rect(body.UpperLeftCorner.X+204,body.UpperLeftCorner.Y+168,360,14);
+        draw_slider(m_dist_slider_rect,(m_render_dist-24.0f)/76.0f,color_f(0.22f,0.74f,0.97f));
         char db[24]; snprintf(db,sizeof(db),"%d м",static_cast<int>(std::lround(m_render_dist)));
-        draw_text(m_font_14,db,make_rect(body.UpperLeftCorner.X+514,body.UpperLeftCorner.Y+164,72,20),color_f(0.95f,0.90f,0.72f));
+        draw_text(m_font_14,db,make_rect(body.UpperLeftCorner.X+576,body.UpperLeftCorner.Y+164,72,20),color_f(0.95f,0.90f,0.72f));
         const std::string sh_txt=std::string(m_shadows_on?"[V] ":"[ ] ")+"Динамические тени";
         make_button(make_rect(body.UpperLeftCorner.X+12,body.UpperLeftCorner.Y+198,260,28),sh_txt,
             m_shadows_on?color_f(0.96f,0.62f,0.04f):color_f(0.45f,0.50f,0.58f),
@@ -2707,7 +3201,7 @@ void GameHUD::render_modal_settings(int sw, int sh) {
         draw_text(m_font_14,"Ограничение FPS:",make_rect(body.UpperLeftCorner.X+12,body.UpperLeftCorner.Y+234,170,22),color_f(0.88f,0.92f,0.96f));
         const int fps[4]={30,60,120,0}; const char* fl[4]={"30 FPS","60 FPS","120 FPS","Без лимита"};
         for(int i=0;i<4;++i){const int v=fps[i];const bool sel=m_fps_limit==v;
-            make_button(make_rect(body.UpperLeftCorner.X+180+i*102,body.UpperLeftCorner.Y+232,96,28),fl[i],
+            make_button(make_rect(body.UpperLeftCorner.X+184+i*116,body.UpperLeftCorner.Y+232,108,28),fl[i],
                 sel?color_f(0.22f,0.74f,0.97f):color_f(0.36f,0.42f,0.50f),
                 [this,apply_gfx,v](){apply_gfx("custom",m_render_dist,m_shadows_on,v);},m_font_11);}
         make_button(make_rect(body.UpperLeftCorner.X+12,body.LowerRightCorner.Y-42,176,30),"Выйти из игры",
@@ -2722,30 +3216,30 @@ void GameHUD::render_modal_settings(int sw, int sh) {
                     }, m_font_14);
 
         draw_text(m_font_14, "Громкость музыки:", make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 80, 190, 24), color_f(0.88f, 0.92f, 0.96f));
-        m_music_slider_rect = make_rect(body.UpperLeftCorner.X + 216, body.UpperLeftCorner.Y + 82, 320, 20);
-        draw_bar(m_music_slider_rect, m_music_vol, color_f(0.18f, 0.83f, 0.75f), color_f(0.06f, 0.08f, 0.12f), color_f(0.42f, 0.48f, 0.58f), "", nullptr);
+        m_music_slider_rect = make_rect(body.UpperLeftCorner.X + 216, body.UpperLeftCorner.Y + 85, 380, 14);
+        draw_slider(m_music_slider_rect, m_music_vol, color_f(0.18f, 0.83f, 0.75f));
         char mb[24];
         snprintf(mb, sizeof(mb), "%d%%", static_cast<int>(std::lround(m_music_vol * 100.0f)));
-        draw_text(m_font_14, mb, make_rect(body.UpperLeftCorner.X + 546, body.UpperLeftCorner.Y + 80, 60, 24), color_f(0.95f, 0.90f, 0.72f));
+        draw_text(m_font_14, mb, make_rect(body.UpperLeftCorner.X + 608, body.UpperLeftCorner.Y + 80, 60, 24), color_f(0.95f, 0.90f, 0.72f));
 
         draw_text(m_font_14,"Музыка по кругу:",make_rect(body.UpperLeftCorner.X+16,body.UpperLeftCorner.Y+176,190,24),color_f(0.88f,0.92f,0.96f));
         const std::string music_name=m_audio?m_audio->get_music_file_name():"Файл не выбран";
-        draw_text(m_font_11,music_name,make_rect(body.UpperLeftCorner.X+16,body.UpperLeftCorner.Y+198,360,20),color_f(0.72f,0.82f,0.92f));
-        make_button(make_rect(body.UpperLeftCorner.X+390,body.UpperLeftCorner.Y+194,200,30),"Выбрать мой файл...",color_f(0.22f,0.74f,0.97f),
+        draw_text(m_font_11,music_name,make_rect(body.UpperLeftCorner.X+16,body.UpperLeftCorner.Y+198,380,20),color_f(0.72f,0.82f,0.92f));
+        make_button(make_rect(body.UpperLeftCorner.X+410,body.UpperLeftCorner.Y+194,210,30),"Выбрать мой файл...",color_f(0.22f,0.74f,0.97f),
             [this](){if(m_audio&&m_audio->choose_music_file()){m_toast_text="Ваша музыка включена по кругу";m_toast_timer=2.8f;}},m_font_11);
         draw_text(m_font_14, "Громкость эффектов:", make_rect(body.UpperLeftCorner.X + 16, body.UpperLeftCorner.Y + 132, 190, 24), color_f(0.88f, 0.92f, 0.96f));
-        m_sfx_slider_rect = make_rect(body.UpperLeftCorner.X + 216, body.UpperLeftCorner.Y + 134, 320, 20);
-        draw_bar(m_sfx_slider_rect, m_sfx_vol, color_f(0.96f, 0.72f, 0.24f), color_f(0.06f, 0.08f, 0.12f), color_f(0.42f, 0.48f, 0.58f), "", nullptr);
+        m_sfx_slider_rect = make_rect(body.UpperLeftCorner.X + 216, body.UpperLeftCorner.Y + 137, 380, 14);
+        draw_slider(m_sfx_slider_rect, m_sfx_vol, color_f(0.96f, 0.72f, 0.24f));
         char sb[24];
         snprintf(sb, sizeof(sb), "%d%%", static_cast<int>(std::lround(m_sfx_vol * 100.0f)));
-        draw_text(m_font_14, sb, make_rect(body.UpperLeftCorner.X + 546, body.UpperLeftCorner.Y + 132, 60, 24), color_f(0.95f, 0.90f, 0.72f));
+        draw_text(m_font_14, sb, make_rect(body.UpperLeftCorner.X + 608, body.UpperLeftCorner.Y + 132, 60, 24), color_f(0.95f, 0.90f, 0.72f));
     } else if (m_settings_tab == 2) {
         struct KbRow { std::string act; std::string lbl; irr::EKEY_CODE* ptr; };
         const auto& defs = action_defs();
         std::vector<KbRow> rows;
         for (int i = 0; i < ACTION_BAR_SLOTS; ++i) {
             const std::string& aid = m_slot_abilities[static_cast<size_t>(i)];
-            const std::string full = defs.count(aid) ? defs.at(aid).full_name : aid;
+            const std::string full = aid.empty() ? "Пусто" : (defs.count(aid) ? defs.at(aid).full_name : aid);
             char lb[96];
             snprintf(lb, sizeof(lb), "Слот %d (%s)", i + 1, full.c_str());
             rows.push_back({"slot_" + std::to_string(i), lb, &m_keybinds.bar_keys[static_cast<size_t>(i)]});
@@ -2756,23 +3250,26 @@ void GameHUD::render_modal_settings(int sw, int sh) {
         rows.push_back({"ui_spellbook", "Книга умений", &m_keybinds.spellbook_win});
         rows.push_back({"ui_shop", "Лавка Интенданта", &m_keybinds.shop_win});
         rows.push_back({"ui_map", "Карта мира", &m_keybinds.map_win});
-        rows.push_back({"ui_loot", "Сбор трофеев рядом", &m_keybinds.loot_key});
+        rows.push_back({"ui_loot", "Сбор трофеев", &m_keybinds.loot_key});
+        rows.push_back({"ui_target_cycle", "Следующая цель", &m_keybinds.target_cycle});
 
         for (size_t i = 0; i < rows.size(); ++i) {
-            const int col = static_cast<int>(i / 9);
-            const int row = static_cast<int>(i % 9);
-            const int rx = body.UpperLeftCorner.X + 12 + col * 304;
-            const int ry = body.UpperLeftCorner.Y + 12 + row * 36;
-            draw_text(m_font_11, rows[i].lbl, make_rect(rx, ry + 5, 186, 22), color_f(0.88f, 0.92f, 0.96f));
+            const int col = static_cast<int>(i / 10);
+            const int row = static_cast<int>(i % 10);
+            const int rx = body.UpperLeftCorner.X + 12 + col * 246;
+            const int ry = body.UpperLeftCorner.Y + 12 + row * 34;
+            const irr::core::recti lr = make_rect(rx, ry + 4, 146, 22);
+            draw_text(m_font_11, truncate_utf8_px(m_font_11, rows[i].lbl, lr.getWidth()),
+                      lr, color_f(0.88f, 0.92f, 0.96f), false, true, true, &lr);
             const std::string act = rows[i].act;
             const bool is_reb = (m_rebinding_action == act);
             const std::string cap = is_reb ? "Нажмите..." : key_name(*rows[i].ptr);
-            make_button(make_rect(rx + 190, ry + 1, 102, 26), cap,
+            make_button(make_rect(rx + 150, ry + 1, 86, 26), cap,
                         is_reb ? color_f(0.98f, 0.80f, 0.24f) : color_f(0.22f, 0.74f, 0.97f),
                         [this, act]() { m_rebinding_action = act; });
         }
 
-        make_button(make_rect(body.LowerRightCorner.X - 208, body.LowerRightCorner.Y - 40, 196, 30),
+        make_button(make_rect(body.LowerRightCorner.X - 208, body.LowerRightCorner.Y - 38, 196, 30),
                     "Сбросить по умолчанию", color_f(0.82f, 0.64f, 0.25f), [this]() {
                         m_rebinding_action.clear();
                         reset_default_keybinds();
@@ -2803,8 +3300,8 @@ void GameHUD::render_modal_settings(int sw, int sh) {
         m_model_setting_index = clamp_i(m_model_setting_index, 0, m_model_entry_count - 1);
         const int list_x = body.UpperLeftCorner.X + 10;
         const int list_y = body.UpperLeftCorner.Y + 12;
-        const int list_w = 192;
-        const int row_h = 34;
+        const int list_w = 212;
+        const int row_h = 35;
         const int visible_rows = 10;
         m_model_scroll_row = clamp_i(m_model_scroll_row, 0, std::max(0, m_model_entry_count - visible_rows));
         if (m_model_setting_index < m_model_scroll_row) m_model_scroll_row = m_model_setting_index;
@@ -2822,16 +3319,16 @@ void GameHUD::render_modal_settings(int sw, int sh) {
                       selected_row ? color_f(0.99f, 0.90f, 0.56f) : color_f(0.82f, 0.88f, 0.94f), false, true);
             m_click_zones.push_back(ClickZone{rr, [this, idx]() { m_model_setting_index = idx; }, nullptr, nullptr});
         }
-        make_button(make_rect(list_x, list_y + visible_rows * row_h + 6, 92, 26), "Вверх", color_f(0.40f, 0.50f, 0.62f),
+        make_button(make_rect(list_x, list_y + visible_rows * row_h + 6, 102, 26), "Вверх", color_f(0.40f, 0.50f, 0.62f),
                     [this]() {
                         m_model_setting_index = clamp_i(m_model_setting_index - 1, 0, m_model_entry_count - 1);
                     }, m_font_11);
-        make_button(make_rect(list_x + 100, list_y + visible_rows * row_h + 6, 92, 26), "Вниз", color_f(0.40f, 0.50f, 0.62f),
+        make_button(make_rect(list_x + 110, list_y + visible_rows * row_h + 6, 102, 26), "Вниз", color_f(0.40f, 0.50f, 0.62f),
                     [this]() {
                         m_model_setting_index = clamp_i(m_model_setting_index + 1, 0, m_model_entry_count - 1);
                     }, m_font_11);
 
-        const int control_x = body.UpperLeftCorner.X + 214;
+        const int control_x = body.UpperLeftCorner.X + 238;
         const int control_w = body.LowerRightCorner.X - control_x - 10;
         const int by = body.UpperLeftCorner.Y;
         const auto& selected = model_entries[static_cast<size_t>(m_model_setting_index)];
@@ -2869,7 +3366,7 @@ void GameHUD::render_modal_settings(int sw, int sh) {
         auto rot_row = [&](int ry, const char* label, float cur_deg, auto setter) {
             char lbuf[48];
             snprintf(lbuf, sizeof(lbuf), "%s: %d°", label, static_cast<int>(std::lround(cur_deg)));
-            draw_text(m_font_11, lbuf, make_rect(control_x, ry + 4, 118, 22), color_f(0.86f, 0.90f, 0.96f));
+            draw_text(m_font_11, lbuf, make_rect(control_x, ry + 4, 124, 22), color_f(0.86f, 0.90f, 0.96f));
             const float deltas[5] = {-90.0f, -15.0f, 15.0f, 90.0f, 180.0f};
             const char* caps[5] = {"-90°", "-15°", "+15°", "+90°", "180°"};
             const irr::video::SColor cols[5] = {
@@ -2879,7 +3376,7 @@ void GameHUD::render_modal_settings(int sw, int sh) {
             };
             for (int k = 0; k < 5; ++k) {
                 const float d = deltas[k];
-                make_button(make_rect(control_x + 122 + k * 56, ry, 52, 28), caps[k], cols[k],
+                make_button(make_rect(control_x + 128 + k * 66, ry, 60, 28), caps[k], cols[k],
                             [setter, d]() { setter(d); }, m_font_11);
             }
         };
@@ -2897,18 +3394,18 @@ void GameHUD::render_modal_settings(int sw, int sh) {
         draw_text(m_font_11, "Углы, масштаб и высота сохраняются в model_settings.ini.\nПоворот 180° по X или Z переворачивает модель (ноги/голова).\nСвои модели (.fbx/.gltf/.glb) сохраняются в model_paths.ini.",
                   make_rect(control_x, by + 234, control_w, 54), color_f(0.70f, 0.78f, 0.88f));
 
-        make_button(make_rect(control_x, body.LowerRightCorner.Y - 82, 168, 30), "Сбросить углы (0°)", color_f(0.44f, 0.58f, 0.74f),
+        make_button(make_rect(control_x, body.LowerRightCorner.Y - 82, 180, 30), "Сбросить углы (0°)", color_f(0.44f, 0.58f, 0.74f),
                     [this, id = selected.first, adj]() {
                         ModelAdjustment n = adj;
                         n.rot_x_deg = 0.0f; n.rot_y_deg = 0.0f; n.rot_z_deg = 0.0f;
                         m_world->set_model_adjustment(id, n);
                     }, m_font_11);
-        make_button(make_rect(control_x + 178, body.LowerRightCorner.Y - 82, 168, 30), "Сбросить всё", color_f(0.82f, 0.64f, 0.25f),
+        make_button(make_rect(control_x + 190, body.LowerRightCorner.Y - 82, 180, 30), "Сбросить всё", color_f(0.82f, 0.64f, 0.25f),
                     [this, id = selected.first]() {
                         m_world->set_model_adjustment(id, ModelAdjustment{1.0f, 0.0f, 0.0f, 0.0f, 0.0f});
                     }, m_font_11);
 #ifdef _WIN32
-        make_button(make_rect(control_x, body.LowerRightCorner.Y - 44, 220, 32), "Выбрать файл модели…", color_f(0.22f, 0.74f, 0.97f),
+        make_button(make_rect(control_x, body.LowerRightCorner.Y - 44, 240, 32), "Выбрать файл модели…", color_f(0.22f, 0.74f, 0.97f),
                     [this, id = selected.first]() {
                         wchar_t file_name[MAX_PATH] = {};
                         OPENFILENAMEW ofn{};
@@ -2938,44 +3435,30 @@ void GameHUD::render_modal_settings(int sw, int sh) {
         const int current_xp_mult = m_world->get_xp_multiplier();
         draw_text(m_font_14, "Опыт: x" + std::to_string(current_xp_mult),
                   make_rect(bx + 4, by + 48, 220, 24), color_f(0.30f, 0.90f, 0.72f));
-        draw_text(m_font_11, "Множитель опыта: x1–x100", make_rect(bx + 4, by + 82, 190, 20), color_f(0.88f, 0.90f, 0.96f));
-        m_xp_slider_rect = make_rect(bx + 198, by + 84, 300, 16);
-        draw_bar(m_xp_slider_rect, static_cast<float>(current_xp_mult - 1) / 99.0f,
-                 color_f(0.22f, 0.74f, 0.97f), color_f(0.06f, 0.08f, 0.12f),
-                 color_f(0.42f, 0.48f, 0.58f), "", nullptr);
+        draw_text(m_font_11, "Множитель опыта: x1–x100", make_rect(bx + 4, by + 82, 210, 20), color_f(0.88f, 0.90f, 0.96f));
+        m_xp_slider_rect = make_rect(bx + 220, by + 85, 390, 14);
+        draw_slider(m_xp_slider_rect, static_cast<float>(current_xp_mult - 1) / 99.0f, color_f(0.22f, 0.74f, 0.97f));
         draw_text(m_font_11, "x" + std::to_string(current_xp_mult),
-                  make_rect(bx + 510, by + 80, 72, 22), color_f(0.32f, 0.90f, 0.72f), true, true);
-        draw_text(m_font_11, "Боевые параметры (шаг 10%; диапазон 25–300%):",
-                  make_rect(bx + 4, by + 142, 590, 18), color_f(0.95f, 0.82f, 0.46f));
+                  make_rect(bx + 624, by + 80, 72, 22), color_f(0.32f, 0.90f, 0.72f), true, true);
+        draw_text(m_font_11, "Боевые параметры (перетащите ползунок; диапазон 25–300%):",
+                  make_rect(bx + 4, by + 142, 640, 18), color_f(0.95f, 0.82f, 0.46f));
         const float ability = m_world->get_admin_ability_damage();
         const float enemy_dmg = m_world->get_admin_enemy_damage();
         const float enemy_hp = m_world->get_admin_enemy_hp();
         const float player_hp = m_world->get_admin_player_hp();
         const float minion_hp = m_world->get_admin_minion_hp();
         const float minion_dmg = m_world->get_admin_minion_damage();
-        auto change_balance = [this, ability, enemy_dmg, enemy_hp, player_hp, minion_hp, minion_dmg](int which, float value) {
-            float a = ability, ed = enemy_dmg, eh = enemy_hp, ph = player_hp, mh = minion_hp, md = minion_dmg;
-            if (which == 0) a = value;
-            else if (which == 1) ed = value;
-            else if (which == 2) eh = value;
-            else if (which == 3) ph = value;
-            else if (which == 4) mh = value;
-            else if (which == 5) md = value;
-            m_world->set_admin_balance(a, ed, eh, ph, mh, md);
-        };
         const char* labels[6] = {"Урон способностей некроманта", "Урон всех мобов", "Здоровье всех мобов",
                                  "Здоровье некроманта", "Здоровье миньонов", "Урон миньонов"};
         const float values[6] = {ability, enemy_dmg, enemy_hp, player_hp, minion_hp, minion_dmg};
         for (int i = 0; i < 6; ++i) {
-            const int y = by + 164 + i * 34;
-            draw_text(m_font_11, labels[i], make_rect(bx + 4, y + 3, 244, 22), color_f(0.86f, 0.90f, 0.96f));
-            m_admin_slider_rects[static_cast<size_t>(i)] = make_rect(bx + 252, y + 5, 250, 16);
+            const int y = by + 168 + i * 36;
+            draw_text(m_font_11, labels[i], make_rect(bx + 4, y + 3, 250, 22), color_f(0.86f, 0.90f, 0.96f));
+            m_admin_slider_rects[static_cast<size_t>(i)] = make_rect(bx + 260, y + 6, 350, 14);
             const float fraction = (values[i] - 0.25f) / 2.75f;
-            draw_bar(m_admin_slider_rects[static_cast<size_t>(i)], fraction,
-                     color_f(0.22f, 0.74f, 0.97f), color_f(0.06f, 0.08f, 0.12f),
-                     color_f(0.42f, 0.48f, 0.58f), "", nullptr);
+            draw_slider(m_admin_slider_rects[static_cast<size_t>(i)], fraction, color_f(0.22f, 0.74f, 0.97f));
             draw_text(m_font_11, std::to_string(static_cast<int>(std::lround(values[i] * 100.0f))) + "%",
-                      make_rect(bx + 510, y + 2, 72, 22), color_f(0.32f, 0.90f, 0.72f), true, true);
+                      make_rect(bx + 624, y + 2, 72, 22), color_f(0.32f, 0.90f, 0.72f), true, true);
         }
     }
 }
@@ -3396,17 +3879,15 @@ bool GameHUD::handle_mouse_press(int x, int y, bool is_rmb) {
             const irr::core::dimension2du ssz = m_driver->getScreenSize();
             const int sw = static_cast<int>(ssz.Width);
             const int sh = static_cast<int>(ssz.Height);
-            const int slot_w = 38, slot_h = 40, gap = 3;
-            const int bar_x = sw / 2 - (ACTION_BAR_SLOTS * slot_w + (ACTION_BAR_SLOTS - 1) * gap + 16) / 2;
-            const int bar_y = sh - 78;
             for (int i = 0; i < ACTION_BAR_SLOTS; ++i) {
-                const irr::core::recti sr(bar_x + 8 + i * (slot_w + gap), bar_y + 4,
-                                          bar_x + 8 + i * (slot_w + gap) + slot_w, bar_y + 4 + slot_h);
+                const irr::core::recti sr = get_action_slot_rect(i, sw, sh);
                 if (pt_in_rect(x, y, sr)) {
-                    m_drag_slot = i;
-                    m_drag_start_x = x;
-                    m_drag_start_y = y;
-                    m_drag_active = false;
+                    if (!m_slot_abilities[static_cast<size_t>(i)].empty()) {
+                        m_drag_slot = i;
+                        m_drag_start_x = x;
+                        m_drag_start_y = y;
+                        m_drag_active = false;
+                    }
                     return true;
                 }
             }
@@ -3497,13 +3978,8 @@ bool GameHUD::handle_mouse_release(int x, int y, bool is_rmb) {
         const irr::core::dimension2du ssz = m_driver->getScreenSize();
         const int sw = static_cast<int>(ssz.Width);
         const int sh = static_cast<int>(ssz.Height);
-        const int slot_w = 38, slot_h = 40, gap = 3;
-        const int bar_x = sw / 2 - (ACTION_BAR_SLOTS * slot_w + (ACTION_BAR_SLOTS - 1) * gap + 16) / 2;
-        const int bar_y = sh - 78;
         for (int i = 0; i < ACTION_BAR_SLOTS; ++i) {
-            const irr::core::recti sr(bar_x + 8 + i * (slot_w + gap), bar_y + 4,
-                                      bar_x + 8 + i * (slot_w + gap) + slot_w, bar_y + 4 + slot_h);
-            if (pt_in_rect(px, py, sr)) return i;
+            if (pt_in_rect(px, py, get_action_slot_rect(i, sw, sh))) return i;
         }
         return -1;
     };
@@ -3538,7 +4014,8 @@ bool GameHUD::handle_mouse_release(int x, int y, bool is_rmb) {
             std::swap(m_slot_abilities[static_cast<size_t>(from_slot)], m_slot_abilities[static_cast<size_t>(hit_slot)]);
             if (m_audio) m_audio->play_ui_click();
         } else if (!was_drag && m_world) {
-            m_world->trigger_ability(m_slot_abilities[static_cast<size_t>(from_slot)]);
+            const std::string& ab = m_slot_abilities[static_cast<size_t>(from_slot)];
+            if (!ab.empty()) m_world->trigger_ability(ab);
         }
         return true;
     }
@@ -3564,12 +4041,14 @@ bool GameHUD::handle_key_press(irr::EKEY_CODE kc) {
         else if (m_rebinding_action == "ui_shop") target_ptr = &m_keybinds.shop_win;
         else if (m_rebinding_action == "ui_map") target_ptr = &m_keybinds.map_win;
         else if (m_rebinding_action == "ui_loot") target_ptr = &m_keybinds.loot_key;
+        else if (m_rebinding_action == "ui_target_cycle") target_ptr = &m_keybinds.target_cycle;
 
         if (target_ptr) {
             const irr::EKEY_CODE prev = *target_ptr;
             std::vector<irr::EKEY_CODE*> all_ptrs = {
                 &m_keybinds.char_win, &m_keybinds.bags_win, &m_keybinds.talents_win,
-                &m_keybinds.spellbook_win, &m_keybinds.shop_win, &m_keybinds.map_win, &m_keybinds.loot_key
+                &m_keybinds.spellbook_win, &m_keybinds.shop_win, &m_keybinds.map_win,
+                &m_keybinds.loot_key, &m_keybinds.target_cycle
             };
             for (auto& k : m_keybinds.bar_keys) all_ptrs.push_back(&k);
             for (irr::EKEY_CODE* p : all_ptrs) {
@@ -3604,9 +4083,15 @@ bool GameHUD::handle_key_press(irr::EKEY_CODE kc) {
         return true;
     }
 
+    if (kc == m_keybinds.target_cycle) {
+        if (m_world && !is_ui_blocking_world()) m_world->cycle_visible_target();
+        return true;
+    }
+
     for (int i = 0; i < ACTION_BAR_SLOTS; ++i) {
         if (m_keybinds.bar_keys[static_cast<size_t>(i)] == kc) {
-            if (m_world) m_world->trigger_ability(m_slot_abilities[static_cast<size_t>(i)]);
+            const std::string& ab = m_slot_abilities[static_cast<size_t>(i)];
+            if (m_world && !ab.empty()) m_world->trigger_ability(ab);
             return true;
         }
     }

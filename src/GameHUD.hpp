@@ -78,15 +78,17 @@ private:
 
     irr::video::ITexture* get_portrait_texture(const std::string& kind);
     irr::video::ITexture* get_endcap_texture(bool right_side);
+    irr::video::ITexture* get_minimap_bezel_texture();
     irr::video::ITexture* get_talent_backdrop_texture();
     irr::video::ITexture* get_item_icon(const std::string& icon_key, irr::video::SColor accent);
     irr::video::ITexture* get_ability_icon(const std::string& ability_id, irr::video::SColor accent);
     irr::video::ITexture* get_talent_icon(const std::string& talent_id, irr::video::SColor branch_col);
 
-    // 2D drawing primitives
+    // 2D drawing primitives (Cartoon Fantasy Style)
     void draw_panel(const irr::core::recti& r, irr::video::SColor bg, irr::video::SColor border, int border_w = 2);
     void draw_bar(const irr::core::recti& r, float frac, irr::video::SColor fill, irr::video::SColor bg, irr::video::SColor border,
                   const std::string& label, irr::gui::IGUIFont* font);
+    void draw_slider(const irr::core::recti& r, float frac, irr::video::SColor fill);
     void draw_text(irr::gui::IGUIFont* font, const std::string& utf8, const irr::core::recti& r, irr::video::SColor col,
                    bool hcenter = false, bool vcenter = false, bool shadow = true, const irr::core::recti* clip = nullptr);
     void draw_circle_filled(int cx, int cy, int rad, irr::video::SColor col, const irr::core::recti* clip = nullptr);
@@ -148,9 +150,13 @@ private:
 
     std::unordered_map<std::string, irr::video::ITexture*> m_tex_cache;
 
+    irr::core::recti get_action_slot_rect(int slot_idx, int sw, int sh) const;
+
     KeyBindings m_keybinds;
     std::array<bool, irr::KEY_KEY_CODES_COUNT> m_key_down{};
-    static constexpr int ACTION_BAR_SLOTS = 11;
+    static constexpr int ACTION_BAR_COLS = 11;
+    static constexpr int ACTION_BAR_ROWS = 2;
+    static constexpr int ACTION_BAR_SLOTS = ACTION_BAR_COLS * ACTION_BAR_ROWS;
     std::array<std::string, ACTION_BAR_SLOTS> m_slot_abilities;
 
     HudModal m_modal = HudModal::None;
