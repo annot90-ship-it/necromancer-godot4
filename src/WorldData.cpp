@@ -1,4 +1,5 @@
 #include "WorldData.hpp"
+#include <algorithm>
 #include <cstdio>
 
 namespace necro {

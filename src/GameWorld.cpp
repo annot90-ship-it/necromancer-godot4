@@ -1,11 +1,12 @@
 #include "GameWorld.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <fstream>
 #include <iomanip>
-#include <cctype>
 #include <sstream>
 
 namespace necro {
@@ -4911,7 +4912,7 @@ bool GameWorld::turn_in_quest(const std::string& quest_id) {
         if (!m_active_quests[i].ready_to_turn_in) return false;
         const QuestDef* def = find_quest_def(quest_id);
         if (!def) return false;
-        m_active_quests.erase(m_active_quests.begin() + static_cast<ptrdiff_t>(i));
+        m_active_quests.erase(m_active_quests.begin() + static_cast<std::ptrdiff_t>(i));
         m_completed_quests.push_back(quest_id);
         m_player_gold += def->reward_gold;
         if (!def->reward_rarity.empty()) {
