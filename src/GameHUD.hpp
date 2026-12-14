@@ -17,6 +17,8 @@ enum class HudModal {
     Inventory,
     Talents,
     Spellbook,
+    QuestLog,
+    QuestGiver,
     WorldMap,
     Shop,
     Settings
@@ -113,6 +115,8 @@ private:
     void render_modal_inventory(int sw, int sh);
     void render_modal_talents(int sw, int sh);
     void render_modal_spellbook(int sw, int sh);
+    void render_modal_quest_log(int sw, int sh);
+    void render_modal_quest_giver(int sw, int sh);
     void render_modal_world_map(int sw, int sh);
     void render_modal_shop(int sw, int sh);
     void render_modal_settings(int sw, int sh);
@@ -203,7 +207,9 @@ private:
     int m_settings_tab = 0; // 0=gfx, 1=audio, 2=keys, 3=3D models, 4=admin
     int m_model_setting_index = 0;
     int m_model_scroll_row = 0;
-    int m_model_entry_count = 27;
+    int m_model_entry_count = 28;
+    int m_quest_log_index = 0;
+    int m_quest_giver_index = 0;
     irr::core::recti m_model_list_rect;
     std::string m_selected_talent_id = "minion_ranks";
 

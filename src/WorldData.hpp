@@ -106,6 +106,32 @@ struct TalentDef {
     int req_rank = 0;
 };
 
+struct QuestObjectiveDef {
+    std::string kind = "kill"; // "kill" or "collect"
+    std::vector<std::string> target_variants; // enemy variant_id(s), or "any_boss"
+    int min_zone = 1;
+    int max_zone = 7;
+    int required_count = 1;
+    float drop_chance = 1.0f; // used when kind == "collect"
+    std::string label;
+};
+
+struct QuestDef {
+    std::string id;
+    int order_idx = 0;
+    int min_level = 1;
+    int max_level = 5;
+    int target_zone = 1;
+    std::string title;
+    std::string summary;
+    std::string instructions;
+    std::vector<QuestObjectiveDef> objectives;
+    int reward_xp = 200;
+    int reward_gold = 50;
+    std::string reward_rarity; // optional: "uncommon", "rare", "epic", "legendary"
+    int reward_item_level = 1;
+};
+
 class WorldData {
 public:
     static const std::vector<float>& get_terrain_ring_radii();
@@ -131,6 +157,7 @@ public:
     static const std::unordered_map<std::string, NatureSpec>& get_nature_specs();
     static ZoneRadiusInfo get_zone_info_by_radius(float r);
     static const std::vector<TalentDef>& get_talent_defs();
+    static const std::vector<QuestDef>& get_quest_defs();
 
 private:
     static float base_ground_height(float x, float z, float r, float theta);

@@ -326,6 +326,14 @@ std::vector<Item> LootSystem::roll_drops_for_kill(int zone_level, const std::str
     return drops;
 }
 
+Item LootSystem::make_quest_reward_item(int zone_level, const std::string& rarity, int item_level) {
+    const auto& slots = equip_slots();
+    const std::string& slot_id = slots[static_cast<size_t>(randi_range(0, static_cast<int>(slots.size()) - 1))];
+    const std::string tier_hint = (rarity == "legendary" || rarity == "epic") ? "boss"
+                                  : (rarity == "rare" ? "elite" : "medium");
+    return generate_equipment(slot_id, rarity, clampi(zone_level, 1, 7), tier_hint, clampi(item_level, 1, 30));
+}
+
 std::vector<Item> LootSystem::generate_merchant_stock(int player_level) {
     std::vector<Item> stock;
     const int p_lvl = clampi(player_level, 1, 30);

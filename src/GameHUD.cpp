@@ -1324,6 +1324,14 @@ void GameHUD::update(float delta) {
             m_modal = HudModal::Shop;
             m_shop_scroll_row = 0;
         }
+        if (m_world->pop_quest_open_request()) {
+            release_mouse_look();
+            m_modal = HudModal::QuestGiver;
+            m_quest_giver_index = 0;
+        }
+        if (m_modal == HudModal::QuestGiver && !m_world->is_near_quest_npc()) {
+            m_modal = HudModal::None;
+        }
         if (m_world->pop_char_equip_anim_trigger()) {
             // Handled automatically by GameWorld::m_rtt_approve_timer
         }
@@ -1351,12 +1359,14 @@ void GameHUD::render() {
     render_toast(sw, sh);
 
     switch (m_modal) {
-        case HudModal::Inventory: render_modal_inventory(sw, sh); break;
-        case HudModal::Talents:   render_modal_talents(sw, sh); break;
-        case HudModal::Spellbook: render_modal_spellbook(sw, sh); break;
-        case HudModal::WorldMap:  render_modal_world_map(sw, sh); break;
-        case HudModal::Shop:      render_modal_shop(sw, sh); break;
-        case HudModal::Settings:  render_modal_settings(sw, sh); break;
+        case HudModal::Inventory:  render_modal_inventory(sw, sh); break;
+        case HudModal::Talents:    render_modal_talents(sw, sh); break;
+        case HudModal::Spellbook:  render_modal_spellbook(sw, sh); break;
+        case HudModal::QuestLog:   render_modal_quest_log(sw, sh); break;
+        case HudModal::QuestGiver: render_modal_quest_giver(sw, sh); break;
+        case HudModal::WorldMap:   render_modal_world_map(sw, sh); break;
+        case HudModal::Shop:       render_modal_shop(sw, sh); break;
+        case HudModal::Settings:   render_modal_settings(sw, sh); break;
         case HudModal::None: break;
     }
 
@@ -1404,6 +1414,37 @@ void GameHUD::render_world_nameplates(int sw, int sh) {
                 if (sp.X > -120 && sp.X < sw + 120 && sp.Y > 10 && sp.Y < sh - 20) {
                     draw_text(m_font_14, "Интендант Моргрейн", make_rect(sp.X - 120, sp.Y - 30, 240, 16), color_f(0.99f, 0.86f, 0.36f), true, true, true);
                     draw_text(m_font_11, "<Торговец и Заточка · ЛКМ>", make_rect(sp.X - 120, sp.Y - 14, 240, 14), color_f(0.28f, 0.88f, 0.98f), true, true, true);
+                }
+            }
+        }
+    }
+
+    // Quest Giver NPC nameplate + floating !/? marker
+    {
+        const irr::core::vector3df qpos = m_world->get_quest_npc_pos();
+        const float d_sq = (qpos - ppos).getLengthSQ();
+        if (d_sq < 32.0f * 32.0f) {
+            const irr::core::vector3df np_pos = qpos + irr::core::vector3df(0.0f, 2.55f, 0.0f);
+            if ((np_pos - cam_pos).dotProduct(cam_fwd) > 0.4f) {
+                const irr::core::position2di sp = coll->getScreenCoordinatesFrom3DPosition(np_pos, cam);
+                if (sp.X > -140 && sp.X < sw + 140 && sp.Y > 24 && sp.Y < sh - 20) {
+                    const int marker = m_world->get_quest_npc_marker_state();
+                    if (marker == 1 || marker == 2 || marker == 3) {
+                        const float bob = std::sin(m_ui_time * 3.6f) * 3.5f;
+                        const int my = sp.Y - 56 + static_cast<int>(std::lround(bob));
+                        const irr::video::SColor badge_bg = (marker == 2)
+                            ? color_f(0.18f, 0.56f, 0.24f, 0.95f)
+                            : ((marker == 1) ? color_f(0.76f, 0.52f, 0.08f, 0.95f) : color_f(0.26f, 0.30f, 0.38f, 0.90f));
+                        const irr::video::SColor badge_bd = (marker == 2)
+                            ? color_f(0.42f, 0.99f, 0.54f)
+                            : ((marker == 1) ? color_f(0.99f, 0.88f, 0.30f) : color_f(0.68f, 0.74f, 0.84f));
+                        draw_circle_filled(sp.X, my + 12, 13, badge_bg);
+                        draw_circle_outline(sp.X, my + 12, 13, badge_bd, 20);
+                        draw_text(m_font_18, (marker == 1) ? "!" : "?", make_rect(sp.X - 14, my, 28, 24),
+                                  (marker == 3) ? color_f(0.84f, 0.88f, 0.94f) : color_f(1.0f, 0.96f, 0.72f), true, true, true);
+                    }
+                    draw_text(m_font_14, "Хранитель Заветов", make_rect(sp.X - 120, sp.Y - 30, 240, 16), color_f(0.28f, 0.94f, 0.86f), true, true, true);
+                    draw_text(m_font_11, "<Наставник квестов · ЛКМ>", make_rect(sp.X - 120, sp.Y - 14, 240, 14), color_f(0.99f, 0.86f, 0.42f), true, true, true);
                 }
             }
         }
@@ -1895,6 +1936,12 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
         if (b.kind == 0) {
             col = color_f(0.18f, 0.86f, 0.78f);
             br = is_world_map ? 3 : 4;
+        } else if (b.kind == 4) {
+            col = color_f(0.28f, 0.98f, 0.88f);
+            br = is_world_map ? 5 : 4;
+        } else if (b.kind == 5) {
+            col = color_f(0.99f, 0.86f, 0.22f);
+            br = is_world_map ? 6 : 5;
         } else if (b.kind == 3) {
             col = color_f(0.99f, 0.78f, 0.16f);
             br = 4;
@@ -1906,10 +1953,13 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
         } else if (b.tier == "heavy") {
             col = color_f(0.24f, 0.76f, 0.98f);
         }
-        if (b.kind == 0 || b.kind == 3 || b.kind == 2 || !is_world_map) {
+        if (b.kind == 0 || b.kind == 3 || b.kind == 2 || b.kind == 4 || b.kind == 5 || !is_world_map) {
             draw_circle_filled(bx, by, br + 1, color_f(0.03f, 0.04f, 0.06f, 0.85f), &box);
         }
         draw_circle_filled(bx, by, br, col, &box);
+        if (b.kind == 5) {
+            draw_circle_outline(bx, by, br + 3, color_f(0.99f, 0.88f, 0.30f, 0.85f), 16);
+        }
     }
 
     // Player chevron with crisp dark outline
@@ -2129,13 +2179,21 @@ void GameHUD::render_micro_menu(int sw, int sh) {
     draw_panel(gpill, color_f(0.05f, 0.06f, 0.09f, 0.92f), color_f(0.76f, 0.60f, 0.24f), 1);
     draw_text(m_font_11, gbuf, gpill, color_f(0.99f, 0.86f, 0.34f), true, true);
 
-    const int x0 = sw - 324;
+    const int x0 = sw - 335;
     const int y0 = sh - 40;
     const irr::core::recti mp(x0, y0, sw - 14, sh - 12);
     draw_panel(mp, color_f(0.055f, 0.065f, 0.095f, 0.95f), color_f(0.56f, 0.46f, 0.28f), 2);
     m_blocking_rects.push_back(mp);
 
-    const int bw = 36, bh = 24, gap = 2;
+    bool any_quest_ready = false;
+    for (const auto& aq : m_world->get_active_quests()) {
+        if (aq.ready_to_turn_in) {
+            any_quest_ready = true;
+            break;
+        }
+    }
+
+    const int bw = 33, bh = 24, gap = 2;
     int x = x0 + 4;
     const int y = y0 + 3;
     make_button(make_rect(x, y, bw, bh), "Герой\n[" + key_short(m_keybinds.char_win) + "]", color_f(0.84f, 0.66f, 0.26f),
@@ -2144,6 +2202,9 @@ void GameHUD::render_micro_menu(int sw, int sh) {
                 [this]() { toggle_modal(HudModal::Talents); }, m_font_11); x += bw + gap;
     make_button(make_rect(x, y, bw, bh), "Книга\n[" + key_short(m_keybinds.spellbook_win) + "]", color_f(0.68f, 0.46f, 0.96f),
                 [this]() { toggle_modal(HudModal::Spellbook); }, m_font_11); x += bw + gap;
+    make_button(make_rect(x, y, bw, bh), "Квест\n[" + key_short(m_keybinds.quests_win) + "]",
+                any_quest_ready ? color_f(0.32f, 0.94f, 0.48f) : color_f(0.24f, 0.86f, 0.82f),
+                [this]() { toggle_modal(HudModal::QuestLog); }, m_font_11); x += bw + gap;
     make_button(make_rect(x, y, bw, bh), "Сум.\n[" + key_short(m_keybinds.bags_win) + "]", color_f(0.76f, 0.56f, 0.30f),
                 [this]() { toggle_modal(HudModal::Inventory); }, m_font_11); x += bw + gap;
     make_button(make_rect(x, y, bw, bh), "Лав.\n[" + key_short(m_keybinds.shop_win) + "]", color_f(0.98f, 0.78f, 0.24f),
@@ -2820,6 +2881,385 @@ void GameHUD::render_modal_spellbook(int sw, int sh) {
     }
 }
 
+namespace {
+
+std::string compass_bearing_ru(float dx, float dz) {
+    float deg = std::atan2(dx, -dz) * (180.0f / PI_F);
+    if (deg < 0.0f) deg += 360.0f;
+    static const char* kDirs[8] = {"С (Север)", "СВ (Северо-Восток)", "В (Восток)", "ЮВ (Юго-Восток)",
+                                   "Ю (Юг)", "ЮЗ (Юго-Запад)", "З (Запад)", "СЗ (Северо-Запад)"};
+    const int idx = static_cast<int>(std::lround(deg / 45.0f)) % 8;
+    return kDirs[idx];
+}
+
+std::string zone_nav_name(int zone_lvl) {
+    if (zone_lvl <= 0) return "Святилище (Безопасная зона)";
+    const auto& specs = WorldData::get_zone_specs();
+    if (zone_lvl >= 1 && zone_lvl <= static_cast<int>(specs.size())) {
+        const auto& sp = specs[static_cast<size_t>(zone_lvl - 1)];
+        return "Зона " + std::to_string(sp.level) + " · " + sp.biome_name + " (" +
+               std::to_string(sp.min_mob_level) + "–" + std::to_string(sp.max_mob_level) + " ур.)";
+    }
+    return "Зона 7 · Плато Цитадели (Боссы)";
+}
+
+} // namespace
+
+void GameHUD::render_modal_quest_log(int sw, int sh) {
+    const int w = 880, h = 560;
+    const int x0 = (sw - w) / 2;
+    const int y0 = std::max(8, (sh - h) / 2);
+    const irr::core::recti win(x0, y0, x0 + w, y0 + h);
+    draw_panel(win, color_f(0.055f, 0.072f, 0.115f, 0.96f), color_f(0.24f, 0.86f, 0.82f), 2);
+    m_blocking_rects.push_back(win);
+
+    draw_panel(make_rect(x0 + 12, y0 + 10, w - 144, 36), color_f(0.08f, 0.11f, 0.17f, 0.96f), color_f(0.22f, 0.72f, 0.76f), 1);
+    draw_text(m_font_18, "Папка квестов · Текущие задания", make_rect(x0 + 22, y0 + 10, w - 164, 36),
+              color_f(0.32f, 0.94f, 0.88f), false, true);
+    make_button(make_rect(x0 + w - 126, y0 + 10, 114, 36), "Закрыть [" + key_short(m_keybinds.quests_win) + "]",
+                color_f(0.94f, 0.27f, 0.27f), [this]() { m_modal = HudModal::None; }, m_font_11);
+
+    draw_text(m_font_11, "Взять новые задания и сдать выполненные можно только лично у Хранителя Заветов в Святилище.",
+              make_rect(x0 + 16, y0 + 50, w - 32, 18), color_f(0.95f, 0.84f, 0.44f), false, true);
+
+    const auto& active = m_world->get_active_quests();
+    const irr::core::recti left_p(x0 + 12, y0 + 72, x0 + 306, y0 + h - 12);
+    const irr::core::recti right_p(x0 + 314, y0 + 72, x0 + w - 12, y0 + h - 12);
+    draw_panel(left_p, color_f(0.04f, 0.055f, 0.095f, 0.94f), color_f(0.34f, 0.42f, 0.54f), 2);
+    draw_panel(right_p, color_f(0.045f, 0.06f, 0.105f, 0.94f), color_f(0.38f, 0.56f, 0.64f), 2);
+
+    draw_text(m_font_14, "Активные квесты (" + std::to_string(active.size()) + ")",
+              make_rect(left_p.UpperLeftCorner.X + 10, left_p.UpperLeftCorner.Y + 8, left_p.getWidth() - 20, 22),
+              color_f(0.98f, 0.86f, 0.44f));
+
+    if (!active.empty()) {
+        m_quest_log_index = clamp_i(m_quest_log_index, 0, static_cast<int>(active.size()) - 1);
+        for (int i = 0; i < static_cast<int>(active.size()); ++i) {
+            const auto& aq = active[static_cast<size_t>(i)];
+            const QuestDef* def = GameWorld::find_quest_def(aq.quest_id);
+            if (!def) continue;
+            const int ry = left_p.UpperLeftCorner.Y + 36 + i * 54;
+            if (ry + 50 > left_p.LowerRightCorner.Y - 64) break;
+            const irr::core::recti row_r(left_p.UpperLeftCorner.X + 8, ry, left_p.LowerRightCorner.X - 8, ry + 48);
+            const bool sel = (i == m_quest_log_index);
+            const irr::video::SColor bd = aq.ready_to_turn_in
+                ? color_f(0.34f, 0.94f, 0.50f)
+                : (sel ? color_f(0.26f, 0.86f, 0.92f) : color_f(0.30f, 0.36f, 0.46f));
+            draw_panel(row_r, sel ? color_f(0.10f, 0.18f, 0.26f, 0.98f) : color_f(0.06f, 0.08f, 0.13f, 0.94f), bd, sel ? 2 : 1);
+            const irr::core::recti tr(row_r.UpperLeftCorner.X + 8, row_r.UpperLeftCorner.Y + 4, row_r.LowerRightCorner.X - 8, row_r.UpperLeftCorner.Y + 22);
+            draw_text(m_font_11, truncate_utf8_px(m_font_11, def->title, tr.getWidth()), tr,
+                      aq.ready_to_turn_in ? color_f(0.42f, 0.98f, 0.56f) : color_f(0.96f, 0.94f, 0.86f), false, true, true, &tr);
+            std::string st_txt = aq.ready_to_turn_in ? "ГОТОВО · к Хранителю!" : ("Зона " + std::to_string(def->target_zone) + " · ур. " + std::to_string(def->min_level) + "–" + std::to_string(def->max_level));
+            draw_text(m_font_11, st_txt, make_rect(row_r.UpperLeftCorner.X + 8, row_r.UpperLeftCorner.Y + 24, row_r.getWidth() - 16, 18),
+                      aq.ready_to_turn_in ? color_f(0.68f, 0.98f, 0.72f) : color_f(0.58f, 0.78f, 0.90f));
+            m_click_zones.push_back(ClickZone{row_r, [this, i]() { m_quest_log_index = i; }, nullptr, nullptr});
+        }
+    } else {
+        draw_text(m_font_11, "У вас пока нет активных\nзаданий.\n\nПодойдите к Хранителю Заветов\nв Святилище и нажмите ЛКМ,\nчтобы взять квест под ваш\nтекущий уровень.",
+                  make_rect(left_p.UpperLeftCorner.X + 12, left_p.UpperLeftCorner.Y + 46, left_p.getWidth() - 24, 160),
+                  color_f(0.76f, 0.82f, 0.90f));
+    }
+
+    // Bottom status card on left showing available quests waiting at Sanctuary
+    {
+        const auto avail = m_world->get_available_quests();
+        const irr::core::recti info_r(left_p.UpperLeftCorner.X + 8, left_p.LowerRightCorner.Y - 56, left_p.LowerRightCorner.X - 8, left_p.LowerRightCorner.Y - 8);
+        draw_panel(info_r, color_f(0.06f, 0.09f, 0.14f, 0.95f), color_f(0.28f, 0.68f, 0.64f), 1);
+        char avb[96];
+        std::snprintf(avb, sizeof(avb), "Доступно у NPC (ур. %d): %zu", m_world->get_level(), avail.size());
+        draw_text(m_font_11, avb, make_rect(info_r.UpperLeftCorner.X + 8, info_r.UpperLeftCorner.Y + 6, info_r.getWidth() - 16, 18), color_f(0.36f, 0.94f, 0.88f));
+        draw_text(m_font_11, "Святилище: рядом с Моргрейном", make_rect(info_r.UpperLeftCorner.X + 8, info_r.UpperLeftCorner.Y + 25, info_r.getWidth() - 16, 18), color_f(0.84f, 0.86f, 0.92f));
+    }
+
+    // Right column: Quest Briefing, Objectives, Live Compass Navigation & Rewards (strictly read-only!)
+    const int rx = right_p.UpperLeftCorner.X + 14;
+    const int rw = right_p.getWidth() - 28;
+    int ry = right_p.UpperLeftCorner.Y + 12;
+
+    const irr::core::vector3df ppos = m_world->get_player_pos();
+    const irr::core::vector3df qpos = m_world->get_quest_npc_pos();
+
+    if (!active.empty()) {
+        const auto& aq = active[static_cast<size_t>(m_quest_log_index)];
+        const QuestDef* def = GameWorld::find_quest_def(aq.quest_id);
+        if (def) {
+            draw_text(m_font_18, def->title, make_rect(rx, ry, rw - 130, 26), color_f(0.99f, 0.88f, 0.44f));
+            draw_text(m_font_11, aq.ready_to_turn_in ? "[ГОТОВО К СДАЧЕ]" : ("[Ур. " + std::to_string(def->min_level) + "–" + std::to_string(def->max_level) + "]"),
+                      make_rect(rx + rw - 128, ry + 4, 128, 20),
+                      aq.ready_to_turn_in ? color_f(0.36f, 0.98f, 0.54f) : color_f(0.42f, 0.86f, 0.98f), true, true);
+            ry += 30;
+
+            // What to do box
+            const irr::core::recti instr_box(rx, ry, rx + rw, ry + 78);
+            draw_panel(instr_box, color_f(0.06f, 0.08f, 0.13f, 0.95f), color_f(0.30f, 0.36f, 0.48f), 1);
+            draw_text(m_font_11, "Что нужно сделать:", make_rect(rx + 8, ry + 4, rw - 16, 16), color_f(0.96f, 0.82f, 0.42f));
+            const auto lines = wrap_utf8_lines(m_font_11, def->instructions, {rw - 18, rw - 18, rw - 18});
+            for (size_t li = 0; li < lines.size(); ++li) {
+                draw_text(m_font_11, lines[li], make_rect(rx + 8, ry + 22 + static_cast<int>(li) * 16, rw - 16, 16), color_f(0.88f, 0.92f, 0.96f));
+            }
+            ry += 86;
+
+            // Objectives progress bars
+            draw_text(m_font_14, "Прогресс целей:", make_rect(rx, ry, rw, 20), color_f(0.36f, 0.90f, 0.92f));
+            ry += 24;
+            for (size_t oi = 0; oi < def->objectives.size(); ++oi) {
+                const auto& obj = def->objectives[oi];
+                const int cur = (oi < aq.progress.size()) ? aq.progress[oi] : 0;
+                const bool done = cur >= obj.required_count;
+                char obuf[160];
+                std::snprintf(obuf, sizeof(obuf), "%s%s: %d / %d", done ? "[V] " : "• ", obj.label.c_str(), cur, obj.required_count);
+                const float frac = static_cast<float>(cur) / static_cast<float>(std::max(1, obj.required_count));
+                draw_bar(make_rect(rx, ry, rw, 22), frac,
+                         done ? color_f(0.22f, 0.80f, 0.42f) : color_f(0.20f, 0.62f, 0.88f),
+                         color_f(0.04f, 0.05f, 0.08f), color_f(0.38f, 0.46f, 0.58f), obuf, m_font_11);
+                ry += 27;
+            }
+
+            // Live Approximate Navigation Box
+            ry += 6;
+            const irr::core::recti nav_box(rx, ry, rx + rw, ry + 96);
+            draw_panel(nav_box, color_f(0.05f, 0.10f, 0.14f, 0.96f),
+                       aq.ready_to_turn_in ? color_f(0.34f, 0.94f, 0.50f) : color_f(0.24f, 0.84f, 0.86f), 1);
+
+            float target_x = qpos.X;
+            float target_z = qpos.Z;
+            std::string nav_title;
+            std::string nav_dist_line;
+
+            if (aq.ready_to_turn_in) {
+                const float dx = qpos.X - ppos.X;
+                const float dz = qpos.Z - ppos.Z;
+                const float d = std::hypot(dx, dz);
+                nav_title = "Навигация: Вернитесь в Святилище к Хранителю Заветов";
+                if (d <= 9.5f) {
+                    nav_dist_line = "Вы уже рядом с Хранителем! Закройте папку и нажмите на него ЛКМ.";
+                } else {
+                    char nb[160];
+                    std::snprintf(nb, sizeof(nb), "Направление: %s · ~%d м от вас", compass_bearing_ru(dx, dz).c_str(), static_cast<int>(std::lround(d)));
+                    nav_dist_line = nb;
+                }
+            } else {
+                float min_r = 28.0f, max_r = 268.0f;
+                if (def->target_zone >= 1 && def->target_zone <= 6) {
+                    const auto& specs = WorldData::get_zone_specs();
+                    const auto& zs = specs[static_cast<size_t>(def->target_zone - 1)];
+                    min_r = zs.min_radius;
+                    max_r = zs.max_radius;
+                } else if (def->target_zone >= 7) {
+                    min_r = BOSS_ZONE_MIN_RADIUS;
+                    max_r = BOSS_ZONE_MAX_RADIUS;
+                }
+                const float pr = std::hypot(ppos.X, ppos.Z);
+                const float mid_r = (min_r + max_r) * 0.5f;
+                const float ang = (pr > 6.0f) ? std::atan2(ppos.Z, ppos.X) : 0.0f;
+                target_x = std::cos(ang) * mid_r;
+                target_z = std::sin(ang) * mid_r;
+                const float dx = target_x - ppos.X;
+                const float dz = target_z - ppos.Z;
+                nav_title = "Ориентир: " + zone_nav_name(def->target_zone);
+                if (pr >= min_r && pr <= max_r + 3.0f) {
+                    char nb[160];
+                    std::snprintf(nb, sizeof(nb), "Вы в нужной зоне (радиус %d м из %d–%d м). Ищите цели вокруг!",
+                                  static_cast<int>(std::lround(pr)), static_cast<int>(std::lround(min_r)), static_cast<int>(std::lround(max_r)));
+                    nav_dist_line = nb;
+                } else {
+                    const float dist_to_edge = (pr < min_r) ? (min_r - pr) : (pr - max_r);
+                    char nb[160];
+                    std::snprintf(nb, sizeof(nb), "Двигайтесь %s (%s от центра) · ~%d м до границы зоны",
+                                  (pr < min_r) ? "от центра острова" : "ближе к центру",
+                                  compass_bearing_ru(dx, dz).c_str(),
+                                  static_cast<int>(std::lround(dist_to_edge)));
+                    nav_dist_line = nb;
+                }
+            }
+
+            // Mini visual compass needle inside navigation box
+            const int ncx = rx + rw - 44;
+            const int ncy = ry + 48;
+            draw_circle_filled(ncx, ncy, 28, color_f(0.03f, 0.06f, 0.09f));
+            draw_circle_outline(ncx, ncy, 28, color_f(0.76f, 0.64f, 0.28f), 24);
+            draw_text(m_font_11, "С", make_rect(ncx - 8, ncy - 28, 16, 12), color_f(0.95f, 0.84f, 0.44f), true, true);
+            {
+                const float dx = target_x - ppos.X;
+                const float dz = target_z - ppos.Z;
+                const float len = std::hypot(dx, dz);
+                if (len > 1.0f) {
+                    const float ux = dx / len;
+                    const float uy = dz / len;
+                    const irr::core::position2di tip(ncx + static_cast<int>(std::lround(ux * 19.0f)),
+                                                     ncy + static_cast<int>(std::lround(uy * 19.0f)));
+                    m_driver->draw2DLine(irr::core::position2di(ncx, ncy), tip,
+                                         aq.ready_to_turn_in ? color_f(0.36f, 0.98f, 0.54f) : color_f(0.99f, 0.86f, 0.24f));
+                    draw_circle_filled(tip.X, tip.Y, 3, color_f(0.99f, 0.90f, 0.36f));
+                } else {
+                    draw_circle_filled(ncx, ncy, 5, color_f(0.36f, 0.98f, 0.54f));
+                }
+            }
+
+            draw_text(m_font_14, nav_title, make_rect(rx + 10, ry + 8, rw - 92, 22), color_f(0.36f, 0.96f, 0.88f));
+            const auto nlines = wrap_utf8_lines(m_font_11, nav_dist_line, {rw - 96, rw - 96});
+            for (size_t li = 0; li < nlines.size(); ++li) {
+                draw_text(m_font_11, nlines[li], make_rect(rx + 10, ry + 34 + static_cast<int>(li) * 18, rw - 96, 18), color_f(0.92f, 0.94f, 0.98f));
+            }
+            draw_text(m_font_11, "Ориентир также отмечен жёлтым маяком на радаре и карте [M].",
+                      make_rect(rx + 10, ry + 72, rw - 96, 18), color_f(0.72f, 0.80f, 0.88f));
+
+            // Reward footer (read-only preview)
+            const irr::core::recti rew_r(rx, right_p.LowerRightCorner.Y - 56, rx + rw, right_p.LowerRightCorner.Y - 10);
+            draw_panel(rew_r, color_f(0.06f, 0.08f, 0.12f, 0.95f), color_f(0.76f, 0.62f, 0.26f), 1);
+            std::string rew_txt = "Награда у Хранителя Заветов: +" + std::to_string(def->reward_xp) + " опыта · +" + std::to_string(def->reward_gold) + " зол.";
+            if (!def->reward_rarity.empty()) {
+                rew_txt += " · Экипировка (" + LootSystem::get_rarity_label(def->reward_rarity) + ", " + std::to_string(def->reward_item_level) + " ур.)";
+            }
+            draw_text(m_font_11, rew_txt, rew_r, color_f(0.99f, 0.88f, 0.44f), true, true);
+        }
+    } else {
+        const float dx = qpos.X - ppos.X;
+        const float dz = qpos.Z - ppos.Z;
+        const float d = std::hypot(dx, dz);
+        draw_text(m_font_18, "Поручения Святилища", make_rect(rx, ry, rw, 28), color_f(0.98f, 0.86f, 0.44f));
+        ry += 38;
+        char nb[256];
+        std::snprintf(nb, sizeof(nb),
+                      "Хранитель Заветов ждёт вас в Святилище рядом с Интендантом Моргрейном.\n\nНаправление до Святилища: %s (~%d м от вас).\nПодойдите вплотную к нему и нажмите ЛКМ, чтобы выбрать квест вашего уровня!",
+                      compass_bearing_ru(dx, dz).c_str(), static_cast<int>(std::lround(d)));
+        draw_text(m_font_14, nb, make_rect(rx, ry, rw, 160), color_f(0.88f, 0.92f, 0.96f));
+    }
+}
+
+void GameHUD::render_modal_quest_giver(int sw, int sh) {
+    if (!m_world->is_near_quest_npc()) {
+        m_modal = HudModal::None;
+        return;
+    }
+
+    const int w = 860, h = 550;
+    const int x0 = (sw - w) / 2;
+    const int y0 = std::max(8, (sh - h) / 2);
+    const irr::core::recti win(x0, y0, x0 + w, y0 + h);
+    draw_panel(win, color_f(0.055f, 0.072f, 0.115f, 0.97f), color_f(0.92f, 0.74f, 0.28f), 2);
+    m_blocking_rects.push_back(win);
+
+    draw_panel(make_rect(x0 + 12, y0 + 10, w - 138, 36), color_f(0.08f, 0.11f, 0.16f, 0.96f), color_f(0.76f, 0.60f, 0.26f), 1);
+    draw_text(m_font_18, "Хранитель Заветов — Задание для уровня " + std::to_string(m_world->get_level()),
+              make_rect(x0 + 22, y0 + 10, w - 158, 36), color_f(0.99f, 0.88f, 0.46f), false, true);
+    make_button(make_rect(x0 + w - 120, y0 + 10, 108, 36), "Закрыть [Esc]",
+                color_f(0.94f, 0.27f, 0.27f), [this]() { m_modal = HudModal::None; }, m_font_11);
+
+    struct Entry {
+        int mode = 0; // 0=turn-in, 1=available, 2=active_wip
+        QuestDef def;
+        std::vector<int> progress;
+    };
+    std::vector<Entry> entries;
+
+    const auto& active = m_world->get_active_quests();
+    for (const auto& aq : active) {
+        if (!aq.ready_to_turn_in) continue;
+        if (const QuestDef* d = GameWorld::find_quest_def(aq.quest_id)) {
+            entries.push_back({0, *d, aq.progress});
+        }
+    }
+    for (const auto& av : m_world->get_available_quests()) {
+        entries.push_back({1, av, std::vector<int>(av.objectives.size(), 0)});
+    }
+    for (const auto& aq : active) {
+        if (aq.ready_to_turn_in) continue;
+        if (const QuestDef* d = GameWorld::find_quest_def(aq.quest_id)) {
+            entries.push_back({2, *d, aq.progress});
+        }
+    }
+
+    const irr::core::recti left_p(x0 + 12, y0 + 54, x0 + 304, y0 + h - 12);
+    const irr::core::recti right_p(x0 + 312, y0 + 54, x0 + w - 12, y0 + h - 12);
+    draw_panel(left_p, color_f(0.04f, 0.055f, 0.095f, 0.94f), color_f(0.36f, 0.42f, 0.54f), 2);
+    draw_panel(right_p, color_f(0.045f, 0.06f, 0.105f, 0.94f), color_f(0.46f, 0.52f, 0.62f), 2);
+
+    draw_text(m_font_14, "Доступные и текущие:", make_rect(left_p.UpperLeftCorner.X + 10, left_p.UpperLeftCorner.Y + 8, left_p.getWidth() - 20, 22), color_f(0.95f, 0.86f, 0.48f));
+
+    if (entries.empty()) {
+        draw_text(m_font_14, "Все поручения для вашего\nтекущего уровня выполнены!\n\nПовышайте уровень, чтобы\nоткрылись новые задания\nдля более дальних зон.",
+                  make_rect(left_p.UpperLeftCorner.X + 12, left_p.UpperLeftCorner.Y + 46, left_p.getWidth() - 24, 180),
+                  color_f(0.78f, 0.86f, 0.94f));
+        return;
+    }
+
+    m_quest_giver_index = clamp_i(m_quest_giver_index, 0, static_cast<int>(entries.size()) - 1);
+    for (int i = 0; i < static_cast<int>(entries.size()); ++i) {
+        const auto& en = entries[static_cast<size_t>(i)];
+        const int ry = left_p.UpperLeftCorner.Y + 36 + i * 54;
+        if (ry + 50 > left_p.LowerRightCorner.Y - 8) break;
+        const irr::core::recti rr(left_p.UpperLeftCorner.X + 8, ry, left_p.LowerRightCorner.X - 8, ry + 48);
+        const bool sel = (i == m_quest_giver_index);
+        const irr::video::SColor bd = (en.mode == 0) ? color_f(0.34f, 0.94f, 0.50f)
+                                    : ((en.mode == 1) ? color_f(0.98f, 0.82f, 0.26f) : color_f(0.42f, 0.56f, 0.72f));
+        draw_panel(rr, sel ? color_f(0.11f, 0.16f, 0.24f, 0.98f) : color_f(0.06f, 0.08f, 0.13f, 0.94f), bd, sel ? 2 : 1);
+        const std::string tag = (en.mode == 0) ? "[?] Сдать" : ((en.mode == 1) ? "[!] Новое" : "[…] В работе");
+        const irr::core::recti tr(rr.UpperLeftCorner.X + 8, rr.UpperLeftCorner.Y + 4, rr.LowerRightCorner.X - 8, rr.UpperLeftCorner.Y + 22);
+        draw_text(m_font_11, truncate_utf8_px(m_font_11, en.def.title, tr.getWidth()), tr, color_f(0.98f, 0.94f, 0.84f), false, true, true, &tr);
+        draw_text(m_font_11, tag + " · Ур. " + std::to_string(en.def.min_level) + "–" + std::to_string(en.def.max_level),
+                  make_rect(rr.UpperLeftCorner.X + 8, rr.UpperLeftCorner.Y + 24, rr.getWidth() - 16, 18), bd);
+        m_click_zones.push_back(ClickZone{rr, [this, i]() { m_quest_giver_index = i; }, nullptr, nullptr});
+    }
+
+    const Entry& sel_e = entries[static_cast<size_t>(m_quest_giver_index)];
+    const int rx = right_p.UpperLeftCorner.X + 14;
+    const int rw = right_p.getWidth() - 28;
+    int ry = right_p.UpperLeftCorner.Y + 14;
+
+    draw_text(m_font_18, sel_e.def.title, make_rect(rx, ry, rw, 26), color_f(0.99f, 0.88f, 0.44f));
+    ry += 28;
+    draw_text(m_font_11, zone_nav_name(sel_e.def.target_zone), make_rect(rx, ry, rw, 18), color_f(0.36f, 0.92f, 0.88f));
+    ry += 24;
+
+    // NPC dialogue quote
+    const irr::core::recti sum_box(rx, ry, rx + rw, ry + 64);
+    draw_panel(sum_box, color_f(0.06f, 0.08f, 0.12f, 0.95f), color_f(0.32f, 0.38f, 0.48f), 1);
+    const auto slines = wrap_utf8_lines(m_font_11, sel_e.def.summary, {rw - 18, rw - 18, rw - 18});
+    for (size_t li = 0; li < slines.size(); ++li) {
+        draw_text(m_font_11, slines[li], make_rect(rx + 8, ry + 6 + static_cast<int>(li) * 17, rw - 16, 17), color_f(0.90f, 0.92f, 0.96f));
+    }
+    ry += 72;
+
+    draw_text(m_font_14, "Цели поручения:", make_rect(rx, ry, rw, 20), color_f(0.96f, 0.82f, 0.42f));
+    ry += 24;
+    for (size_t oi = 0; oi < sel_e.def.objectives.size(); ++oi) {
+        const auto& obj = sel_e.def.objectives[oi];
+        const int cur = (oi < sel_e.progress.size()) ? sel_e.progress[oi] : 0;
+        char obuf[160];
+        if (sel_e.mode == 1) {
+            std::snprintf(obuf, sizeof(obuf), "• %s: %d", obj.label.c_str(), obj.required_count);
+        } else {
+            std::snprintf(obuf, sizeof(obuf), "• %s: %d / %d", obj.label.c_str(), cur, obj.required_count);
+        }
+        draw_text(m_font_11, obuf, make_rect(rx + 6, ry, rw - 12, 20),
+                  (cur >= obj.required_count) ? color_f(0.42f, 0.98f, 0.56f) : color_f(0.88f, 0.92f, 0.96f));
+        ry += 22;
+    }
+
+    ry += 8;
+    const irr::core::recti rew_box(rx, ry, rx + rw, ry + 62);
+    draw_panel(rew_box, color_f(0.06f, 0.08f, 0.13f, 0.96f), color_f(0.84f, 0.66f, 0.24f), 1);
+    draw_text(m_font_14, "Награда:", make_rect(rx + 10, ry + 6, rw - 20, 20), color_f(0.99f, 0.86f, 0.36f));
+    std::string rstr = "+" + std::to_string(sel_e.def.reward_xp) + " опыта   ·   +" + std::to_string(sel_e.def.reward_gold) + " золота";
+    if (!sel_e.def.reward_rarity.empty()) {
+        rstr += "   ·   " + LootSystem::get_rarity_label(sel_e.def.reward_rarity) + " экипировка (" + std::to_string(sel_e.def.reward_item_level) + " ур.)";
+    }
+    draw_text(m_font_11, rstr, make_rect(rx + 10, ry + 32, rw - 20, 20), color_f(0.94f, 0.96f, 0.98f));
+
+    const int act_y = right_p.LowerRightCorner.Y - 48;
+    if (sel_e.mode == 0) {
+        make_button(make_rect(rx, act_y, 290, 36), "Сдать квест и забрать награду", color_f(0.24f, 0.86f, 0.44f),
+                    [this, qid = sel_e.def.id]() { m_world->turn_in_quest(qid); }, m_font_14);
+    } else if (sel_e.mode == 1) {
+        make_button(make_rect(rx, act_y, 240, 36), "Принять квест", color_f(0.24f, 0.84f, 0.92f),
+                    [this, qid = sel_e.def.id]() { m_world->accept_quest(qid); }, m_font_14);
+    } else {
+        draw_panel(make_rect(rx, act_y, 320, 36), color_f(0.08f, 0.10f, 0.15f), color_f(0.42f, 0.50f, 0.62f), 1);
+        draw_text(m_font_11, "Квест выполняется — цели в мире", make_rect(rx, act_y, 320, 36), color_f(0.76f, 0.82f, 0.90f), true, true);
+    }
+}
+
 void GameHUD::render_modal_world_map(int sw, int sh) {
     const int w = 760, h = 540;
     const int x0 = (sw - w) / 2;
@@ -3248,23 +3688,24 @@ void GameHUD::render_modal_settings(int sw, int sh) {
         rows.push_back({"ui_bags", "Сумки", &m_keybinds.bags_win});
         rows.push_back({"ui_talents", "Окно талантов", &m_keybinds.talents_win});
         rows.push_back({"ui_spellbook", "Книга умений", &m_keybinds.spellbook_win});
+        rows.push_back({"ui_quests", "Папка квестов", &m_keybinds.quests_win});
         rows.push_back({"ui_shop", "Лавка Интенданта", &m_keybinds.shop_win});
         rows.push_back({"ui_map", "Карта мира", &m_keybinds.map_win});
         rows.push_back({"ui_loot", "Сбор трофеев", &m_keybinds.loot_key});
         rows.push_back({"ui_target_cycle", "Следующая цель", &m_keybinds.target_cycle});
 
         for (size_t i = 0; i < rows.size(); ++i) {
-            const int col = static_cast<int>(i / 10);
-            const int row = static_cast<int>(i % 10);
+            const int col = static_cast<int>(i / 11);
+            const int row = static_cast<int>(i % 11);
             const int rx = body.UpperLeftCorner.X + 12 + col * 246;
-            const int ry = body.UpperLeftCorner.Y + 12 + row * 34;
-            const irr::core::recti lr = make_rect(rx, ry + 4, 146, 22);
+            const int ry = body.UpperLeftCorner.Y + 10 + row * 31;
+            const irr::core::recti lr = make_rect(rx, ry + 3, 146, 22);
             draw_text(m_font_11, truncate_utf8_px(m_font_11, rows[i].lbl, lr.getWidth()),
                       lr, color_f(0.88f, 0.92f, 0.96f), false, true, true, &lr);
             const std::string act = rows[i].act;
             const bool is_reb = (m_rebinding_action == act);
             const std::string cap = is_reb ? "Нажмите..." : key_name(*rows[i].ptr);
-            make_button(make_rect(rx + 150, ry + 1, 86, 26), cap,
+            make_button(make_rect(rx + 150, ry + 1, 86, 25), cap,
                         is_reb ? color_f(0.98f, 0.80f, 0.24f) : color_f(0.22f, 0.74f, 0.97f),
                         [this, act]() { m_rebinding_action = act; });
         }
@@ -3283,6 +3724,7 @@ void GameHUD::render_modal_settings(int sw, int sh) {
             {"skeleton_tank", "Скелет-танк"},
             {"skeleton_mage", "Скелет-маг"},
             {"skeleton_crossbow", "Скелет-арбалетчик"},
+            {"quest_npc", "NPC · Хранитель квестов"},
             {"bunny", "Зона 1 · Кролик"}, {"frog", "Зоны 1–2 · Лягушка"},
             {"birb", "Зона 1 · Птица"}, {"mushroom_king", "Зона 1 · Король грибов"},
             {"cactoro", "Зона 2 · Какторо"}, {"tribal", "Зоны 2–3 · Племенной воин"},
@@ -4038,6 +4480,7 @@ bool GameHUD::handle_key_press(irr::EKEY_CODE kc) {
         else if (m_rebinding_action == "ui_bags") target_ptr = &m_keybinds.bags_win;
         else if (m_rebinding_action == "ui_talents") target_ptr = &m_keybinds.talents_win;
         else if (m_rebinding_action == "ui_spellbook") target_ptr = &m_keybinds.spellbook_win;
+        else if (m_rebinding_action == "ui_quests") target_ptr = &m_keybinds.quests_win;
         else if (m_rebinding_action == "ui_shop") target_ptr = &m_keybinds.shop_win;
         else if (m_rebinding_action == "ui_map") target_ptr = &m_keybinds.map_win;
         else if (m_rebinding_action == "ui_loot") target_ptr = &m_keybinds.loot_key;
@@ -4047,8 +4490,8 @@ bool GameHUD::handle_key_press(irr::EKEY_CODE kc) {
             const irr::EKEY_CODE prev = *target_ptr;
             std::vector<irr::EKEY_CODE*> all_ptrs = {
                 &m_keybinds.char_win, &m_keybinds.bags_win, &m_keybinds.talents_win,
-                &m_keybinds.spellbook_win, &m_keybinds.shop_win, &m_keybinds.map_win,
-                &m_keybinds.loot_key, &m_keybinds.target_cycle
+                &m_keybinds.spellbook_win, &m_keybinds.quests_win, &m_keybinds.shop_win,
+                &m_keybinds.map_win, &m_keybinds.loot_key, &m_keybinds.target_cycle
             };
             for (auto& k : m_keybinds.bar_keys) all_ptrs.push_back(&k);
             for (irr::EKEY_CODE* p : all_ptrs) {
@@ -4106,6 +4549,10 @@ bool GameHUD::handle_key_press(irr::EKEY_CODE kc) {
     }
     if (kc == m_keybinds.spellbook_win) {
         toggle_modal(HudModal::Spellbook);
+        return true;
+    }
+    if (kc == m_keybinds.quests_win) {
+        toggle_modal(HudModal::QuestLog);
         return true;
     }
     if (kc == m_keybinds.shop_win) {

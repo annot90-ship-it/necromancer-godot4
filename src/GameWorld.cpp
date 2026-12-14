@@ -660,6 +660,36 @@ void GameWorld::create_sanctuary() {
         mrn->setScale(irr::core::vector3df(1.0f, 0.18f, 1.0f));
     }
     mring->drop();
+
+    // Quest Giver NPC ("quest_npc") next to Morgain inside Sanctuary
+    m_quest_npc_asset = m_loader.load_skinned_gltf("assets/models/monsters/Monkroose.gltf", ModelLoader::monster_clips());
+    m_quest_npc_pos.Y = effective_ground_y(m_quest_npc_pos.X, m_quest_npc_pos.Z);
+    if (m_quest_npc_asset.valid) {
+        m_quest_npc_node = m_smgr->addAnimatedMeshSceneNode(m_quest_npc_asset.mesh);
+        if (m_quest_npc_node) {
+            const float yaw_deg = std::atan2(-m_quest_npc_pos.X, -m_quest_npc_pos.Z) * (180.0f / PI_F) + 180.0f;
+            const ModelAdjustment qadj = get_model_adjustment("quest_npc");
+            const float sc = (1.92f / std::max(0.1f, m_quest_npc_asset.height)) * qadj.scale;
+            const float gy = model_ground_offset(m_quest_npc_asset, sc, qadj) + qadj.ground_offset;
+            m_quest_npc_node->setPosition(irr::core::vector3df(m_quest_npc_pos.X, m_quest_npc_pos.Y + gy, m_quest_npc_pos.Z));
+            m_quest_npc_node->setRotation(compose_model_rotation(yaw_deg, m_quest_npc_asset, qadj));
+            m_quest_npc_node->setScale(irr::core::vector3df(sc, sc, sc));
+            auto it_clip = m_quest_npc_asset.clips.find("idle");
+            if (it_clip != m_quest_npc_asset.clips.end()) {
+                const irr::f32 f = it_clip->second.start_frame;
+                m_quest_npc_node->setFrameLoop(static_cast<irr::s32>(f), static_cast<irr::s32>(f));
+                m_quest_npc_node->setAnimationSpeed(0.0f);
+                m_quest_npc_node->setLoopMode(false);
+                m_quest_npc_node->setCurrentFrame(f);
+            }
+        }
+    }
+    irr::scene::IMesh* qring = create_torus_mesh(0.72f, 0.84f, 16, 5, color_f(0.24f, 0.92f, 0.86f, 0.88f), true);
+    if (auto* qrn = m_smgr->addMeshSceneNode(qring)) {
+        qrn->setPosition(irr::core::vector3df(m_quest_npc_pos.X, m_quest_npc_pos.Y + 0.055f, m_quest_npc_pos.Z));
+        qrn->setScale(irr::core::vector3df(1.0f, 0.18f, 1.0f));
+    }
+    qring->drop();
 }
 
 void GameWorld::create_zone_boundary_rings() {
@@ -2065,7 +2095,7 @@ void GameWorld::handle_world_left_click(int screen_x, int screen_y) {
     );
 
     float best_t = 65.0f;
-    int hit_kind = 0; // 1=merchant, 2=pickup, 3=enemy
+    int hit_kind = 0; // 1=merchant, 2=pickup, 3=enemy, 4=minion, 5=quest_npc
     int hit_idx = -1;
 
     // 1. Quartermaster Morgain NPC
@@ -2074,6 +2104,15 @@ void GameWorld::handle_world_left_click(int screen_x, int screen_y) {
         if (t >= 0.0f && t < best_t) {
             best_t = t;
             hit_kind = 1;
+        }
+    }
+
+    // 1b. Quest Giver NPC
+    {
+        const float t = ray_sphere_t(ray, m_quest_npc_pos + irr::core::vector3df(0.0f, 1.15f, 0.0f), 1.40f);
+        if (t >= 0.0f && t < best_t) {
+            best_t = t;
+            hit_kind = 5;
         }
     }
 
@@ -2119,6 +2158,12 @@ void GameWorld::handle_world_left_click(int screen_x, int screen_y) {
 
     if (hit_kind == 1) {
         m_shop_open_req = true;
+    } else if (hit_kind == 5) {
+        if (!is_near_quest_npc()) {
+            push_toast("Подойдите ближе к Хранителю Заветов!");
+        } else {
+            m_quest_open_req = true;
+        }
     } else if (hit_kind == 2 && hit_idx >= 0) {
         if (m_pickups[static_cast<size_t>(hit_idx)].pos.getDistanceFromSQ(m_player_pos) > 256.0f) {
             push_toast("Подойдите ближе, чтобы забрать трофей!");
@@ -2857,6 +2902,24 @@ void GameWorld::refresh_minimap_blips() {
             m_minimap_blips.push_back({b.is_boss ? 3 : 2, b.tier, b.pos.X, b.pos.Z});
         }
     }
+    m_minimap_blips.push_back({4, "quest_npc", m_quest_npc_pos.X, m_quest_npc_pos.Z});
+    for (const auto& aq : m_active_quests) {
+        if (aq.ready_to_turn_in) continue;
+        if (const QuestDef* def = find_quest_def(aq.quest_id)) {
+            float target_r = 120.0f;
+            if (def->target_zone >= 1 && def->target_zone <= 6) {
+                const auto& specs = WorldData::get_zone_specs();
+                const auto& zs = specs[static_cast<size_t>(def->target_zone - 1)];
+                target_r = (zs.min_radius + zs.max_radius) * 0.5f;
+            } else if (def->target_zone >= 7) {
+                target_r = 2784.0f;
+            }
+            const float pr = std::hypot(m_player_pos.X, m_player_pos.Z);
+            const float ang = (pr > 8.0f) ? std::atan2(m_player_pos.Z, m_player_pos.X) : 0.0f;
+            m_minimap_blips.push_back({5, "quest_target", std::cos(ang) * target_r, std::sin(ang) * target_r});
+            break;
+        }
+    }
 }
 
 void GameWorld::play_player_clip(const std::string& clip, float speed_scale, bool force) {
@@ -3327,6 +3390,7 @@ void GameWorld::damage_enemy(int enemy_idx, float amount, int source_kind, bool 
 
 void GameWorld::on_enemy_killed(EnemyUnit& e) {
     m_kills_count += 1;
+    update_quests_on_kill(e);
     award_xp(e.xp_reward);
     const int harvest_rank = get_talent_rank("soul_harvest");
     if (harvest_rank > 0) {
@@ -3358,7 +3422,7 @@ void GameWorld::award_xp(int amount) {
         m_player_xp -= m_player_xp_next;
         m_player_level += 1;
         m_talent_points += 1;
-        m_player_xp_next = static_cast<int>(std::lround(static_cast<float>(m_player_xp_next) * 1.42f + 67.5f));
+        m_player_xp_next = static_cast<int>(std::lround(static_cast<float>(m_player_xp_next) * 1.42f + 87.75f));
         leveled = true;
     }
     if (m_player_level >= MAX_PLAYER_LEVEL) {
@@ -4498,6 +4562,17 @@ void GameWorld::set_model_adjustment(const std::string& model_id, const ModelAdj
         return;
     }
 
+    if (model_id == "quest_npc") {
+        if (!m_quest_npc_asset.valid || !m_quest_npc_node) return;
+        const float yaw_deg = std::atan2(-m_quest_npc_pos.X, -m_quest_npc_pos.Z) * (180.0f / PI_F) + 180.0f;
+        const float sc = (1.92f / std::max(0.1f, m_quest_npc_asset.height)) * adj.scale;
+        const float gy = model_ground_offset(m_quest_npc_asset, sc, adj) + adj.ground_offset;
+        m_quest_npc_node->setScale(irr::core::vector3df(sc));
+        m_quest_npc_node->setPosition(irr::core::vector3df(m_quest_npc_pos.X, m_quest_npc_pos.Y + gy, m_quest_npc_pos.Z));
+        m_quest_npc_node->setRotation(compose_model_rotation(yaw_deg, m_quest_npc_asset, adj));
+        return;
+    }
+
     if (model_id.rfind("skeleton_", 0) == 0) {
         const std::string kind = model_id.substr(9);
         auto asset_it = m_minion_assets.find(kind);
@@ -4626,6 +4701,30 @@ bool GameWorld::replace_model_file(const std::string& model_id, const std::strin
             }
         }
         if (old_mesh) old_mesh->drop();
+    } else if (asset_id == "quest_npc") {
+        SkinnedModelAsset fresh = load_asset(color_f(0.46f, 0.72f, 0.68f), ModelLoader::monster_clips());
+        if (!fresh.valid) return false;
+        irr::scene::ISkinnedMesh* old_mesh = m_quest_npc_asset.mesh;
+        m_quest_npc_asset = fresh;
+        const ModelAdjustment qadj = get_model_adjustment("quest_npc");
+        if (m_quest_npc_node) {
+            m_quest_npc_node->setMesh(fresh.mesh);
+            const float yaw_deg = std::atan2(-m_quest_npc_pos.X, -m_quest_npc_pos.Z) * (180.0f / PI_F) + 180.0f;
+            const float sc = (1.92f / std::max(0.1f, fresh.height)) * qadj.scale;
+            const float gy = model_ground_offset(fresh, sc, qadj) + qadj.ground_offset;
+            m_quest_npc_node->setScale(irr::core::vector3df(sc));
+            m_quest_npc_node->setPosition(irr::core::vector3df(m_quest_npc_pos.X, m_quest_npc_pos.Y + gy, m_quest_npc_pos.Z));
+            m_quest_npc_node->setRotation(compose_model_rotation(yaw_deg, fresh, qadj));
+            auto it_clip = fresh.clips.find("idle");
+            if (it_clip != fresh.clips.end()) {
+                const irr::f32 f = it_clip->second.start_frame;
+                m_quest_npc_node->setFrameLoop(static_cast<irr::s32>(f), static_cast<irr::s32>(f));
+                m_quest_npc_node->setAnimationSpeed(0.0f);
+                m_quest_npc_node->setLoopMode(false);
+                m_quest_npc_node->setCurrentFrame(f);
+            }
+        }
+        if (old_mesh) old_mesh->drop();
     } else {
         const auto defs = WorldData::get_monster_defs();
         auto def_it = defs.find(asset_id);
@@ -4725,10 +4824,167 @@ bool GameWorld::pop_shop_open_request() {
     return r;
 }
 
+bool GameWorld::pop_quest_open_request() {
+    const bool r = m_quest_open_req;
+    m_quest_open_req = false;
+    return r;
+}
+
 bool GameWorld::pop_char_equip_anim_trigger() {
     const bool r = m_char_equip_anim_req;
     m_char_equip_anim_req = false;
     return r;
+}
+
+const QuestDef* GameWorld::find_quest_def(const std::string& quest_id) {
+    for (const auto& q : WorldData::get_quest_defs()) {
+        if (q.id == quest_id) return &q;
+    }
+    return nullptr;
+}
+
+bool GameWorld::is_near_quest_npc() const {
+    return m_player_pos.getDistanceFromSQ(m_quest_npc_pos) <= (9.5f * 9.5f);
+}
+
+bool GameWorld::is_quest_completed(const std::string& quest_id) const {
+    return std::find(m_completed_quests.begin(), m_completed_quests.end(), quest_id) != m_completed_quests.end();
+}
+
+std::vector<QuestDef> GameWorld::get_available_quests() const {
+    std::vector<QuestDef> out;
+    for (const auto& q : WorldData::get_quest_defs()) {
+        if (m_player_level < q.min_level || m_player_level > q.max_level) continue;
+        if (is_quest_completed(q.id)) continue;
+        bool active = false;
+        for (const auto& aq : m_active_quests) {
+            if (aq.quest_id == q.id) {
+                active = true;
+                break;
+            }
+        }
+        if (!active) out.push_back(q);
+    }
+    return out;
+}
+
+int GameWorld::get_quest_npc_marker_state() const {
+    for (const auto& aq : m_active_quests) {
+        if (aq.ready_to_turn_in) return 2;
+    }
+    if (!get_available_quests().empty()) return 1;
+    if (!m_active_quests.empty()) return 3;
+    return 0;
+}
+
+bool GameWorld::accept_quest(const std::string& quest_id) {
+    if (!is_near_quest_npc()) {
+        push_toast("Подойдите к Хранителю Заветов в Святилище!");
+        return false;
+    }
+    const QuestDef* def = find_quest_def(quest_id);
+    if (!def) return false;
+    if (m_player_level < def->min_level || m_player_level > def->max_level) return false;
+    if (is_quest_completed(quest_id)) return false;
+    for (const auto& aq : m_active_quests) {
+        if (aq.quest_id == quest_id) return false;
+    }
+    ActiveQuestState st;
+    st.quest_id = quest_id;
+    st.progress.assign(def->objectives.size(), 0);
+    st.ready_to_turn_in = def->objectives.empty();
+    m_active_quests.push_back(std::move(st));
+    if (m_audio) m_audio->play_ui_click();
+    push_toast("Принят квест: " + def->title);
+    push_log("[Квест] Принят: " + def->title, "system");
+    refresh_minimap_blips();
+    return true;
+}
+
+bool GameWorld::turn_in_quest(const std::string& quest_id) {
+    if (!is_near_quest_npc()) {
+        push_toast("Сдать квест можно только лично у Хранителя Заветов!");
+        return false;
+    }
+    for (size_t i = 0; i < m_active_quests.size(); ++i) {
+        if (m_active_quests[i].quest_id != quest_id) continue;
+        if (!m_active_quests[i].ready_to_turn_in) return false;
+        const QuestDef* def = find_quest_def(quest_id);
+        if (!def) return false;
+        m_active_quests.erase(m_active_quests.begin() + static_cast<ptrdiff_t>(i));
+        m_completed_quests.push_back(quest_id);
+        m_player_gold += def->reward_gold;
+        if (!def->reward_rarity.empty()) {
+            const Item reward_item = LootSystem::make_quest_reward_item(def->target_zone, def->reward_rarity, def->reward_item_level);
+            if (!add_item_to_inventory(reward_item)) {
+                spawn_loot_pickup(m_player_pos + irr::core::vector3df(0.8f, 0.0f, 0.8f), 0, {reward_item});
+            } else {
+                push_log("[Квест] Получена награда: " + reward_item.name, "loot");
+            }
+        }
+        award_xp(def->reward_xp);
+        if (m_audio) m_audio->play_level_up();
+        char tbuf[128];
+        std::snprintf(tbuf, sizeof(tbuf), "Квест сдан: %s (+%d оп., +%d зол.)",
+                      def->title.c_str(), def->reward_xp, def->reward_gold);
+        push_toast(tbuf);
+        push_log(std::string("[Квест] Выполнен: ") + def->title, "loot");
+        refresh_minimap_blips();
+        return true;
+    }
+    return false;
+}
+
+void GameWorld::update_quests_on_kill(const EnemyUnit& e) {
+    for (auto& aq : m_active_quests) {
+        if (aq.ready_to_turn_in) continue;
+        const QuestDef* def = find_quest_def(aq.quest_id);
+        if (!def || aq.progress.size() != def->objectives.size()) continue;
+        bool updated_this_quest = false;
+        for (size_t oi = 0; oi < def->objectives.size(); ++oi) {
+            const QuestObjectiveDef& obj = def->objectives[oi];
+            if (aq.progress[oi] >= obj.required_count) continue;
+            if (e.zone_level < obj.min_zone || e.zone_level > obj.max_zone) continue;
+
+            bool variant_match = false;
+            for (const auto& tv : obj.target_variants) {
+                if (tv == e.variant_id || (tv == "any_boss" && e.is_boss)) {
+                    variant_match = true;
+                    break;
+                }
+            }
+            if (!variant_match) continue;
+
+            if (obj.kind == "kill") {
+                aq.progress[oi] = std::min(obj.required_count, aq.progress[oi] + 1);
+                updated_this_quest = true;
+            } else if (obj.kind == "collect") {
+                const float eff_chance = e.is_boss ? 1.0f : (e.is_miniboss ? std::min(1.0f, obj.drop_chance * 1.35f) : obj.drop_chance);
+                if (randf01() <= eff_chance) {
+                    aq.progress[oi] = std::min(obj.required_count, aq.progress[oi] + 1);
+                    updated_this_quest = true;
+                    char lbuf[128];
+                    std::snprintf(lbuf, sizeof(lbuf), "[Квест] %s (%d/%d)", obj.label.c_str(), aq.progress[oi], obj.required_count);
+                    push_log(lbuf, "loot");
+                }
+            }
+        }
+        if (updated_this_quest) {
+            bool all_done = true;
+            for (size_t oi = 0; oi < def->objectives.size(); ++oi) {
+                if (aq.progress[oi] < def->objectives[oi].required_count) {
+                    all_done = false;
+                    break;
+                }
+            }
+            if (all_done) {
+                aq.ready_to_turn_in = true;
+                if (m_audio) m_audio->play_loot();
+                push_toast("Квест готов: " + def->title + "! Вернитесь к Хранителю Заветов.");
+                push_log("[Квест] Все цели выполнены: " + def->title + " — вернитесь в Святилище.", "system");
+            }
+        }
+    }
 }
 
 void GameWorld::push_toast(const std::string& text) {

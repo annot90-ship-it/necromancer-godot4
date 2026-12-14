@@ -33,6 +33,7 @@ struct KeyBindings {
     irr::EKEY_CODE map_win = irr::KEY_KEY_M;
     irr::EKEY_CODE shop_win = irr::KEY_KEY_P;
     irr::EKEY_CODE spellbook_win = irr::KEY_KEY_K;
+    irr::EKEY_CODE quests_win = irr::KEY_KEY_L;
     irr::EKEY_CODE loot_key = irr::KEY_KEY_G;
     irr::EKEY_CODE target_cycle = irr::KEY_TAB;
     std::array<irr::EKEY_CODE, 22> bar_keys = {
@@ -208,10 +209,16 @@ struct CylinderCollider {
 };
 
 struct MinimapBlip {
-    int kind = 0; // 0=ally, 1=enemy, 2=miniboss, 3=boss
+    int kind = 0; // 0=ally, 1=enemy, 2=miniboss, 3=boss, 4=quest_npc, 5=quest_target
     std::string tier;
     float x = 0.0f;
     float z = 0.0f;
+};
+
+struct ActiveQuestState {
+    std::string quest_id;
+    std::vector<int> progress;
+    bool ready_to_turn_in = false;
 };
 
 struct PlayerStatsSummary {
@@ -362,6 +369,16 @@ public:
     const std::vector<LootPickupEntity>& get_pickups() const { return m_pickups; }
     const std::vector<MinimapBlip>& get_minimap_blips() const { return m_minimap_blips; }
     irr::core::vector3df get_merchant_pos() const { return m_merchant_pos; }
+    irr::core::vector3df get_quest_npc_pos() const { return m_quest_npc_pos; }
+    bool is_near_quest_npc() const;
+    bool pop_quest_open_request();
+    std::vector<QuestDef> get_available_quests() const;
+    const std::vector<ActiveQuestState>& get_active_quests() const { return m_active_quests; }
+    bool is_quest_completed(const std::string& quest_id) const;
+    int get_quest_npc_marker_state() const; // 0=none, 1=available(!), 2=turn-in(?), 3=active-wip
+    bool accept_quest(const std::string& quest_id);
+    bool turn_in_quest(const std::string& quest_id);
+    static const QuestDef* find_quest_def(const std::string& quest_id);
 
     std::vector<std::string> consume_pending_toasts();
     const std::deque<ChatLogEntry>& get_chat_log() const { return m_chat_log; }
@@ -412,6 +429,7 @@ private:
     void damage_enemy(int enemy_idx, float amount, int source_kind = 0, bool is_crit = false);
     void spawn_floating_damage(const irr::core::vector3df& world_pos, float amount, irr::video::SColor col, bool is_crit = false);
     void on_enemy_killed(EnemyUnit& e);
+    void update_quests_on_kill(const EnemyUnit& e);
     void award_xp(int amount);
 
     void apply_player_stats(bool restore_full);
@@ -461,9 +479,12 @@ private:
     irr::scene::IMeshSceneNode* m_dais_ring = nullptr;
     irr::core::vector3df m_merchant_pos{6.8f, 0.0f, 4.2f};
     irr::scene::IAnimatedMeshSceneNode* m_merchant_node = nullptr;
+    irr::core::vector3df m_quest_npc_pos{4.2f, 0.0f, 7.6f};
+    irr::scene::IAnimatedMeshSceneNode* m_quest_npc_node = nullptr;
 
     // Cached meshes
     SkinnedModelAsset m_necro_asset;
+    SkinnedModelAsset m_quest_npc_asset;
     std::unordered_map<std::string, SkinnedModelAsset> m_minion_assets;
     std::unordered_map<std::string, SkinnedModelAsset> m_monster_assets;
     std::unordered_map<std::string, StaticModelAsset> m_nature_assets;
@@ -584,7 +605,7 @@ private:
     // RPG state
     int m_player_level = 1;
     int m_player_xp = 0;
-    int m_player_xp_next = 225;
+    int m_player_xp_next = 293;
     int m_xp_multiplier = 1;
     float m_admin_ability_damage = 1.0f;
     float m_admin_enemy_damage = 1.0f;
@@ -604,6 +625,8 @@ private:
     std::vector<Item> m_inventory;
     std::vector<Item> m_merchant_stock;
     PlayerStatsSummary m_stats;
+    std::vector<ActiveQuestState> m_active_quests;
+    std::vector<std::string> m_completed_quests;
 
     // Timers & queues
     double m_elapsed_sec = 0.0;
@@ -614,6 +637,7 @@ private:
     std::vector<std::string> m_pending_toasts;
     std::deque<ChatLogEntry> m_chat_log;
     bool m_shop_open_req = false;
+    bool m_quest_open_req = false;
     bool m_char_equip_anim_req = false;
 
     // Temporary paired portals: field portal <-> Sanctuary portal.
