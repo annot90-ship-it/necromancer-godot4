@@ -2661,6 +2661,7 @@ void GameHUD::render_modal_talents(int sw, int sh) {
     }
 
     // Talent Nodes
+    const int pts = m_world->get_talent_points();
     const int plvl = m_world->get_level();
     for (const auto& td : defs) {
         if (td.branch != active_branch) continue;
