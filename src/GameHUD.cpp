@@ -3109,6 +3109,8 @@ void GameHUD::render_modal_talents(int sw, int sh) {
     make_button(make_rect(x0 + 14, fy, 170, 30), rtxt, color_f(0.76f, 0.28f, 0.22f),
                 [this]() { m_world->respec_talents(); });
 
+    const int pts = m_world->get_talent_points();
+    const int plvl = m_world->get_level();
     char pstr[96];
     snprintf(pstr, sizeof(pstr), "Очков: %d · Армия: %d/%d (Ур. %d)",
                   pts, m_world->get_army_count(), m_world->compute_squad_caps().total, plvl);
