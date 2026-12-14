@@ -1361,7 +1361,8 @@ void GameWorld::spawn_all_zone_encounters() {
         const float span = spec.max_radius - spec.min_radius;
         const float zone_area = PI_F * (spec.max_radius * spec.max_radius - spec.min_radius * spec.min_radius);
         // One roaming group per roughly 48 x 48 game-meter cell; each group has five mobs.
-        const int pack_count = std::max(8, static_cast<int>(std::lround(zone_area / (48.0f * 48.0f))));
+        const int base_pack_count = static_cast<int>(std::lround(zone_area / (48.0f * 48.0f)));
+        const int pack_count = std::max(8, base_pack_count - spec.miniboss_count * 3);
         const int target_mob_count = pack_count * 5;
         int pack_total = 0;
 
@@ -1416,8 +1417,9 @@ void GameWorld::spawn_all_zone_encounters() {
         }
 
         const float mb_r = spec.min_radius + span * 0.90f;
-        for (int j = 0; j < spec.miniboss_count; ++j) {
-            const float ma = (static_cast<float>(j) / static_cast<float>(spec.miniboss_count)) * TAU_F + 0.25f;
+        const int zone_miniboss_count = spec.miniboss_count * 4;
+        for (int j = 0; j < zone_miniboss_count; ++j) {
+            const float ma = (static_cast<float>(j) / static_cast<float>(zone_miniboss_count)) * TAU_F + 0.25f;
             const auto dry = find_dry_spawn_xz(std::cos(ma) * mb_r, std::sin(ma) * mb_r, spec.min_radius, spec.max_radius);
             const int mob_lvl = compute_mob_level_for_zone(spec, "miniboss", 1.0f);
             spawn_enemy(spec, spec.boss_variant, "miniboss", spec.level, mob_lvl, dry.X, dry.Y, false, 0.0f);
@@ -1429,12 +1431,12 @@ void GameWorld::spawn_all_zone_encounters() {
     static const char* kBossVariants[6] = {"mushroom_king", "orc_skull", "demon", "yeti", "blue_demon", "orc"};
     const ZoneSpec& z6_spec = zone_specs.back();
 
-    // Six unique main bosses and six minibosses form an alternating ring
-    // around the complete seventh-zone perimeter (not a short arc).
-    for (int i = 0; i < 6; ++i) {
-        const float boss_angle = (static_cast<float>(i) / 6.0f) * TAU_F;
-        const float mini_angle = boss_angle + (TAU_F / 12.0f);
-        const std::string boss_variant = kBossVariants[i];
+    // Four times as many main bosses and minibosses, distributed around the full zone-7 ring.
+    constexpr int ZONE7_BOSS_COUNT = 24;
+    for (int i = 0; i < ZONE7_BOSS_COUNT; ++i) {
+        const float boss_angle = (static_cast<float>(i) / static_cast<float>(ZONE7_BOSS_COUNT)) * TAU_F;
+        const float mini_angle = boss_angle + (TAU_F / (2.0f * static_cast<float>(ZONE7_BOSS_COUNT)));
+        const std::string boss_variant = kBossVariants[i % 6];
         const std::string mini_variant = kBossVariants[(i + 1) % 6];
         const int boss_level = (i % 2 == 0) ? 31 : 32;
         const auto boss_dry = find_dry_spawn_xz(
@@ -1464,9 +1466,9 @@ void GameWorld::spawn_all_zone_encounters() {
                         escort_dry.X, escort_dry.Y, false, 0.0f);
         }
     }
-    for (int p = 0; p < 6; ++p) {
+    for (int p = 0; p < 24; ++p) {
         const std::string v_id = kBossVariants[(p + 2) % 6];
-        const float a = (static_cast<float>(p) / 6.0f) * TAU_F + 0.09f;
+        const float a = (static_cast<float>(p) / 24.0f) * TAU_F + 0.09f;
         const float r = boss_mid_r + ((p % 3 == 0) ? -48.0f : ((p % 3 == 1) ? 0.0f : 48.0f));
         const int e_lvl = (p % 2 == 0) ? 30 : 31;
         spawn_enemy(z6_spec, v_id, "elite", 7, e_lvl, std::cos(a) * r, std::sin(a) * r, true, static_cast<float>(p) * 0.7f);
@@ -1487,6 +1489,14 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
         tm.setTextureTranslate(tr.X, tr.Y);
     }
     update_player(delta, keys, key_down, ui_blocks_world);
+    if (m_navigation_active) {
+        const float dx = m_navigation_target.X - m_player_pos.X;
+        const float dz = m_navigation_target.Z - m_player_pos.Z;
+        if (dx * dx + dz * dz <= 3.5f * 3.5f) {
+            m_navigation_active = false;
+            push_toast("Вы прибыли к отмеченной точке.");
+        }
+    }
     update_portals(delta);
     update_camera(delta);
     update_minions(delta);
@@ -1524,7 +1534,11 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
                         e.anim_node->setPosition(irr::core::vector3df(0.0f, lerpf(e.model_base_y, 0.22f, fall), 0.0f));
                     }
                 }
-                if (e.death_elapsed >= 3.0f && e.root) e.root->setVisible(false);
+                if (e.death_elapsed >= 3.0f) {
+                    if (e.root) e.root->setVisible(false);
+                    if (m_selected_enemy_idx == idx) m_selected_enemy_idx = -1;
+                    if (m_forced_target_enemy_idx == idx) m_forced_target_enemy_idx = -1;
+                }
                 continue;
             }
             if (e.is_culled) continue;
@@ -4978,7 +4992,9 @@ float GameWorld::get_ability_max_cooldown(const std::string& id) const {
 
 const EnemyUnit* GameWorld::get_selected_target() const {
     if (m_selected_enemy_idx >= 0 && m_selected_enemy_idx < static_cast<int>(m_enemies.size())) {
-        return &m_enemies[static_cast<size_t>(m_selected_enemy_idx)];
+        const EnemyUnit& selected = m_enemies[static_cast<size_t>(m_selected_enemy_idx)];
+        if (selected.dead && selected.death_elapsed >= 3.0f) return nullptr;
+        return &selected;
     }
     return nullptr;
 }
@@ -5070,6 +5086,40 @@ bool GameWorld::accept_quest(const std::string& quest_id) {
     push_log("[Квест] Принят: " + def->title, "system");
     refresh_minimap_blips();
     return true;
+}
+
+bool GameWorld::abandon_quest(const std::string& quest_id) {
+    for (size_t i = 0; i < m_active_quests.size(); ++i) {
+        if (m_active_quests[i].quest_id != quest_id) continue;
+        const QuestDef* def = find_quest_def(quest_id);
+        const std::string title = def ? def->title : quest_id;
+        m_active_quests.erase(m_active_quests.begin() + static_cast<std::ptrdiff_t>(i));
+        push_toast("Задание отменено: " + title);
+        push_log("[Квест] Отменено: " + title, "system");
+        refresh_minimap_blips();
+        if (m_audio) m_audio->play_ui_click();
+        return true;
+    }
+    return false;
+}
+
+void GameWorld::set_navigation_target(float x, float z) {
+    const float radial = std::hypot(x, z);
+    if (radial > ISLAND_SHORE_RADIUS) {
+        const float k = ISLAND_SHORE_RADIUS / std::max(0.001f, radial);
+        x *= k; z *= k;
+    }
+    m_navigation_target.set(x, WorldData::get_terrain_height(x, z), z);
+    m_navigation_active = true;
+    push_toast("Маршрут отмечен. Нажмите X на мини-карте, чтобы отменить.");
+    if (m_audio) m_audio->play_ui_click();
+}
+
+void GameWorld::clear_navigation_target() {
+    if (!m_navigation_active) return;
+    m_navigation_active = false;
+    push_toast("Маршрут отменён.");
+    if (m_audio) m_audio->play_ui_click();
 }
 
 bool GameWorld::turn_in_quest(const std::string& quest_id) {

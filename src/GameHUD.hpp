@@ -110,7 +110,7 @@ private:
     void render_world_nameplates(int sw, int sh);
     void render_player_and_target_frames(int sw, int sh);
     void render_minimap(int sw, int sh);
-    void render_minion_command_panel(int sw);
+    void render_minion_command_panel(int sw, int sh);
     void render_quest_tracker(int sw, int sh);
     void render_buff_bar(int sw);
     void render_radar_contents(const irr::core::recti& box, bool is_world_map, float zoom_factor);
@@ -204,7 +204,10 @@ private:
     float m_paperdoll_spin_deg = 0.0f;
     irr::core::recti m_paperdoll_vp_rect;
     irr::core::recti m_world_map_rect;
+    irr::core::recti m_minimap_radar_rect;
     bool m_world_map_dragging = false;
+    bool m_world_map_drag_moved = false;
+    irr::core::position2di m_world_map_press_pos{0, 0};
     irr::core::position2di m_world_map_drag_last{0, 0};
     float m_world_map_zoom = 1.0f;
     irr::core::position2df m_world_map_pan{0.0f, 0.0f};

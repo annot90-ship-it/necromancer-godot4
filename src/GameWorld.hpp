@@ -383,6 +383,11 @@ public:
     int get_quest_npc_marker_state() const; // 0=none, 1=available(!), 2=turn-in(?), 3=active-wip
     bool accept_quest(const std::string& quest_id);
     bool turn_in_quest(const std::string& quest_id);
+    bool abandon_quest(const std::string& quest_id);
+    void set_navigation_target(float x, float z);
+    void clear_navigation_target();
+    bool has_navigation_target() const { return m_navigation_active; }
+    irr::core::vector3df get_navigation_target() const { return m_navigation_target; }
     static const QuestDef* find_quest_def(const std::string& quest_id);
 
     std::vector<std::string> consume_pending_toasts();
@@ -592,6 +597,8 @@ private:
     int m_next_minion_id = 1;
     int m_forced_target_enemy_idx = -1;
     int m_minion_stance = 0; // 0=auto attack, 1=defend player, 2=follow only
+    bool m_navigation_active = false;
+    irr::core::vector3df m_navigation_target{0, 0, 0};
     int m_known_minions = 1;
     int m_known_tanks = 0;
     int m_known_crossbows = 0;
