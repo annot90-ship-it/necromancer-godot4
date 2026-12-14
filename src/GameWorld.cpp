@@ -1466,9 +1466,9 @@ void GameWorld::spawn_all_zone_encounters() {
                         escort_dry.X, escort_dry.Y, false, 0.0f);
         }
     }
-    for (int p = 0; p < 24; ++p) {
+    for (int p = 0; p < 6; ++p) {
         const std::string v_id = kBossVariants[(p + 2) % 6];
-        const float a = (static_cast<float>(p) / 24.0f) * TAU_F + 0.09f;
+        const float a = (static_cast<float>(p) / 6.0f) * TAU_F + 0.09f;
         const float r = boss_mid_r + ((p % 3 == 0) ? -48.0f : ((p % 3 == 1) ? 0.0f : 48.0f));
         const int e_lvl = (p % 2 == 0) ? 30 : 31;
         spawn_enemy(z6_spec, v_id, "elite", 7, e_lvl, std::cos(a) * r, std::sin(a) * r, true, static_cast<float>(p) * 0.7f);
