@@ -119,6 +119,7 @@ public:
     static LakeEval get_lake_eval(float x, float z);
     static float get_water_level_at(float x, float z);
     static float get_height_at(float x, float z);
+    static float get_mesh_ground_height(float x, float z);
     static float get_terrain_height(float x, float z);
     static irr::core::vector3df get_terrain_normal_at(float x, float z);
     static float ground_height_at(float x, float z);

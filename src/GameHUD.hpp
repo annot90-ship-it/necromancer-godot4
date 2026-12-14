@@ -91,7 +91,7 @@ private:
     void draw_circle_filled(int cx, int cy, int rad, irr::video::SColor col, const irr::core::recti* clip = nullptr);
     void draw_circle_outline(int cx, int cy, int rad, irr::video::SColor col, int segments = 32);
     void draw_icon(irr::video::ITexture* tex, const irr::core::recti& dest, irr::video::SColor tint = irr::video::SColor(255, 255, 255, 255),
-                   const irr::core::recti* clip = nullptr);
+                   const irr::core::recti* clip = nullptr, bool use_alpha = true);
     bool make_button(const irr::core::recti& r, const std::string& text, irr::video::SColor accent,
                      std::function<void()> on_click, irr::gui::IGUIFont* font = nullptr, bool disabled = false,
                      irr::video::SColor bg_override = irr::video::SColor(0, 0, 0, 0));
@@ -100,6 +100,7 @@ private:
     void render_world_nameplates(int sw, int sh);
     void render_player_and_target_frames(int sw, int sh);
     void render_minimap(int sw, int sh);
+    void render_buff_bar(int sw);
     void render_radar_contents(const irr::core::recti& box, bool is_world_map, float zoom_factor);
     void render_chat_log(int sw, int sh);
     void render_action_bar(int sw, int sh);

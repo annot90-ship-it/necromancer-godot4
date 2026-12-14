@@ -133,8 +133,69 @@ float WorldData::get_height_at(float x, float z) {
     return ground_height_at(x, z);
 }
 
-float WorldData::get_terrain_height(float x, float z) {
+float WorldData::get_mesh_ground_height(float x, float z) {
+    const float r = std::sqrt(x * x + z * z);
+    if (r <= SAFE_ZONE_RADIUS + 0.5f) {
+        return 0.0f;
+    }
+
+    const auto& radii = get_terrain_ring_radii();
+    if (radii.size() < 2 || r >= radii.back()) {
+        return get_height_at(x, z);
+    }
+
+    auto it = std::upper_bound(radii.begin(), radii.end(), r);
+    int ri = static_cast<int>(it - radii.begin()) - 1;
+    if (ri < 0) ri = 0;
+    if (ri >= static_cast<int>(radii.size()) - 1) ri = static_cast<int>(radii.size()) - 2;
+
+    float theta = std::atan2(z, x);
+    if (theta < 0.0f) theta += TAU_F;
+    const int segs = TERRAIN_SEGMENTS;
+    const float seg_f = (theta / TAU_F) * static_cast<float>(segs);
+    const int si = clampi(static_cast<int>(std::floor(seg_f)), 0, segs - 1);
+    const int si_next = (si + 1) % segs;
+
+    const float r0 = radii[static_cast<size_t>(ri)];
+    const float r1 = radii[static_cast<size_t>(ri + 1)];
+    const float a0 = (static_cast<float>(si) / static_cast<float>(segs)) * TAU_F;
+    const float a1 = (static_cast<float>(si_next) / static_cast<float>(segs)) * TAU_F;
+
+    auto vert_at = [](float vr, float va) -> irr::core::vector3df {
+        const float vx = std::cos(va) * vr;
+        const float vz = std::sin(va) * vr;
+        return irr::core::vector3df(vx, get_height_at(vx, vz), vz);
+    };
+
+    const irr::core::vector3df va = vert_at(r0, a0);
+    const irr::core::vector3df vb = vert_at(r1, a0);
+    const irr::core::vector3df vc = vert_at(r1, a1);
+    const irr::core::vector3df vd = vert_at(r0, a1);
+
+    auto tri_bary = [&](const irr::core::vector3df& p0, const irr::core::vector3df& p1, const irr::core::vector3df& p2, float& out_y) -> float {
+        const float denom = (p1.Z - p2.Z) * (p0.X - p2.X) + (p2.X - p1.X) * (p0.Z - p2.Z);
+        if (std::fabs(denom) < 1e-6f) return -1e9f;
+        const float w0 = ((p1.Z - p2.Z) * (x - p2.X) + (p2.X - p1.X) * (z - p2.Z)) / denom;
+        const float w1 = ((p2.Z - p0.Z) * (x - p2.X) + (p0.X - p2.X) * (z - p2.Z)) / denom;
+        const float w2 = 1.0f - w0 - w1;
+        out_y = w0 * p0.Y + w1 * p1.Y + w2 * p2.Y;
+        return std::min(w0, std::min(w1, w2));
+    };
+
+    // Match exact triangulation of GameWorld::create_terrain_mesh: (a,d,b) for ri>0 and (b,d,c).
+    float y1 = 0.0f;
+    float y2 = 0.0f;
+    const float m2 = tri_bary(vb, vd, vc, y2);
+    if (ri > 0) {
+        const float m1 = tri_bary(va, vd, vb, y1);
+        if (m1 >= m2) return y1;
+    }
+    if (m2 > -1e8f) return y2;
     return get_height_at(x, z);
+}
+
+float WorldData::get_terrain_height(float x, float z) {
+    return get_mesh_ground_height(x, z);
 }
 
 irr::core::vector3df WorldData::get_terrain_normal_at(float x, float z) {

@@ -13,6 +13,7 @@ struct ItemStats {
     int spell_power = 0;
     int armor = 0;
     int max_minions = 0;
+    int attack_damage = 0;
 };
 
 struct Item {
@@ -41,6 +42,7 @@ struct GearBonuses {
     int spell_power = 0;
     int armor = 0;
     int max_minions = 0;
+    int attack_damage = 0;
 };
 
 class LootSystem {

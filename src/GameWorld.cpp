@@ -851,9 +851,9 @@ void GameWorld::populate_nature() {
         np.rot_y_deg = std::fmod(a * 3.7f + r * 0.13f, TAU_F) * (180.0f / PI_F);
         np.scale = base_scale * sc;
         const bool is_small = (asset_id.rfind("Grass_", 0) == 0 || asset_id.rfind("Flower_", 0) == 0 || asset_id.rfind("Mushroom_", 0) == 0 || asset_id.rfind("Fern_", 0) == 0);
-        // Keep distant high-poly vegetation out of the draw list; the previous
-        // 28m/14m radii produced ~85k visible primitives and severe FPS drops.
-        np.cull_dist_sq = is_small ? (9.0f * 9.0f) : (18.0f * 18.0f);
+        const bool is_bush = (asset_id.rfind("Bush_", 0) == 0);
+        // Wide enough draw radii so bushes/trees do not pop in right beside the player.
+        np.cull_dist_sq = is_small ? (26.0f * 26.0f) : (is_bush ? (38.0f * 38.0f) : (44.0f * 44.0f));
 
         const uint32_t idx = static_cast<uint32_t>(m_nature.size());
         m_nature.push_back(np);
@@ -867,18 +867,22 @@ void GameWorld::populate_nature() {
     };
 
     // Zone 1 — forest edge
-    for (int i = 0; i < 42; ++i) {
-        const float a = static_cast<float>(i) * golden;
-        const float r = 42.0f + static_cast<float>((i * 23) % 210);
+    for (int i = 0; i < 48; ++i) {
+        float a = static_cast<float>(i) * golden + 0.15f;
+        if (WorldData::get_cardinal_road_factor(a, 0.095f) > 0.25f) a += 0.22f;
+        const float t = (static_cast<float>(i) + 0.5f) / 48.0f;
+        const float r = std::sqrt(38.0f * 38.0f + t * (260.0f * 260.0f - 38.0f * 38.0f));
         add_item((i % 2 == 0) ? "CommonTree_1" : "CommonTree_2", 1, r, a, 0.88f + static_cast<float>(i % 4) * 0.14f, 0.85f);
     }
-    for (int i = 0; i < 70; ++i) {
+    for (int i = 0; i < 96; ++i) {
         float a = static_cast<float>(i) * golden * 1.13f + 0.5f;
-        if (WorldData::get_cardinal_road_factor(a, 0.1f) > 0.1f) a += 0.18f;
-        const float r = 34.0f + static_cast<float>((i * 17) % 224);
-        const char* id = (i % 4 == 0) ? "Grass_Common_Short"
-            : ((i % 4 == 1) ? "Grass_Common_Tall"
-            : ((i % 4 == 2) ? "Flower_3_Group" : "Bush_Common"));
+        if (WorldData::get_cardinal_road_factor(a, 0.10f) > 0.18f) a += 0.20f;
+        const float t = (static_cast<float>(i) + 0.5f) / 96.0f;
+        const float r = std::sqrt(32.0f * 32.0f + t * (262.0f * 262.0f - 32.0f * 32.0f));
+        const char* id = (i % 5 == 0) ? "Grass_Common_Short"
+            : ((i % 5 == 1) ? "Grass_Common_Tall"
+            : ((i % 5 == 2) ? "Flower_3_Group"
+            : ((i % 5 == 3) ? "Bush_Common" : "Bush_Common_Flowers")));
         add_item(id, 1, r, a, 0.85f + static_cast<float>(i % 3) * 0.18f, 0.0f);
     }
     for (int i = 0; i < 24; ++i) {
@@ -1054,18 +1058,19 @@ void GameWorld::create_player() {
 
 void GameWorld::setup_paperdoll_preview() {
     if (!m_driver || !m_smgr || !m_necro_asset.valid) return;
-    m_rtt_tex = m_driver->addRenderTargetTexture(irr::core::dimension2du(256, 360), "char_paperdoll_rtt");
+    m_rtt_tex = m_driver->addRenderTargetTexture(irr::core::dimension2du(256, 360), "char_paperdoll_rtt", irr::video::ECF_A8R8G8B8);
     m_rtt_smgr = m_smgr->createNewSceneManager(false);
     if (!m_rtt_smgr) return;
 
-    m_rtt_smgr->setAmbientLight(irr::video::SColorf(0.68f, 0.72f, 0.80f, 1.0f));
-    auto* l = m_rtt_smgr->addLightSceneNode(nullptr, irr::core::vector3df(2.0f, 3.0f, 3.0f), irr::video::SColorf(1.0f, 0.96f, 0.90f), 20.0f);
+    m_rtt_smgr->setAmbientLight(irr::video::SColorf(0.75f, 0.78f, 0.86f, 1.0f));
+    auto* l = m_rtt_smgr->addLightSceneNode(nullptr, irr::core::vector3df(2.0f, 3.0f, 3.0f), irr::video::SColorf(1.0f, 0.96f, 0.90f), 25.0f);
     if (l) {
         l->getLightData().DiffuseColor = irr::video::SColorf(1.0f, 0.96f, 0.90f);
     }
     irr::scene::IMesh* ped = create_cylinder_mesh(0.75f, 0.85f, 0.14f, 24, color_f(0.24f, 0.28f, 0.36f), false);
     if (auto* pn = m_rtt_smgr->addMeshSceneNode(ped)) {
         pn->setPosition(irr::core::vector3df(0, -0.07f, 0));
+        pn->setMaterialFlag(irr::video::EMF_FOG_ENABLE, false);
     }
     ped->drop();
 
@@ -1076,6 +1081,8 @@ void GameWorld::setup_paperdoll_preview() {
         m_rtt_necro->setScale(irr::core::vector3df(sc));
         m_rtt_necro->setPosition(irr::core::vector3df(0.0f, model_ground_offset(m_necro_asset, sc, adj) + adj.ground_offset, 0.0f));
         m_rtt_necro->setRotation(compose_model_rotation(180.0f, m_necro_asset, adj));
+        m_rtt_necro->setAutomaticCulling(irr::scene::EAC_OFF);
+        m_rtt_necro->setMaterialFlag(irr::video::EMF_FOG_ENABLE, false);
         auto it = m_necro_asset.clips.find("idle");
         if (it != m_necro_asset.clips.end()) {
             const irr::f32 f = it->second.start_frame;
@@ -1089,6 +1096,7 @@ void GameWorld::setup_paperdoll_preview() {
     if (m_rtt_cam) {
         m_rtt_cam->setAspectRatio(256.0f / 360.0f);
         m_rtt_cam->setFOV(45.0f * (PI_F / 180.0f));
+        m_rtt_smgr->setActiveCamera(m_rtt_cam);
     }
 }
 
@@ -1098,11 +1106,22 @@ irr::video::ITexture* GameWorld::render_character_preview(float spin_yaw_deg, fl
     (void)pop_char_equip_anim_trigger();
     const ModelAdjustment adj = get_model_adjustment("necromancer");
     m_rtt_necro->setRotation(compose_model_rotation(180.0f + spin_yaw_deg, m_necro_asset, adj));
-    m_driver->setRenderTarget(m_rtt_tex, true, true, irr::video::SColor(0, 0, 0, 0));
+    if (m_necro_asset.mesh) {
+        float idle_f = 0.0f;
+        const auto it = m_necro_asset.clips.find("idle");
+        if (it != m_necro_asset.clips.end() && it->second.valid) idle_f = it->second.start_frame;
+        m_necro_asset.mesh->animateMesh(idle_f, 1.0f);
+        m_necro_asset.mesh->skinMesh();
+    }
+    m_driver->setRenderTarget(m_rtt_tex, true, true, irr::video::SColor(255, 8, 11, 20));
     m_rtt_smgr->drawAll();
     // Restore the main framebuffer without clearing it: HUD rendering happens
     // after the 3D scene, so clearing here turns the entire inventory screen black.
     m_driver->setRenderTarget(nullptr, false, false);
+    if (m_driver) {
+        const irr::core::dimension2du ssz = m_driver->getScreenSize();
+        m_driver->setViewPort(irr::core::recti(0, 0, static_cast<irr::s32>(ssz.Width), static_cast<irr::s32>(ssz.Height)));
+    }
     return m_rtt_tex;
 }
 
@@ -1115,47 +1134,56 @@ irr::video::ITexture* GameWorld::capture_static_portrait(const SkinnedModelAsset
     if (!m_portrait_smgr) {
         m_portrait_smgr = m_smgr->createNewSceneManager(false);
         if (!m_portrait_smgr) return existing_tex;
-        m_portrait_smgr->setAmbientLight(irr::video::SColorf(0.76f, 0.78f, 0.84f, 1.0f));
-        auto* l = m_portrait_smgr->addLightSceneNode(nullptr, irr::core::vector3df(1.4f, 2.6f, 3.2f), irr::video::SColorf(1.0f, 0.96f, 0.90f), 25.0f);
+        m_portrait_smgr->setAmbientLight(irr::video::SColorf(0.86f, 0.88f, 0.94f, 1.0f));
+        auto* l = m_portrait_smgr->addLightSceneNode(nullptr, irr::core::vector3df(1.2f, 2.4f, 3.6f), irr::video::SColorf(1.05f, 1.0f, 0.94f), 30.0f);
         if (l) {
-            l->getLightData().DiffuseColor = irr::video::SColorf(1.0f, 0.96f, 0.90f);
+            l->getLightData().DiffuseColor = irr::video::SColorf(1.05f, 1.0f, 0.94f);
         }
         m_portrait_cam = m_portrait_smgr->addCameraSceneNode(nullptr, irr::core::vector3df(0.0f, 1.2f, 2.0f), irr::core::vector3df(0.0f, 1.2f, 0.0f));
         if (m_portrait_cam) {
             m_portrait_cam->setAspectRatio(1.0f);
-            m_portrait_cam->setFOV(38.0f * (PI_F / 180.0f));
-            m_portrait_cam->setNearValue(0.15f);
-            m_portrait_cam->setFarValue(25.0f);
+            m_portrait_cam->setFOV(36.0f * (PI_F / 180.0f));
+            m_portrait_cam->setNearValue(0.10f);
+            m_portrait_cam->setFarValue(30.0f);
         }
     }
+    if (m_portrait_cam) m_portrait_smgr->setActiveCamera(m_portrait_cam);
 
     irr::video::ITexture* tex = existing_tex;
     if (!tex) {
-        tex = m_driver->addRenderTargetTexture(irr::core::dimension2du(128, 128), tex_name.c_str());
+        tex = m_driver->addRenderTargetTexture(irr::core::dimension2du(128, 128), tex_name.c_str(), irr::video::ECF_A8R8G8B8);
     }
     if (!tex) return nullptr;
 
-    irr::scene::IAnimatedMeshSceneNode* node = m_portrait_smgr->addAnimatedMeshSceneNode(asset.mesh);
-    if (!node) return tex;
-
-    const float sc = (1.80f / std::max(0.1f, asset.height)) * adj.scale;
-    const irr::core::vector3df rot_deg = compose_model_rotation(180.0f, asset, adj);
-    const float ground_y = model_ground_offset(asset, sc, adj);
-
-    node->setScale(irr::core::vector3df(sc));
-    node->setRotation(rot_deg);
-    node->setPosition(irr::core::vector3df(0.0f, ground_y, 0.0f));
-
-    // Freeze on idle frame 0 so the portrait captures a true static photograph.
+    // Ensure shared skinned mesh sits in its static idle pose before framing and rendering.
     float idle_f = 0.0f;
     const auto clip_it = asset.clips.find("idle");
     if (clip_it != asset.clips.end() && clip_it->second.valid) {
         idle_f = clip_it->second.start_frame;
     }
+    asset.mesh->animateMesh(idle_f, 1.0f);
+    asset.mesh->skinMesh();
+
+    irr::scene::IAnimatedMeshSceneNode* node = m_portrait_smgr->addAnimatedMeshSceneNode(asset.mesh);
+    if (!node) return tex;
+
+    const float sc = (1.80f / std::max(0.1f, asset.height)) * adj.scale;
+    const irr::core::vector3df rot_deg = compose_model_rotation(180.0f + 14.0f, asset, adj);
+    const float ground_y = model_ground_offset(asset, sc, adj);
+
+    node->setScale(irr::core::vector3df(sc));
+    node->setRotation(rot_deg);
+    node->setPosition(irr::core::vector3df(0.0f, ground_y, 0.0f));
+    node->setAutomaticCulling(irr::scene::EAC_OFF);
+    node->setMaterialFlag(irr::video::EMF_FOG_ENABLE, false);
+    node->setMaterialFlag(irr::video::EMF_BACK_FACE_CULLING, false);
+
     node->setFrameLoop(static_cast<irr::s32>(idle_f), static_cast<irr::s32>(idle_f));
     node->setAnimationSpeed(0.0f);
     node->setLoopMode(false);
     node->setCurrentFrame(idle_f);
+    node->OnAnimate(0);
+    node->updateAbsolutePosition();
 
     // Frame upper chest and head cleanly using the transformed bounding box.
     irr::core::matrix4 rm;
@@ -1168,16 +1196,19 @@ irr::video::ITexture* GameWorld::capture_static_portrait(const SkinnedModelAsset
     const float cx = (rb.MinEdge.X + rb.MaxEdge.X) * 0.5f * sc;
     const float cz = (rb.MinEdge.Z + rb.MaxEdge.Z) * 0.5f * sc;
     const float w = std::max(0.3f, (rb.MaxEdge.X - rb.MinEdge.X) * sc);
-    const float focus_y = min_y + h * 0.74f;
-    const float dist = std::max(0.95f, std::max(h * 0.56f, w * 0.85f));
+    const float focus_y = min_y + h * 0.72f;
+    const float dist = std::max(0.92f, std::max(h * 0.52f, w * 0.85f));
     if (m_portrait_cam) {
-        m_portrait_cam->setPosition(irr::core::vector3df(cx + w * 0.08f, focus_y + h * 0.04f, rb.MaxEdge.Z * sc + dist));
+        m_portrait_cam->setPosition(irr::core::vector3df(cx + w * 0.06f, focus_y + h * 0.03f, rb.MaxEdge.Z * sc + dist));
         m_portrait_cam->setTarget(irr::core::vector3df(cx, focus_y, cz));
+        m_portrait_cam->updateAbsolutePosition();
     }
 
     m_driver->setRenderTarget(tex, true, true, bg_col);
     m_portrait_smgr->drawAll();
     m_driver->setRenderTarget(nullptr, false, false);
+    const irr::core::dimension2du ssz = m_driver->getScreenSize();
+    m_driver->setViewPort(irr::core::recti(0, 0, static_cast<irr::s32>(ssz.Width), static_cast<irr::s32>(ssz.Height)));
 
     node->remove();
     return tex;
@@ -1442,19 +1473,31 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
             e.slow_timer = std::max(0.0f, e.slow_timer - delta);
             e.hit_flash_timer = std::max(0.0f, e.hit_flash_timer - delta);
             e.attack_anim_timer = std::max(0.0f, e.attack_anim_timer - delta);
+            e.player_aggro_timer = std::max(0.0f, e.player_aggro_timer - delta);
             e.ai_timer -= delta;
 
-            const float aggro_r = e.is_boss ? 18.0f : (e.is_miniboss ? 15.0f : 12.5f);
+            const float base_aggro_r = e.is_boss ? 18.0f : (e.is_miniboss ? 15.0f : 12.5f);
             if (e.ai_timer <= 0.0f) {
                 e.ai_timer = 0.22f;
+                if (e.cached_target_kind == 2) {
+                    // Keep mobs engaged against the Necromancer even if their skeleton target falls.
+                    e.player_aggro_timer = std::max(e.player_aggro_timer, 10.0f);
+                }
+
                 int best_kind = 0;
                 int best_minion = -1;
-                float best_d_sq = aggro_r * aggro_r;
-
                 const float pr_sq = m_player_pos.X * m_player_pos.X + m_player_pos.Z * m_player_pos.Z;
-                if (!m_dead && pr_sq > SAFE_ZONE_RADIUS * SAFE_ZONE_RADIUS) {
+                const bool player_outside_safe = (!m_dead && pr_sq > SAFE_ZONE_RADIUS * SAFE_ZONE_RADIUS);
+                if (!player_outside_safe) {
+                    e.player_aggro_timer = 0.0f;
+                }
+                const float home_d_sq = e.pos.getDistanceFromSQ(e.home_pos);
+                const float eff_player_aggro_r = (e.player_aggro_timer > 0.0f && home_d_sq <= 65.0f * 65.0f) ? 58.0f : base_aggro_r;
+                float best_d_sq = base_aggro_r * base_aggro_r;
+
+                if (player_outside_safe) {
                     const float d_sq = m_player_pos.getDistanceFromSQ(e.pos);
-                    if (d_sq < best_d_sq) {
+                    if (d_sq < eff_player_aggro_r * eff_player_aggro_r) {
                         best_d_sq = d_sq;
                         best_kind = 1;
                     }
@@ -1635,6 +1678,7 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
     m_shield_cd = std::max(0.0f, m_shield_cd - delta);
     m_heal_cd = std::max(0.0f, m_heal_cd - delta);
     m_recall_cd = std::max(0.0f, m_recall_cd - delta);
+    m_staff_swing_cd = std::max(0.0f, m_staff_swing_cd - delta);
     m_bone_shield_timer = std::max(0.0f, m_bone_shield_timer - delta);
     m_action_lock_timer = std::max(0.0f, m_action_lock_timer - delta);
 
@@ -1647,6 +1691,15 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
         m_scroll_armor_timer = std::max(0.0f, m_scroll_armor_timer - delta);
         if (m_scroll_armor_timer <= 0.0f) buff_expired = true;
     }
+    m_active_buff_order.erase(
+        std::remove_if(m_active_buff_order.begin(), m_active_buff_order.end(), [&](const std::string& id) {
+            if (id == "scroll_power") return m_scroll_power_timer <= 0.0f;
+            if (id == "scroll_armor") return m_scroll_armor_timer <= 0.0f;
+            if (id == "bone_shield") return m_bone_shield_timer <= 0.0f;
+            return true;
+        }),
+        m_active_buff_order.end()
+    );
     if (buff_expired) {
         apply_player_stats(false);
         summon_squad();
@@ -1818,6 +1871,35 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
     if (m_selected_enemy_idx >= 0 && m_selected_enemy_idx < static_cast<int>(m_enemies.size())) {
         if (m_enemies[static_cast<size_t>(m_selected_enemy_idx)].pos.getDistanceFromSQ(m_player_pos) > 3025.0f) {
             m_selected_enemy_idx = -1;
+        }
+    }
+
+    // Automatic staff melee combat when mana is low or an enemy stands in close reach
+    if (!in_safe && m_staff_swing_cd <= 0.0f && m_action_lock_timer <= 0.0f && m_portal_cast_remaining <= 0.0f &&
+        (m_mana < 12.0f || horiz_spd < 1.5f)) {
+        int melee_idx = -1;
+        if (m_selected_enemy_idx >= 0 && m_selected_enemy_idx < static_cast<int>(m_enemies.size())) {
+            const EnemyUnit& sel = m_enemies[static_cast<size_t>(m_selected_enemy_idx)];
+            const float reach = 3.25f + sel.tier_scale * 0.45f;
+            if (!sel.dead && !sel.is_culled && sel.pos.getDistanceFromSQ(m_player_pos) <= reach * reach) {
+                melee_idx = m_selected_enemy_idx;
+            }
+        }
+        if (melee_idx < 0) {
+            melee_idx = nearest_enemy_within(m_player_pos, 3.25f);
+        }
+        if (melee_idx >= 0) {
+            const EnemyUnit& tgt = m_enemies[static_cast<size_t>(melee_idx)];
+            m_model_yaw = std::atan2(tgt.pos.X - m_player_pos.X, tgt.pos.Z - m_player_pos.Z);
+            if (m_player_visual) m_player_visual->setRotation(irr::core::vector3df(0.0f, m_model_yaw * (180.0f / PI_F) + 180.0f, 0.0f));
+            m_staff_swing_cd = 1.05f;
+            m_action_lock_timer = 0.36f;
+            play_player_clip("attack", 1.35f, true);
+            if (m_audio) m_audio->play_tone(185.0f, 82.0f, 0.08f, 0.24f);
+            const bool is_crit = (m_spell_crit_chance > 0.0f && randf01() < m_spell_crit_chance);
+            const float staff_dmg = static_cast<float>(m_staff_attack_damage) * (is_crit ? 1.75f : 1.0f);
+            spawn_pulse_ring(tgt.pos, color_f(0.92f, 0.88f, 0.72f), 1.35f);
+            damage_enemy(melee_idx, staff_dmg, 0, is_crit);
         }
     }
 
@@ -2301,6 +2383,7 @@ void GameWorld::update_enemies_and_culling(float delta) {
                     e.corpse_visible_until_sec = 0.0;
                     e.hp = e.max_hp;
                     e.slow_timer = 0.0f;
+                    e.player_aggro_timer = 0.0f;
                     e.cached_target_kind = 0;
                     e.pos = e.home_pos;
                     e.patrol_anchor = e.home_pos;
@@ -2317,7 +2400,7 @@ void GameWorld::update_enemies_and_culling(float delta) {
                 const float ddz = e.pos.Z - m_player_pos.Z;
                 const float d_sq = ddx * ddx + ddz * ddz;
                 if (d_sq <= enemy_vis_sq) {
-                    const bool is_prio = (idx == m_selected_enemy_idx || e.is_boss || e.is_miniboss || e.cached_target_kind != 0);
+                    const bool is_prio = (idx == m_selected_enemy_idx || e.is_boss || e.is_miniboss || e.cached_target_kind != 0 || e.player_aggro_timer > 0.0f);
                     const float dist = std::sqrt(std::max(0.0001f, d_sq));
                     const float fwd_dot = (ddx * cam_fx + ddz * cam_fz) / dist;
                     if (d_sq <= 144.0f || fwd_dot >= -0.15f || is_prio) {
@@ -2654,6 +2737,7 @@ void GameWorld::cast_bone_shield() {
     if (!spend_mana(18.0f)) return;
     m_shield_cd = 12.0f;
     m_bone_shield_timer = 6.5f;
+    activate_buff_slot("bone_shield");
     if (m_audio) m_audio->play_cast();
     spawn_pulse_ring(m_player_pos, color_f(0.88f, 0.92f, 0.98f), 3.6f);
     push_toast("Костяной щит активен!");
@@ -2734,6 +2818,7 @@ void GameWorld::damage_enemy(int enemy_idx, float amount, int source_kind, bool 
     const float applied = std::max(1.0f, amount);
     e.hp = std::max(0.0f, e.hp - applied);
     e.hit_flash_timer = 0.22f;
+    e.player_aggro_timer = std::max(e.player_aggro_timer, (source_kind == 0) ? 14.0f : 12.0f);
     const irr::video::SColor dmg_col = (source_kind == 1)
         ? color_f(0.28f, 0.68f, 1.0f)
         : (is_crit ? color_f(1.0f, 0.58f, 0.14f) : color_f(1.0f, 0.90f, 0.28f));
@@ -2745,6 +2830,7 @@ void GameWorld::damage_enemy(int enemy_idx, float amount, int source_kind, bool 
         e.dead = true;
         e.death_elapsed = 0.0f;
         e.corpse_visible_until_sec = m_elapsed_sec + 3.0;
+        e.player_aggro_timer = 0.0f;
         e.cached_target_kind = 0;
         e.respawn_at_sec = m_elapsed_sec + static_cast<double>(randf_range(35.0f, 45.0f));
         e.vel.set(0, 0, 0);
@@ -3136,6 +3222,8 @@ void GameWorld::apply_player_stats(bool restore_full) {
     m_stats.armor = armor_val;
     m_stats.crit_pct = static_cast<int>(std::lround(m_spell_crit_chance * 100.0f));
     m_stats.max_minions_bonus = gear.max_minions;
+    m_staff_attack_damage = std::max(6, static_cast<int>(std::lround((6.0f + static_cast<float>(lvl_bonus) * 2.0f + static_cast<float>(gear.attack_damage)) * sp_scroll)));
+    m_stats.attack_damage = m_staff_attack_damage;
 
     if (restore_full) {
         m_hp = m_max_hp;
@@ -3144,6 +3232,45 @@ void GameWorld::apply_player_stats(bool restore_full) {
         m_hp = std::min(m_max_hp, m_hp + std::max(0.0f, m_max_hp - prev_hp));
         m_mana = std::min(m_max_mana, m_mana + std::max(0.0f, m_max_mana - prev_mana));
     }
+}
+
+void GameWorld::activate_buff_slot(const std::string& id) {
+    if (std::find(m_active_buff_order.begin(), m_active_buff_order.end(), id) == m_active_buff_order.end()) {
+        m_active_buff_order.push_back(id);
+    }
+}
+
+std::vector<ActiveBuffDisplay> GameWorld::get_active_buffs() const {
+    std::vector<ActiveBuffDisplay> out;
+    for (const auto& id : m_active_buff_order) {
+        if (out.size() >= 4) break;
+        if (id == "scroll_power" && m_scroll_power_timer > 0.0f) {
+            out.push_back({
+                "scroll_power",
+                "Тёмная мощь",
+                "+25% к силе заклинаний и урону армии и посоха.",
+                m_scroll_power_timer, 60.0f,
+                color_f(0.75f, 0.42f, 0.98f)
+            });
+        } else if (id == "scroll_armor" && m_scroll_armor_timer > 0.0f) {
+            out.push_back({
+                "scroll_armor",
+                "Костяная броня",
+                "+65 к броне и +20% к максимальному здоровью.",
+                m_scroll_armor_timer, 60.0f,
+                color_f(0.95f, 0.76f, 0.24f)
+            });
+        } else if (id == "bone_shield" && m_bone_shield_timer > 0.0f) {
+            out.push_back({
+                "bone_shield",
+                "Костяной щит",
+                (m_bone_shield_rank >= 2) ? "-55% получаемого урона и +18% к скорости." : "-45% получаемого урона и +18% к скорости.",
+                m_bone_shield_timer, 6.5f,
+                color_f(0.32f, 0.84f, 0.98f)
+            });
+        }
+    }
+    return out;
 }
 
 void GameWorld::update_portals(float delta) {
@@ -3437,11 +3564,13 @@ void GameWorld::equip_or_use_item(int inv_idx) {
             used = true;
         } else if (item.effect_id == "scroll_power") {
             m_scroll_power_timer = 60.0f;
+            activate_buff_slot("scroll_power");
             spawn_pulse_ring(m_player_pos, color_f(0.75f, 0.42f, 0.98f), 3.0f);
             push_toast("Свиток тёмной мощи активен (60с)!");
             used = true;
         } else if (item.effect_id == "scroll_armor") {
             m_scroll_armor_timer = 60.0f;
+            activate_buff_slot("scroll_armor");
             spawn_pulse_ring(m_player_pos, color_f(0.92f, 0.78f, 0.28f), 3.0f);
             push_toast("Свиток костяной брони активен (60с)!");
             used = true;

@@ -114,6 +114,7 @@ struct EnemyUnit {
     float slow_timer = 0.0f;
     float hit_flash_timer = 0.0f;
     float attack_anim_timer = 0.0f;
+    float player_aggro_timer = 0.0f;
     float ai_timer = 0.0f;
     int cached_target_kind = 0; // 0=none, 1=player, 2=minion
     int cached_target_minion = -1;
@@ -209,6 +210,16 @@ struct PlayerStatsSummary {
     int armor = 0;
     int crit_pct = 5;
     int max_minions_bonus = 0;
+    int attack_damage = 10;
+};
+
+struct ActiveBuffDisplay {
+    std::string id;
+    std::string name;
+    std::string desc;
+    float remaining_sec = 0.0f;
+    float max_sec = 60.0f;
+    irr::video::SColor accent;
 };
 
 struct SquadCaps {
@@ -321,6 +332,7 @@ public:
     bool is_bone_shield_unlocked() const { return get_talent_rank("bone_shield") > 0; }
     float get_scroll_power_timer() const { return m_scroll_power_timer; }
     float get_scroll_armor_timer() const { return m_scroll_armor_timer; }
+    std::vector<ActiveBuffDisplay> get_active_buffs() const;
     float get_portal_cast_progress() const { return (m_portal_cast_remaining > 0.0f) ? clampf(1.0f - m_portal_cast_remaining / 3.0f, 0.0f, 1.0f) : 0.0f; }
 
     float get_ability_cooldown(const std::string& id) const;
@@ -387,6 +399,7 @@ private:
     float minion_hp_mult() const;
     float minion_dmg_mult() const;
     int get_talent_rank(const std::string& id) const;
+    void activate_buff_slot(const std::string& id);
 
     int get_inventory_capacity() const;
     void sync_inventory_size();
@@ -495,10 +508,13 @@ private:
     float m_shield_cd = 0.0f;
     float m_heal_cd = 0.0f;
     float m_recall_cd = 0.0f;
+    float m_staff_swing_cd = 0.0f;
+    int m_staff_attack_damage = 10;
     float m_bone_shield_timer = 0.0f;
     float m_scroll_power_timer = 0.0f;
     float m_scroll_armor_timer = 0.0f;
     float m_action_lock_timer = 0.0f;
+    std::vector<std::string> m_active_buff_order;
 
     int m_selected_enemy_idx = -1;
     int m_selected_minion_id = -1;

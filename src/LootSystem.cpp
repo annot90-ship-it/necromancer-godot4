@@ -77,6 +77,7 @@ std::unordered_map<std::string, Item> LootSystem::create_default_equipped() {
     ItemStats staff_st;
     staff_st.intellect = 3;
     staff_st.spell_power = 6;
+    staff_st.attack_damage = 14;
     eq["staff"] = make_starter_item("Костяной посох ученика", "staff", staff_st);
 
     ItemStats tome_st;
@@ -240,6 +241,9 @@ Item LootSystem::generate_equipment(const std::string& slot_id, const std::strin
         } else if (rarity == "rare" || rarity == "epic") {
             st.stamina = std::max(1, static_cast<int>(std::lround(1.5f * scale)));
         }
+        if (slot_id == "staff") {
+            st.attack_damage = std::max(8, static_cast<int>(std::lround(11.0f * scale)));
+        }
     } else {
         st.stamina = std::max(1, static_cast<int>(std::lround(3.2f * scale)));
         st.intellect = std::max(1, static_cast<int>(std::lround(2.3f * scale)));
@@ -350,6 +354,7 @@ void LootSystem::apply_upgrade_to_item(Item& item) {
     bump(item.stats.stamina);
     bump(item.stats.spell_power);
     bump(item.stats.armor);
+    bump(item.stats.attack_damage);
     item.gold_value += 15;
     if (item.base_name.empty()) item.base_name = item.name;
     item.name = item.base_name + " +" + std::to_string(item.upgrade_level);
@@ -364,6 +369,7 @@ GearBonuses LootSystem::compute_gear_bonuses(const std::unordered_map<std::strin
         b.spell_power += kv.second.stats.spell_power;
         b.armor += kv.second.stats.armor;
         b.max_minions += kv.second.stats.max_minions;
+        b.attack_damage += kv.second.stats.attack_damage;
     }
     return b;
 }
@@ -376,6 +382,7 @@ float LootSystem::get_item_score(const Item& item) {
            static_cast<float>(item.stats.stamina) * 2.2f +
            static_cast<float>(item.stats.spell_power) * 2.8f +
            static_cast<float>(item.stats.armor) * 0.45f +
+           static_cast<float>(item.stats.attack_damage) * 1.4f +
            static_cast<float>(item.stats.max_minions) * 35.0f;
 }
 
@@ -434,6 +441,7 @@ std::string LootSystem::format_item_stats(const Item& item) {
     add(item.stats.intellect, "Интеллект");
     add(item.stats.stamina, "Выносливость");
     add(item.stats.spell_power, "Сила магии");
+    add(item.stats.attack_damage, "Урон посоха");
     add(item.stats.armor, "Броня");
     add(item.stats.max_minions, "Макс. миньонов");
     return out.empty() ? std::string("Без бонусов") : out;

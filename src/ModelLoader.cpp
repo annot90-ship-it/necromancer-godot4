@@ -314,6 +314,7 @@ const std::vector<ClipRequest>& ModelLoader::necromancer_clips() {
         {"walk", {"Walk", "Run"}, true},
         {"run", {"Run", "Walk"}, true},
         {"spell", {"Spell1", "Staff_Attack", "Punch"}, false},
+        {"attack", {"Staff_Attack", "Punch", "Spell1"}, false},
         {"hit", {"RecieveHit", "RecieveHit_Attacking"}, false},
         {"death", {"Death"}, false}
     };
