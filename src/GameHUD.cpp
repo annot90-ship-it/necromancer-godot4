@@ -535,6 +535,7 @@ void GameHUD::build_static_textures() {
     get_endcap_texture(false);
     get_endcap_texture(true);
     get_minimap_bezel_texture();
+    get_island_map_texture();
     get_talent_backdrop_texture();
 }
 
@@ -599,6 +600,40 @@ irr::video::ITexture* GameHUD::get_endcap_texture(bool right_side) {
     cv.fill_circle_aa(map_x(40.0f), 53.0f, 6.2f, color_f(0.14f, 0.78f, 0.98f));
     cv.fill_circle_aa(map_x(38.5f), 50.5f, 2.4f, color_f(0.86f, 0.98f, 1.0f));
 
+    irr::video::ITexture* tex = cv.upload(m_driver, key);
+    m_tex_cache[key] = tex;
+    return tex;
+}
+
+irr::video::ITexture* GameHUD::get_island_map_texture() {
+    const std::string key = "island_world_map_terrain_v1";
+    auto it = m_tex_cache.find(key);
+    if (it != m_tex_cache.end()) return it->second;
+
+    // Bake the real procedural island terrain once: biome colors, shoreline,
+    // roads/trails and lakes all come from WorldData, not hand-placed artwork.
+    constexpr int map_px = 512;
+    CartoonCanvas cv(map_px, map_px, color_f(0.06f, 0.25f, 0.36f));
+    for (int py = 0; py < map_px; ++py) {
+        for (int px = 0; px < map_px; ++px) {
+            const float wx = (static_cast<float>(px) / static_cast<float>(map_px - 1) * 2.0f - 1.0f) * ISLAND_SHORE_RADIUS;
+            const float wz = (static_cast<float>(py) / static_cast<float>(map_px - 1) * 2.0f - 1.0f) * ISLAND_SHORE_RADIUS;
+            const float radius = std::sqrt(wx * wx + wz * wz);
+            if (radius > ISLAND_SHORE_RADIUS) continue;
+            const float height = WorldData::get_height_at(wx, wz);
+            const irr::core::vector3df normal = WorldData::get_terrain_normal_at(wx, wz);
+            const float slope = clampf(1.0f - normal.Y, 0.0f, 1.0f);
+            irr::video::SColor terrain = WorldData::get_biome_color(radius, wx, wz, height, slope);
+            // Fine cartographic grain, subtle enough not to obscure paths or markers.
+            const float grain = (std::sin(wx * 0.021f + wz * 0.017f) +
+                                 std::cos(wx * 0.013f - wz * 0.019f)) * 0.018f;
+            auto shade = [&](irr::u32 c) {
+                return static_cast<irr::u32>(clampi(static_cast<int>(std::lround(static_cast<float>(c) * (1.0f + grain))), 0, 255));
+            };
+            terrain = irr::video::SColor(255, shade(terrain.getRed()), shade(terrain.getGreen()), shade(terrain.getBlue()));
+            cv.set_px(px, py, terrain);
+        }
+    }
     irr::video::ITexture* tex = cv.upload(m_driver, key);
     m_tex_cache[key] = tex;
     return tex;
@@ -1884,8 +1919,8 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
     float oy = static_cast<float>(cy);
     if (is_world_map) {
         scale_px = (static_cast<float>(std::min(w, h)) * 0.46f * m_world_map_zoom) / ISLAND_SHORE_RADIUS;
-        ox = static_cast<float>(cx) - ppos.X * scale_px + m_world_map_pan.X;
-        oy = static_cast<float>(cy) - ppos.Z * scale_px + m_world_map_pan.Y;
+        ox = static_cast<float>(cx) + m_world_map_pan.X;
+        oy = static_cast<float>(cy) + m_world_map_pan.Y;
     } else {
         const float view_r = 190.0f / std::max(0.4f, zoom_factor);
         scale_px = (static_cast<float>(std::min(w, h)) * 0.5f) / view_r;
@@ -1932,8 +1967,9 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
         const int nx = static_cast<int>(std::lround(ox + nav.X * scale_px));
         const int ny = static_cast<int>(std::lround(oy + nav.Z * scale_px));
         if (is_world_map) {
-            const irr::core::position2di player_screen(cx + static_cast<int>(std::lround(m_world_map_pan.X)),
-                                                       cy + static_cast<int>(std::lround(m_world_map_pan.Y)));
+            const irr::core::position2di player_screen(
+                static_cast<int>(std::lround(ox + ppos.X * scale_px)),
+                static_cast<int>(std::lround(oy + ppos.Z * scale_px)));
             draw_map_line(player_screen, irr::core::position2di(nx, ny), color_f(0.20f, 0.96f, 0.72f, 0.96f));
             draw_circle_filled(nx, ny, 7, color_f(0.20f, 0.96f, 0.72f), &box);
         } else {
@@ -1987,50 +2023,45 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
         }
     };
 
-    struct Layer { float r; irr::video::SColor c; };
-    const Layer layers[] = {
-        {2916.0f, color_f(0.43f, 0.37f, 0.28f)},
-        {2668.0f, color_f(0.15f, 0.21f, 0.29f)},
-        {2188.0f, color_f(0.28f, 0.32f, 0.40f)},
-        {1708.0f, color_f(0.41f, 0.45f, 0.52f)},
-        {1228.0f, color_f(0.19f, 0.29f, 0.20f)},
-        {748.0f,  color_f(0.13f, 0.24f, 0.15f)},
-        {268.0f,  color_f(0.22f, 0.37f, 0.17f)},
-        {22.0f,   color_f(0.13f, 0.18f, 0.26f)}
-    };
     const int iox = static_cast<int>(std::lround(ox));
     const int ioy = static_cast<int>(std::lround(oy));
-    for (const auto& l : layers) {
-        draw_radar_circle(iox, ioy, static_cast<int>(std::lround(l.r * scale_px)), l.c);
-    }
-
-    for (const auto& lk : WorldData::get_lakes()) {
-        const float r_avg = (lk.rx + lk.rz) * 0.5f * scale_px;
-        const int lx = static_cast<int>(std::lround(ox + lk.cx * scale_px));
-        const int ly = static_cast<int>(std::lround(oy + lk.cz * scale_px));
-        if (is_world_map || std::hypot(static_cast<float>(lx - cx), static_cast<float>(ly - cy)) <= static_cast<float>(radar_rad) + r_avg) {
-            const irr::video::SColor wcol = lk.swamp ? color_f(0.10f, 0.42f, 0.38f) : color_f(0.12f, 0.58f, 0.72f);
-            draw_radar_circle(lx, ly, std::max(2, static_cast<int>(std::lround(r_avg))), wcol);
+    if (is_world_map) {
+        const int island_d = std::max(1, static_cast<int>(std::lround(ISLAND_SHORE_RADIUS * 2.0f * scale_px)));
+        const irr::core::recti island_dst(iox - island_d / 2, ioy - island_d / 2,
+                                          iox - island_d / 2 + island_d, ioy - island_d / 2 + island_d);
+        draw_icon(get_island_map_texture(), island_dst, irr::video::SColor(255, 255, 255, 255), &box, true);
+    } else {
+        struct Layer { float r; irr::video::SColor c; };
+        const Layer layers[] = {
+            {2916.0f, color_f(0.43f, 0.37f, 0.28f)},
+            {2668.0f, color_f(0.15f, 0.21f, 0.29f)},
+            {2188.0f, color_f(0.28f, 0.32f, 0.40f)},
+            {1708.0f, color_f(0.41f, 0.45f, 0.52f)},
+            {1228.0f, color_f(0.19f, 0.29f, 0.20f)},
+            {748.0f,  color_f(0.13f, 0.24f, 0.15f)},
+            {268.0f,  color_f(0.22f, 0.37f, 0.17f)},
+            {22.0f,   color_f(0.13f, 0.18f, 0.26f)}
+        };
+        for (const auto& l : layers) {
+            draw_radar_circle(iox, ioy, static_cast<int>(std::lround(l.r * scale_px)), l.c);
+        }
+        for (const auto& lk : WorldData::get_lakes()) {
+            const float r_avg = (lk.rx + lk.rz) * 0.5f * scale_px;
+            const int lx = static_cast<int>(std::lround(ox + lk.cx * scale_px));
+            const int ly = static_cast<int>(std::lround(oy + lk.cz * scale_px));
+            if (std::hypot(static_cast<float>(lx - cx), static_cast<float>(ly - cy)) <= static_cast<float>(radar_rad) + r_avg) {
+                const irr::video::SColor wcol = lk.swamp ? color_f(0.10f, 0.42f, 0.38f) : color_f(0.12f, 0.58f, 0.72f);
+                draw_radar_circle(lx, ly, std::max(2, static_cast<int>(std::lround(r_avg))), wcol);
+            }
         }
     }
 
     if (is_world_map) {
         const int island_x = static_cast<int>(std::lround(ox));
         const int island_y = static_cast<int>(std::lround(oy));
-        for (int ring = 600; ring <= 2400; ring += 600) {
-            draw_map_outline(island_x, island_y, static_cast<int>(std::lround(static_cast<float>(ring) * scale_px)),
-                             color_f(0.72f, 0.83f, 0.91f, 0.16f), 72);
-        }
-        for (int direction = 0; direction < 8; ++direction) {
-            const float angle = static_cast<float>(direction) * (TAU_F / 8.0f);
-            const float extent = ISLAND_SHORE_RADIUS * scale_px;
-            const irr::core::position2di a(island_x, island_y);
-            const irr::core::position2di b(island_x + static_cast<int>(std::lround(std::cos(angle) * extent)),
-                                           island_y + static_cast<int>(std::lround(std::sin(angle) * extent)));
-            draw_map_line(a, b, color_f(0.72f, 0.83f, 0.91f, 0.12f));
-        }
-        const int boss_radius = static_cast<int>(std::lround(((BOSS_ZONE_MIN_RADIUS + BOSS_ZONE_MAX_RADIUS) * 0.5f) * scale_px));
-        draw_map_outline(island_x, island_y, boss_radius, color_f(1.0f, 0.67f, 0.16f, 0.75f), 96);
+        // Fine coastline outline; region boundaries and paths are baked from terrain data.
+        const int shore_radius = static_cast<int>(std::lround(ISLAND_SHORE_RADIUS * scale_px));
+        draw_map_outline(island_x, island_y, shore_radius, color_f(0.96f, 0.78f, 0.40f, 0.90f), 128);
         draw_text(m_font_11, "N", make_rect(box.UpperLeftCorner.X + w / 2 - 7, box.UpperLeftCorner.Y + 7, 14, 16),
                   color_f(0.96f, 0.84f, 0.42f), true, true);
     }
@@ -2182,7 +2213,8 @@ void GameHUD::render_chat_log(int, int sh) {
 irr::core::recti GameHUD::get_action_slot_rect(int slot_idx, int sw, int sh) const {
     const int slot_w = 42, slot_h = 42, gap_x = 4;
     const int bar_inner_w = ACTION_BAR_COLS * slot_w + (ACTION_BAR_COLS - 1) * gap_x;
-    const int total_w = bar_inner_w + 16;
+    const int command_w = 4 * slot_w + 3 * gap_x;
+    const int total_w = bar_inner_w + command_w + 24;
     const int bar_x = sw / 2 - total_w / 2;
     const int col = slot_idx % ACTION_BAR_COLS;
     const int row = slot_idx / ACTION_BAR_COLS; // 0 = lower row, 1 = upper row
@@ -2194,7 +2226,8 @@ irr::core::recti GameHUD::get_action_slot_rect(int slot_idx, int sw, int sh) con
 void GameHUD::render_action_bar(int sw, int sh) {
     const int slot_w = 42, slot_h = 42, gap_x = 4;
     const int bar_inner_w = ACTION_BAR_COLS * slot_w + (ACTION_BAR_COLS - 1) * gap_x;
-    const int total_w = bar_inner_w + 16;
+    const int command_w = 4 * slot_w + 3 * gap_x;
+    const int total_w = bar_inner_w + command_w + 24;
     const int cx = sw / 2;
     const int bar_x = cx - total_w / 2;
 
@@ -2285,7 +2318,7 @@ void GameHUD::render_action_bar(int sw, int sh) {
     }
 
     // Purple XP bar beneath double action bar
-    const irr::core::recti xp_rect(cx - 246, sh - 21, cx + 246, sh - 9);
+    const irr::core::recti xp_rect(cx - total_w / 2 + 8, sh - 21, cx + total_w / 2 - 8, sh - 9);
     m_blocking_rects.push_back(xp_rect);
     if (m_world->get_level() >= m_world->get_max_level()) {
         char xb[64];
@@ -2351,11 +2384,11 @@ void GameHUD::render_minion_command_panel(int sw, int sh) {
     const int stance = m_world->get_minion_stance();
     const int slot = 42, gap = 4;
     const int bar_inner_w = ACTION_BAR_COLS * slot + (ACTION_BAR_COLS - 1) * gap;
-    const int total_w = bar_inner_w + 16;
+    const int total_w = bar_inner_w + (4 * slot + 3 * gap) + 24;
     const int bar_x = sw / 2 - total_w / 2;
     const int panel_w = 4 * slot + 3 * gap;
-    const int x0 = bar_x + total_w - panel_w - 8;
-    const int y0 = sh - 127 - slot - 8;
+    const int x0 = bar_x + 8 + bar_inner_w + 8;
+    const int y0 = sh - 74;
     const char* labels[4] = {"ALL", "DEF", "FOLLOW", "ATK"};
     const char* glyphs[4] = {"A", "D", "F", "!"};
     const irr::video::SColor accents[4] = {
@@ -4462,11 +4495,11 @@ bool GameHUD::OnEvent(const irr::SEvent& event) {
                 const float new_scale = base_scale * new_zoom;
                 const float cx = static_cast<float>(m_world_map_rect.UpperLeftCorner.X + m_world_map_rect.getWidth() / 2);
                 const float cy = static_cast<float>(m_world_map_rect.UpperLeftCorner.Y + m_world_map_rect.getHeight() / 2);
-                const float world_x = ppos.X + (static_cast<float>(m_mouse_x) - cx - m_world_map_pan.X) / old_scale;
-                const float world_z = ppos.Z + (static_cast<float>(m_mouse_y) - cy - m_world_map_pan.Y) / old_scale;
+                const float world_x = (static_cast<float>(m_mouse_x) - cx - m_world_map_pan.X) / old_scale;
+                const float world_z = (static_cast<float>(m_mouse_y) - cy - m_world_map_pan.Y) / old_scale;
                 m_world_map_zoom = new_zoom;
-                m_world_map_pan.X = static_cast<float>(m_mouse_x) - cx - (world_x - ppos.X) * new_scale;
-                m_world_map_pan.Y = static_cast<float>(m_mouse_y) - cy - (world_z - ppos.Z) * new_scale;
+                m_world_map_pan.X = static_cast<float>(m_mouse_x) - cx - world_x * new_scale;
+                m_world_map_pan.Y = static_cast<float>(m_mouse_y) - cy - world_z * new_scale;
             } else if (m_modal == HudModal::Inventory && pt_in_rect(m_mouse_x, m_mouse_y, m_inv_scroll_rect)) {
                 m_inv_scroll_row = std::max(0, m_inv_scroll_row + (m.Wheel < 0.0f ? 1 : -1));
             } else if (m_modal == HudModal::Shop && pt_in_rect(m_mouse_x, m_mouse_y, m_shop_scroll_rect)) {
@@ -4727,12 +4760,11 @@ bool GameHUD::handle_mouse_release(int x, int y, bool is_rmb) {
     if (m_world_map_dragging) {
         m_world_map_dragging = false;
         if (!m_world_map_drag_moved && m_world && m_world_map_rect.getWidth() > 0) {
-            const irr::core::vector3df player = m_world->get_player_pos();
             const float scale = (static_cast<float>(std::min(m_world_map_rect.getWidth(), m_world_map_rect.getHeight())) * 0.46f * m_world_map_zoom) / ISLAND_SHORE_RADIUS;
             const float cx = static_cast<float>(m_world_map_rect.UpperLeftCorner.X + m_world_map_rect.getWidth() / 2);
             const float cy = static_cast<float>(m_world_map_rect.UpperLeftCorner.Y + m_world_map_rect.getHeight() / 2);
-            const float ox = cx - player.X * scale + m_world_map_pan.X;
-            const float oy = cy - player.Z * scale + m_world_map_pan.Y;
+            const float ox = cx + m_world_map_pan.X;
+            const float oy = cy + m_world_map_pan.Y;
             m_world->set_navigation_target((static_cast<float>(x) - ox) / scale,
                                             (static_cast<float>(y) - oy) / scale);
         }

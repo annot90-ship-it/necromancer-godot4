@@ -86,6 +86,7 @@ private:
     irr::video::ITexture* get_portrait_texture(const std::string& kind);
     irr::video::ITexture* get_endcap_texture(bool right_side);
     irr::video::ITexture* get_minimap_bezel_texture();
+    irr::video::ITexture* get_island_map_texture();
     irr::video::ITexture* get_talent_backdrop_texture();
     irr::video::ITexture* get_item_icon(const std::string& icon_key, irr::video::SColor accent);
     irr::video::ITexture* get_ability_icon(const std::string& ability_id, irr::video::SColor accent);
