@@ -1521,19 +1521,13 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
     if (m_raft_active && m_raft_root) {
         const float water = WorldData::get_water_level_at(m_player_pos.X, m_player_pos.Z);
         const float surface_y = water > -500.0f ? water : m_player_pos.Y;
-        m_raft_root->setPosition(irr::core::vector3df(m_player_pos.X, surface_y - 0.12f, m_player_pos.Z));
+        m_raft_root->setPosition(irr::core::vector3df(m_player_pos.X, surface_y - 0.025f, m_player_pos.Z));
         m_raft_root->setRotation(irr::core::vector3df(0.0f, m_model_yaw * (180.0f / PI_F), 0.0f));
-        const irr::core::vector3df forward(std::sin(m_model_yaw), 0.0f, std::cos(m_model_yaw));
-        if (m_player_root) {
-            const irr::core::vector3df stern = m_player_pos - forward * 0.95f + irr::core::vector3df(0.0f, surface_y - m_player_pos.Y + 0.02f, 0.0f);
-            m_player_root->setPosition(stern);
-        }
-        if (m_raft_sail) {
-            const float speed = std::sqrt(m_player_vel.X * m_player_vel.X + m_player_vel.Z * m_player_vel.Z);
-            const float wind = clampf(speed * 1.8f, 0.0f, 13.0f);
-            const float billow = std::sin(static_cast<float>(m_elapsed_sec) * 2.8f) * 2.0f + wind;
-            m_raft_sail->setRotation(irr::core::vector3df(0.0f, 0.0f, billow));
-        }
+        m_player_pos.Y = surface_y + 0.075f;
+        m_player_vel.Y = 0.0f;
+        m_is_swimming = false;
+        m_on_floor = true;
+        if (m_player_root) m_player_root->setPosition(m_player_pos);
     }
     if (m_navigation_active) {
         const float dx = m_navigation_target.X - m_player_pos.X;
@@ -5549,6 +5543,10 @@ void GameWorld::summon_or_dismiss_raft() {
     if (m_raft_active) {
         m_raft_active = false;
         if (m_raft_root) { m_raft_root->remove(); m_raft_root = nullptr; m_raft_sail = nullptr; }
+        if (m_fishing_rod_node) m_fishing_rod_node->setVisible(false);
+        if (m_fishing_line_node) m_fishing_line_node->setVisible(false);
+        if (m_fishing_float_node) m_fishing_float_node->setVisible(false);
+        if (m_fishing_hook_node) m_fishing_hook_node->setVisible(false);
         for (auto& u : m_minions) {
             if (u.root) u.root->setVisible(true);
             if (u.ring_node) u.ring_node->setVisible(true);
@@ -5564,16 +5562,16 @@ void GameWorld::summon_or_dismiss_raft() {
     if (!m_smgr) return;
     m_raft_root = m_smgr->addEmptySceneNode();
     if (!m_raft_root) return;
-    irr::scene::IMesh* hull = create_box_mesh(irr::core::vector3df(2.6f, 0.22f, 4.0f), color_f(0.36f, 0.20f, 0.10f), false);
+    irr::scene::IMesh* hull = create_box_mesh(irr::core::vector3df(2.08f, 0.176f, 3.2f), color_f(0.36f, 0.20f, 0.10f), false);
     auto* hn = m_smgr->addMeshSceneNode(hull, m_raft_root); hull->drop();
-    if (hn) hn->setPosition(irr::core::vector3df(0.0f, -0.35f, 0.0f));
-    irr::scene::IMesh* mast = create_cylinder_mesh(0.07f, 0.09f, 3.2f, 8, color_f(0.28f, 0.19f, 0.12f), false);
-    auto* mn = m_smgr->addMeshSceneNode(mast, m_raft_root); mast->drop();
-    if (mn) mn->setPosition(irr::core::vector3df(0.0f, 1.35f, 0.0f));
-    irr::scene::IMesh* sail = create_box_mesh(irr::core::vector3df(1.45f, 1.75f, 0.08f), color_f(0.88f, 0.82f, 0.64f), false);
-    m_raft_sail = m_smgr->addMeshSceneNode(sail, m_raft_root); sail->drop();
-    if (m_raft_sail) m_raft_sail->setPosition(irr::core::vector3df(0.0f, 1.25f, 0.0f));
-    m_raft_root->setPosition(irr::core::vector3df(m_player_pos.X, water - 0.12f, m_player_pos.Z));
+    if (hn) hn->setPosition(irr::core::vector3df(0.0f, -0.025f, 0.0f));
+    m_raft_sail = nullptr;
+    m_raft_root->setPosition(irr::core::vector3df(m_player_pos.X, water - 0.025f, m_player_pos.Z));
+    if (m_player_root) {
+        m_player_pos.Y = water + 0.075f;
+        m_player_vel.Y = 0.0f;
+        m_player_root->setPosition(m_player_pos);
+    }
     m_raft_active = true;
     m_fishing_cast_active = false;
     m_fishing_bite_ready = false;
@@ -5654,8 +5652,8 @@ void GameWorld::cast_or_reel_fishing() {
         m_fishing_rod_node = m_smgr->addMeshSceneNode(rod_mesh, m_player_visual);
         rod_mesh->drop();
         if (m_fishing_rod_node) {
-            m_fishing_rod_node->setPosition(irr::core::vector3df(0.42f, 1.08f, 0.24f));
-            m_fishing_rod_node->setRotation(irr::core::vector3df(-18.0f, 0.0f, -52.0f));
+            m_fishing_rod_node->setPosition(irr::core::vector3df(0.34f, 0.96f, -0.24f));
+            m_fishing_rod_node->setRotation(irr::core::vector3df(18.0f, 0.0f, -48.0f));
         }
     }
     if (!m_fishing_line_node) {
@@ -5704,11 +5702,16 @@ void GameWorld::update_fishing(float delta) {
     if (m_fishing_hook_node) m_fishing_hook_node->setPosition(float_pos + irr::core::vector3df(0.0f, -0.22f, 0.0f));
 
     if (m_fishing_line_node && m_fishing_rod_node) {
-        const irr::core::vector3df rod_tip = m_fishing_rod_node->getAbsolutePosition() + irr::core::vector3df(0.0f, 0.58f, 0.0f);
+        irr::core::vector3df rod_tip(0.0f, 0.0f, 0.0f);
+        irr::core::matrix4 rod_transform = m_fishing_rod_node->getAbsoluteTransformation();
+        rod_transform.transformVect(rod_tip, irr::core::vector3df(0.0f, 0.675f, 0.0f));
         const irr::core::vector3df line_vec = float_pos - rod_tip;
         const float line_len = std::max(0.05f, line_vec.getLength());
+        const irr::core::vector3df line_dir = line_vec / line_len;
         m_fishing_line_node->setPosition((rod_tip + float_pos) * 0.5f);
-        m_fishing_line_node->setRotation(line_vec.getHorizontalAngle());
+        const float pitch = std::atan2(-line_dir.Z, line_dir.Y) * (180.0f / PI_F);
+        const float roll = std::atan2(line_dir.X, line_dir.Y) * (180.0f / PI_F);
+        m_fishing_line_node->setRotation(irr::core::vector3df(pitch, 0.0f, roll));
         m_fishing_line_node->setScale(irr::core::vector3df(1.0f, line_len, 1.0f));
     }
 }
