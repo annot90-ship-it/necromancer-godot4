@@ -1471,6 +1471,12 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
 
             e.attack_cooldown = std::max(0.0f, e.attack_cooldown - delta);
             e.slow_timer = std::max(0.0f, e.slow_timer - delta);
+            e.curse_timer = std::max(0.0f, e.curse_timer - delta);
+            if (e.curse_timer <= 0.0f) {
+                e.curse_vuln = 0.0f;
+                e.curse_weaken = 0.0f;
+            }
+            e.root_timer = std::max(0.0f, e.root_timer - delta);
             e.hit_flash_timer = std::max(0.0f, e.hit_flash_timer - delta);
             e.attack_anim_timer = std::max(0.0f, e.attack_anim_timer - delta);
             e.player_aggro_timer = std::max(0.0f, e.player_aggro_timer - delta);
@@ -1557,7 +1563,10 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
                 const float dz = target_pos.Z - e.pos.Z;
                 const float dist = std::sqrt(dx * dx + dz * dz);
                 e.model_yaw = lerp_angle(e.model_yaw, std::atan2(dx, dz), std::min(1.0f, delta * 9.0f));
-                if (dist > e.attack_range) {
+                if (e.root_timer > 0.0f && dist > e.attack_range) {
+                    e.vel.X = 0.0f;
+                    e.vel.Z = 0.0f;
+                } else if (dist > e.attack_range) {
                     const float inv = 1.0f / std::max(0.001f, dist);
                     const float nx = e.pos.X + dx * inv * eff_speed * delta;
                     const float nz = e.pos.Z + dz * inv * eff_speed * delta;
@@ -1576,15 +1585,16 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
                         e.attack_cooldown = e.attack_interval;
                         e.attack_anim_timer = 0.45f;
                         play_enemy_clip(e, e.is_ranged ? "attack_ranged" : "attack", 1.15f, true);
+                        const float eff_dmg = e.damage * std::max(0.30f, 1.0f - e.curse_weaken);
                         if (e.is_ranged) {
                             spawn_enemy_orb(e.pos + irr::core::vector3df(0, 1.3f, 0),
                                             target_pos + irr::core::vector3df(0, 1.0f, 0),
-                                            e.cached_target_kind, e.cached_target_minion, e.damage);
+                                            e.cached_target_kind, e.cached_target_minion, eff_dmg);
                         } else if (e.cached_target_kind == 1) {
-                            damage_player(e.damage);
+                            damage_player(eff_dmg, idx);
                         } else if (e.cached_target_kind == 2 && e.cached_target_minion >= 0 &&
                                    e.cached_target_minion < static_cast<int>(m_minions.size())) {
-                            damage_minion(e.cached_target_minion, e.damage);
+                            damage_minion(e.cached_target_minion, eff_dmg);
                         }
                     }
                 }
@@ -1678,11 +1688,19 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
     m_shield_cd = std::max(0.0f, m_shield_cd - delta);
     m_heal_cd = std::max(0.0f, m_heal_cd - delta);
     m_recall_cd = std::max(0.0f, m_recall_cd - delta);
+    m_curse_cd = std::max(0.0f, m_curse_cd - delta);
+    m_corpse_cd = std::max(0.0f, m_corpse_cd - delta);
+    m_grip_cd = std::max(0.0f, m_grip_cd - delta);
+    m_frenzy_cd = std::max(0.0f, m_frenzy_cd - delta);
     m_staff_swing_cd = std::max(0.0f, m_staff_swing_cd - delta);
-    m_bone_shield_timer = std::max(0.0f, m_bone_shield_timer - delta);
+    bool buff_expired = false;
+    if (m_bone_shield_timer > 0.0f) {
+        m_bone_shield_timer = std::max(0.0f, m_bone_shield_timer - delta);
+        if (m_bone_shield_timer <= 0.0f && m_syn_magic_blood) buff_expired = true;
+    }
+    m_blood_frenzy_timer = std::max(0.0f, m_blood_frenzy_timer - delta);
     m_action_lock_timer = std::max(0.0f, m_action_lock_timer - delta);
 
-    bool buff_expired = false;
     if (m_scroll_power_timer > 0.0f) {
         m_scroll_power_timer = std::max(0.0f, m_scroll_power_timer - delta);
         if (m_scroll_power_timer <= 0.0f) buff_expired = true;
@@ -1696,13 +1714,14 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
             if (id == "scroll_power") return m_scroll_power_timer <= 0.0f;
             if (id == "scroll_armor") return m_scroll_armor_timer <= 0.0f;
             if (id == "bone_shield") return m_bone_shield_timer <= 0.0f;
+            if (id == "blood_frenzy") return m_blood_frenzy_timer <= 0.0f;
             return true;
         }),
         m_active_buff_order.end()
     );
     if (buff_expired) {
         apply_player_stats(false);
-        summon_squad();
+        reconcile_squad_caps();
     }
 
     if (m_bone_shield_root) {
@@ -1792,7 +1811,9 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
     else direction.set(0, 0, 0);
 
     const bool is_sprinting = !ui_blocks_world && (key_down[keys.sprint] || key_down[irr::KEY_LSHIFT] || key_down[irr::KEY_RSHIFT]);
-    const float shield_boost = (m_bone_shield_timer > 0.0f) ? 1.18f : 1.0f;
+    const float shield_boost = (m_bone_shield_timer > 0.0f)
+        ? ((m_bone_shield_rank >= 3) ? 1.26f : ((m_bone_shield_rank >= 2) ? 1.22f : 1.18f))
+        : 1.0f;
     const float water_mult = m_is_swimming ? 0.70f : (in_shallow ? 0.84f : 1.0f);
     const float target_speed = (is_sprinting ? RUN_SPEED : WALK_SPEED) * shield_boost * water_mult;
     const bool grounded_or_swim = m_on_floor || m_is_swimming;
@@ -1874,32 +1895,63 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
         }
     }
 
-    // Automatic staff melee combat when mana is low or an enemy stands in close reach
-    if (!in_safe && m_staff_swing_cd <= 0.0f && m_action_lock_timer <= 0.0f && m_portal_cast_remaining <= 0.0f &&
-        (m_mana < 12.0f || horiz_spd < 1.5f)) {
+    // Automatic staff melee / necrotic bolt combat when auto-attack is enabled (or low mana)
+    if (m_auto_attack_enabled && !in_safe && m_staff_swing_cd <= 0.0f && m_action_lock_timer <= 0.0f && m_portal_cast_remaining <= 0.0f) {
+        float frenzy_mult = 1.0f;
+        if (m_blood_frenzy_timer > 0.0f) {
+            frenzy_mult += (m_blood_frenzy_rank >= 3) ? 0.45f : ((m_blood_frenzy_rank == 2) ? 0.35f : 0.25f);
+        }
         int melee_idx = -1;
         if (m_selected_enemy_idx >= 0 && m_selected_enemy_idx < static_cast<int>(m_enemies.size())) {
             const EnemyUnit& sel = m_enemies[static_cast<size_t>(m_selected_enemy_idx)];
-            const float reach = 3.25f + sel.tier_scale * 0.45f;
+            const float reach = 3.35f + sel.tier_scale * 0.45f;
             if (!sel.dead && !sel.is_culled && sel.pos.getDistanceFromSQ(m_player_pos) <= reach * reach) {
                 melee_idx = m_selected_enemy_idx;
             }
         }
         if (melee_idx < 0) {
-            melee_idx = nearest_enemy_within(m_player_pos, 3.25f);
+            melee_idx = nearest_enemy_within(m_player_pos, 3.35f);
         }
         if (melee_idx >= 0) {
             const EnemyUnit& tgt = m_enemies[static_cast<size_t>(melee_idx)];
             m_model_yaw = std::atan2(tgt.pos.X - m_player_pos.X, tgt.pos.Z - m_player_pos.Z);
             if (m_player_visual) m_player_visual->setRotation(irr::core::vector3df(0.0f, m_model_yaw * (180.0f / PI_F) + 180.0f, 0.0f));
-            m_staff_swing_cd = 1.05f;
+            m_staff_swing_cd = 1.05f / frenzy_mult;
             m_action_lock_timer = 0.36f;
             play_player_clip("attack", 1.35f, true);
             if (m_audio) m_audio->play_tone(185.0f, 82.0f, 0.08f, 0.24f);
             const bool is_crit = (m_spell_crit_chance > 0.0f && randf01() < m_spell_crit_chance);
-            const float staff_dmg = static_cast<float>(m_staff_attack_damage) * (is_crit ? 1.75f : 1.0f);
+            const float staff_dmg = static_cast<float>(m_staff_attack_damage) * (is_crit ? m_crit_damage_mult : 1.0f);
             spawn_pulse_ring(tgt.pos, color_f(0.92f, 0.88f, 0.72f), 1.35f);
             damage_enemy(melee_idx, staff_dmg, 0, is_crit);
+        } else if (horiz_spd < 1.5f) {
+            int ranged_idx = -1;
+            if (m_selected_enemy_idx >= 0 && m_selected_enemy_idx < static_cast<int>(m_enemies.size())) {
+                const EnemyUnit& sel = m_enemies[static_cast<size_t>(m_selected_enemy_idx)];
+                if (!sel.dead && !sel.is_culled && sel.pos.getDistanceFromSQ(m_player_pos) <= 22.0f * 22.0f) {
+                    ranged_idx = m_selected_enemy_idx;
+                }
+            }
+            if (ranged_idx >= 0) {
+                const EnemyUnit& tgt = m_enemies[static_cast<size_t>(ranged_idx)];
+                m_model_yaw = std::atan2(tgt.pos.X - m_player_pos.X, tgt.pos.Z - m_player_pos.Z);
+                if (m_player_visual) m_player_visual->setRotation(irr::core::vector3df(0.0f, m_model_yaw * (180.0f / PI_F) + 180.0f, 0.0f));
+                m_staff_swing_cd = 1.25f / frenzy_mult;
+                m_action_lock_timer = 0.32f;
+                play_player_clip("attack", 1.25f, true);
+                if (m_audio) m_audio->play_tone(240.0f, 110.0f, 0.06f, 0.20f);
+                const bool is_crit = (m_spell_crit_chance > 0.0f && randf01() < m_spell_crit_chance);
+                const float bolt_dmg = static_cast<float>(m_staff_attack_damage) * 0.75f * (is_crit ? m_crit_damage_mult : 1.0f);
+                const irr::core::vector3df sp = m_player_pos + irr::core::vector3df(0.0f, 1.35f, 0.0f);
+                const irr::core::vector3df ep = tgt.pos + irr::core::vector3df(0.0f, tgt.target_height * tgt.tier_scale * 0.5f, 0.0f);
+                irr::scene::ISceneNode* bn = m_smgr ? m_smgr->addMeshSceneNode(create_sphere_mesh(0.14f, 8, color_f(0.42f, 0.92f, 0.74f), true)) : nullptr;
+                if (bn) {
+                    bn->getMaterial(0).EmissiveColor = color_f(0.28f, 0.85f, 0.65f);
+                    bn->setPosition(sp);
+                }
+                const float dist = sp.getDistanceFrom(ep);
+                m_projectiles.push_back({bn, sp, ep, 0.0f, clampf(dist / 36.0f, 0.14f, 0.65f), 3, ranged_idx, -1, false, bolt_dmg, is_crit});
+            }
         }
     }
 
@@ -1958,8 +2010,13 @@ void GameWorld::update_camera(float delta) {
     }
     m_current_zoom = lerpf(m_current_zoom, m_target_zoom, std::min(1.0f, delta * 14.0f));
 
+    if (!m_orbit_look && !m_mouse_look && std::hypot(m_player_vel.X, m_player_vel.Z) > 0.4f) {
+        m_orbit_offset_yaw = lerp_angle(m_orbit_offset_yaw, 0.0f, std::min(1.0f, delta * 7.5f));
+    }
+
+    const float view_yaw = m_cam_yaw + m_orbit_offset_yaw;
     const irr::core::vector3df pivot(m_player_pos.X, m_cam_smooth_y, m_player_pos.Z);
-    const irr::core::vector3df cam_fwd(std::sin(m_cam_yaw), 0.0f, std::cos(m_cam_yaw));
+    const irr::core::vector3df cam_fwd(std::sin(view_yaw), 0.0f, std::cos(view_yaw));
     const float horiz_d = std::cos(m_cam_pitch) * m_current_zoom;
     const float vert_d = -std::sin(m_cam_pitch) * m_current_zoom;
     irr::core::vector3df cam_pos = pivot - cam_fwd * horiz_d + irr::core::vector3df(0.0f, vert_d, 0.0f);
@@ -1973,6 +2030,10 @@ void GameWorld::update_camera(float delta) {
 }
 
 void GameWorld::set_mouse_look(bool active) {
+    if (active && !m_mouse_look && std::fabs(m_orbit_offset_yaw) > 0.0001f) {
+        m_cam_yaw += m_orbit_offset_yaw;
+        m_orbit_offset_yaw = 0.0f;
+    }
     m_mouse_look = active;
 }
 
@@ -1982,7 +2043,11 @@ void GameWorld::set_orbit_look(bool active) {
 
 void GameWorld::on_mouse_delta(float dx, float dy) {
     if (!m_mouse_look && !m_orbit_look) return;
-    m_cam_yaw += dx * 0.0045f;
+    if (m_mouse_look) {
+        m_cam_yaw += dx * 0.0045f;
+    } else if (m_orbit_look) {
+        m_orbit_offset_yaw += dx * 0.0045f;
+    }
     m_cam_pitch = clampf(m_cam_pitch - dy * 0.0035f, -1.05f, 0.28f);
 }
 
@@ -2111,58 +2176,35 @@ void GameWorld::update_minions(float delta) {
         }
     }
 
-    for (int i = static_cast<int>(m_minions.size()) - 1; i >= 0; --i) {
-        MinionUnit& u = m_minions[static_cast<size_t>(i)];
-        if (u.hp <= 0.0f) {
-            if (u.id == m_selected_minion_id) m_selected_minion_id = -1;
-            if (u.root) u.root->remove();
-            m_minions.erase(m_minions.begin() + i);
-            continue;
-        }
+    const int legion_rank = get_talent_rank("legion");
+    const float move_speed_mult = 1.0f + static_cast<float>(m_skeletal_swiftness_rank) * 0.12f;
+    float atk_speed_mult = 1.0f + static_cast<float>(m_skeletal_swiftness_rank) * 0.10f;
+    float frenzy_lifesteal = 0.0f;
+    if (m_blood_frenzy_timer > 0.0f) {
+        atk_speed_mult += (m_blood_frenzy_rank >= 3) ? 0.45f : ((m_blood_frenzy_rank == 2) ? 0.35f : 0.25f);
+        frenzy_lifesteal = 0.15f;
+    }
+
+    std::vector<int> melee_slot_total(m_enemies.size(), 0);
+    std::vector<int> ranged_slot_total(m_enemies.size(), 0);
+    std::vector<int> minion_slot_idx(m_minions.size(), 0);
+
+    for (size_t i = 0; i < m_minions.size(); ++i) {
+        MinionUnit& u = m_minions[i];
+        const bool is_ranged = (u.unit_type == "mage" || u.unit_type == "crossbow");
+        const float search_lim = is_ranged ? 17.5f : 14.5f;
+        const float combat_leash_sq = 28.0f * 28.0f;
 
         u.attack_cooldown = std::max(0.0f, u.attack_cooldown - delta);
         u.action_lock_timer = std::max(0.0f, u.action_lock_timer - delta);
         u.clip_hold_timer = std::max(0.0f, u.clip_hold_timer - delta);
         u.ai_timer -= delta;
 
-        if (u.ring_node) {
-            const bool is_sel = (u.id == m_selected_minion_id);
-            u.ring_node->setScale(is_sel ? irr::core::vector3df(1.38f, 0.24f, 1.38f) : irr::core::vector3df(1.0f, 0.16f, 1.0f));
-        }
-
-        if (in_safe && u.hp < u.max_hp) {
-            u.hp = std::min(u.max_hp, u.hp + 14.0f * delta);
-        }
-
-        if (u.windup_timer > 0.0f) {
-            u.windup_timer = std::max(0.0f, u.windup_timer - delta);
-            if (u.windup_timer <= 0.0f && u.pending_target_idx >= 0 && u.pending_target_idx < static_cast<int>(m_enemies.size())) {
-                EnemyUnit& tgt = m_enemies[static_cast<size_t>(u.pending_target_idx)];
-                if (!tgt.dead) {
-                    if (u.unit_type == "mage") {
-                        spawn_minion_proj(u.pos + irr::core::vector3df(0, 0.92f, 0), tgt.pos + irr::core::vector3df(0, 0.85f, 0), color_f(0.75f, 0.52f, 0.99f), false, u.pending_target_idx, u.damage);
-                    } else if (u.unit_type == "crossbow") {
-                        spawn_minion_proj(u.pos + irr::core::vector3df(0, 0.92f, 0), tgt.pos + irr::core::vector3df(0, 0.85f, 0), color_f(0.18f, 0.88f, 0.72f), true, u.pending_target_idx, u.damage);
-                    } else if (u.pos.getDistanceFrom(tgt.pos) <= u.attack_range + 1.1f) {
-                        damage_enemy(u.pending_target_idx, u.damage, 1, false);
-                        if (!m_dead && m_minion_vampirism_ratio > 0.0f) {
-                            m_hp = std::min(m_max_hp, m_hp + u.damage * m_minion_vampirism_ratio);
-                        }
-                    }
-                }
-                u.pending_target_idx = -1;
-            }
-        }
-
-        const bool is_ranged = (u.unit_type == "mage" || u.unit_type == "crossbow");
-        const float search_lim = is_ranged ? 17.5f : 14.5f;
-        const float combat_leash_sq = 28.0f * 28.0f;
         if (m_forced_target_enemy_idx >= 0) {
             u.cached_target_idx = m_forced_target_enemy_idx;
         } else if (in_safe) {
             u.cached_target_idx = -1;
         } else {
-            // Preserve current combat engagement until enemy dies, culls, or player moves past leash.
             if (u.cached_target_idx >= 0) {
                 if (u.cached_target_idx >= static_cast<int>(m_enemies.size()) ||
                     m_enemies[static_cast<size_t>(u.cached_target_idx)].dead ||
@@ -2180,6 +2222,67 @@ void GameWorld::update_minions(float delta) {
             }
         }
 
+        if (u.cached_target_idx >= 0 && u.cached_target_idx < static_cast<int>(m_enemies.size())) {
+            const size_t ti = static_cast<size_t>(u.cached_target_idx);
+            if (is_ranged) minion_slot_idx[i] = ranged_slot_total[ti]++;
+            else minion_slot_idx[i] = melee_slot_total[ti]++;
+        }
+    }
+
+    std::vector<bool> want_run_arr(m_minions.size(), false);
+
+    for (size_t i = 0; i < m_minions.size(); ++i) {
+        MinionUnit& u = m_minions[i];
+        if (u.hp <= 0.0f) continue;
+
+        if (u.ring_node) {
+            const bool is_sel = (u.id == m_selected_minion_id);
+            u.ring_node->setScale(is_sel ? irr::core::vector3df(1.38f, 0.24f, 1.38f) : irr::core::vector3df(1.0f, 0.16f, 1.0f));
+        }
+
+        if (in_safe && u.hp < u.max_hp) {
+            u.hp = std::min(u.max_hp, u.hp + 14.0f * delta);
+        }
+
+        if (u.windup_timer > 0.0f) {
+            u.windup_timer = std::max(0.0f, u.windup_timer - delta);
+            if (u.windup_timer <= 0.0f && u.pending_target_idx >= 0 && u.pending_target_idx < static_cast<int>(m_enemies.size())) {
+                EnemyUnit& tgt = m_enemies[static_cast<size_t>(u.pending_target_idx)];
+                if (!tgt.dead) {
+                    const bool m_crit = (u.crit_chance > 0.0f && randf01() < u.crit_chance);
+                    const float eff_hit = u.damage * (m_crit ? m_crit_damage_mult : 1.0f);
+                    if (u.unit_type == "mage") {
+                        spawn_minion_proj(u.pos + irr::core::vector3df(0, 0.92f, 0), tgt.pos + irr::core::vector3df(0, 0.85f, 0), color_f(0.75f, 0.52f, 0.99f), false, u.pending_target_idx, eff_hit);
+                    } else if (u.unit_type == "crossbow") {
+                        spawn_minion_proj(u.pos + irr::core::vector3df(0, 0.92f, 0), tgt.pos + irr::core::vector3df(0, 0.85f, 0), color_f(0.18f, 0.88f, 0.72f), true, u.pending_target_idx, eff_hit);
+                    } else if (u.pos.getDistanceFrom(tgt.pos) <= u.attack_range + 1.35f) {
+                        damage_enemy(u.pending_target_idx, eff_hit, 1, m_crit);
+                        float total_dealt = eff_hit;
+                        if (legion_rank > 0) {
+                            const float cleave_dmg = eff_hit * 0.40f;
+                            for (int oidx : m_active_enemy_indices) {
+                                if (oidx == u.pending_target_idx || oidx < 0 || oidx >= static_cast<int>(m_enemies.size())) continue;
+                                EnemyUnit& other = m_enemies[static_cast<size_t>(oidx)];
+                                if (!other.dead && other.pos.getDistanceFromSQ(tgt.pos) <= 3.2f * 3.2f) {
+                                    damage_enemy(oidx, cleave_dmg, 1, false);
+                                    total_dealt += cleave_dmg;
+                                }
+                            }
+                        }
+                        if (!m_dead && m_minion_vampirism_ratio > 0.0f) {
+                            m_hp = std::min(m_max_hp, m_hp + total_dealt * m_minion_vampirism_ratio);
+                        }
+                        const float self_leech = u.lifesteal_ratio + frenzy_lifesteal;
+                        if (self_leech > 0.0f) {
+                            u.hp = std::min(u.max_hp, u.hp + total_dealt * self_leech);
+                        }
+                    }
+                }
+                u.pending_target_idx = -1;
+            }
+        }
+
+        const bool is_ranged = (u.unit_type == "mage" || u.unit_type == "crossbow");
         const irr::core::vector3df slot_offset(
             std::sin(p_yaw) * u.form_local_z + std::cos(p_yaw) * u.form_local_x,
             0.0f,
@@ -2189,26 +2292,49 @@ void GameWorld::update_minions(float delta) {
         irr::core::vector3df desired_pos = formation_pos;
         bool want_run = false;
         bool should_move = false;
-        float desired_move_speed = u.move_speed;
+        float desired_move_speed = u.move_speed * move_speed_mult;
+        const float eff_run_speed = u.run_speed * move_speed_mult;
 
         if (u.cached_target_idx >= 0 && u.action_lock_timer <= 0.0f) {
             const EnemyUnit& tgt = m_enemies[static_cast<size_t>(u.cached_target_idx)];
+            const size_t ti = static_cast<size_t>(u.cached_target_idx);
+            const int total_slots = std::max(1, is_ranged ? ranged_slot_total[ti] : melee_slot_total[ti]);
+            const int my_slot = minion_slot_idx[i];
+
+            float base_ang = std::atan2(m_player_pos.Z - tgt.pos.Z, m_player_pos.X - tgt.pos.X);
+            if (is_ranged) {
+                const float arc_span = std::min(1.8f, static_cast<float>(total_slots - 1) * 0.42f);
+                const float t_ang = (total_slots <= 1) ? 0.0f : ((static_cast<float>(my_slot) / static_cast<float>(total_slots - 1)) - 0.5f) * arc_span;
+                const float surround_ang = base_ang + t_ang;
+                const float surround_r = std::max(6.2f, u.attack_range * 0.72f);
+                desired_pos.set(tgt.pos.X + std::cos(surround_ang) * surround_r, tgt.pos.Y, tgt.pos.Z + std::sin(surround_ang) * surround_r);
+            } else {
+                const float step = TAU_F / static_cast<float>(total_slots);
+                const float role_bias = (u.unit_type == "tank") ? 0.0f : 0.35f;
+                const float surround_ang = base_ang + role_bias + static_cast<float>(my_slot) * step;
+                const float surround_r = std::max(1.30f, u.attack_range * 0.74f + (tgt.tier_scale - 1.0f) * 0.45f);
+                desired_pos.set(tgt.pos.X + std::cos(surround_ang) * surround_r, tgt.pos.Y, tgt.pos.Z + std::sin(surround_ang) * surround_r);
+            }
+
             const float dx = tgt.pos.X - u.pos.X;
             const float dz = tgt.pos.Z - u.pos.Z;
             const float d_tgt = std::sqrt(dx * dx + dz * dz);
-            if (d_tgt <= u.attack_range) {
+            const float d_slot = std::hypot(desired_pos.X - u.pos.X, desired_pos.Z - u.pos.Z);
+            if (d_tgt <= u.attack_range && (is_ranged || d_slot <= 1.25f || u.attack_cooldown <= 0.15f)) {
                 u.model_yaw = lerp_angle(u.model_yaw, std::atan2(dx, dz), std::min(1.0f, delta * 12.0f));
                 if (u.attack_cooldown <= 0.0f) {
-                    u.attack_cooldown = u.attack_interval;
+                    u.attack_cooldown = u.attack_interval / atk_speed_mult;
                     u.action_lock_timer = 0.52f;
                     u.windup_timer = 0.24f;
                     u.pending_target_idx = u.cached_target_idx;
-                    play_minion_clip(u, is_ranged ? "attack_ranged" : "attack", 1.25f, true);
+                    play_minion_clip(u, is_ranged ? "attack_ranged" : "attack", 1.25f * atk_speed_mult, true);
+                } else if (!is_ranged && d_slot > 0.65f && u.attack_cooldown > 0.25f) {
+                    want_run = false;
+                    should_move = true;
                 }
             } else {
-                desired_pos = tgt.pos;
                 want_run = (d_tgt > (is_ranged ? u.attack_range + 1.8f : 2.8f));
-                desired_move_speed = want_run ? u.run_speed : u.move_speed;
+                desired_move_speed = want_run ? eff_run_speed : (u.move_speed * move_speed_mult);
                 should_move = true;
             }
         } else if (u.action_lock_timer <= 0.0f) {
@@ -2219,12 +2345,14 @@ void GameWorld::update_minions(float delta) {
                 u.vel.set(0, 0, 0);
             } else if (d_slot > start_thresh) {
                 want_run = (d_slot > 2.4f) || (u.cur_clip == "run" && d_slot > 1.35f);
-                desired_move_speed = want_run ? u.run_speed : clampf(d_slot * 4.2f, 4.4f, u.move_speed);
+                desired_move_speed = want_run ? eff_run_speed : clampf(d_slot * 4.2f, 4.4f, u.move_speed * move_speed_mult);
                 should_move = true;
             } else {
                 u.model_yaw = lerp_angle(u.model_yaw, p_yaw, std::min(1.0f, delta * 6.0f));
             }
         }
+
+        want_run_arr[i] = want_run;
 
         if (should_move && u.action_lock_timer <= 0.0f) {
             const float dx = desired_pos.X - u.pos.X;
@@ -2244,6 +2372,57 @@ void GameWorld::update_minions(float delta) {
 
         u.pos.X += u.vel.X * delta;
         u.pos.Z += u.vel.Z * delta;
+    }
+
+    // Remove fallen minions after windups/timers
+    for (int i = static_cast<int>(m_minions.size()) - 1; i >= 0; --i) {
+        if (m_minions[static_cast<size_t>(i)].hp <= 0.0f) {
+            if (m_minions[static_cast<size_t>(i)].id == m_selected_minion_id) m_selected_minion_id = -1;
+            if (m_minions[static_cast<size_t>(i)].root) m_minions[static_cast<size_t>(i)].root->remove();
+            m_minions.erase(m_minions.begin() + i);
+            want_run_arr.erase(want_run_arr.begin() + i);
+        }
+    }
+
+    // Pairwise horizontal separation so minions never stack into a single overlapping model
+    for (size_t a = 0; a < m_minions.size(); ++a) {
+        for (size_t b = a + 1; b < m_minions.size(); ++b) {
+            float sx = m_minions[a].pos.X - m_minions[b].pos.X;
+            float sz = m_minions[a].pos.Z - m_minions[b].pos.Z;
+            float d2 = sx * sx + sz * sz;
+            const float min_sep = 1.12f;
+            if (d2 < min_sep * min_sep) {
+                if (d2 < 0.0001f) {
+                    const float ang = static_cast<float>((a * 7 + b * 13) % 12) * (TAU_F / 12.0f);
+                    sx = std::cos(ang);
+                    sz = std::sin(ang);
+                    d2 = 1.0f;
+                }
+                const float d = std::sqrt(d2);
+                const float push = (min_sep - d) * 0.5f;
+                m_minions[a].pos.X += (sx / d) * push;
+                m_minions[a].pos.Z += (sz / d) * push;
+                m_minions[b].pos.X -= (sx / d) * push;
+                m_minions[b].pos.Z -= (sz / d) * push;
+            }
+        }
+        MinionUnit& u = m_minions[a];
+        if (u.cached_target_idx >= 0 && u.cached_target_idx < static_cast<int>(m_enemies.size())) {
+            const EnemyUnit& tgt = m_enemies[static_cast<size_t>(u.cached_target_idx)];
+            if (!tgt.dead) {
+                float tx = u.pos.X - tgt.pos.X;
+                float tz = u.pos.Z - tgt.pos.Z;
+                float td2 = tx * tx + tz * tz;
+                const float min_e = 1.05f;
+                if (td2 < min_e * min_e) {
+                    if (td2 < 0.0001f) { tx = std::cos(static_cast<float>(u.id)); tz = std::sin(static_cast<float>(u.id)); td2 = 1.0f; }
+                    const float td = std::sqrt(td2);
+                    const float p = min_e - td;
+                    u.pos.X += (tx / td) * p;
+                    u.pos.Z += (tz / td) * p;
+                }
+            }
+        }
         u.pos.Y = effective_ground_y(u.pos.X, u.pos.Z);
 
         const auto anim_asset = m_minion_assets.find(u.unit_type);
@@ -2262,7 +2441,7 @@ void GameWorld::update_minions(float delta) {
         if (u.action_lock_timer > 0.0f) {
             requested_clip = (u.unit_type == "mage" || u.unit_type == "crossbow") ? "attack_ranged" : "attack";
         } else if (hspd > 0.35f) {
-            const bool use_run = (want_run || hspd > 5.8f || (u.cur_clip == "run" && hspd > 4.2f));
+            const bool use_run = (want_run_arr[a] || hspd > 5.8f || (u.cur_clip == "run" && hspd > 4.2f));
             if (use_run) {
                 requested_clip = "run";
                 clip_speed_scale = clampf(hspd / 8.0f, 0.85f, 1.45f);
@@ -2346,8 +2525,9 @@ void GameWorld::update_enemies_and_culling(float delta) {
     const float enemy_vis_r = clampf(m_render_distance * 0.56f, 28.0f, 44.0f);
     const float enemy_vis_sq = enemy_vis_r * enemy_vis_r;
     const int32_t enemy_grid_span = static_cast<int32_t>(std::ceil(enemy_vis_r / 32.0f));
-    const float cam_fx = std::sin(m_cam_yaw);
-    const float cam_fz = std::cos(m_cam_yaw);
+    const float vis_yaw = m_cam_yaw + m_orbit_offset_yaw;
+    const float cam_fx = std::sin(vis_yaw);
+    const float cam_fz = std::cos(vis_yaw);
 
     for (int idx : m_active_enemy_indices) {
         EnemyUnit& e = m_enemies[static_cast<size_t>(idx)];
@@ -2383,6 +2563,10 @@ void GameWorld::update_enemies_and_culling(float delta) {
                     e.corpse_visible_until_sec = 0.0;
                     e.hp = e.max_hp;
                     e.slow_timer = 0.0f;
+                    e.curse_timer = 0.0f;
+                    e.curse_vuln = 0.0f;
+                    e.curse_weaken = 0.0f;
+                    e.root_timer = 0.0f;
                     e.player_aggro_timer = 0.0f;
                     e.cached_target_kind = 0;
                     e.pos = e.home_pos;
@@ -2505,21 +2689,27 @@ void GameWorld::update_projectiles_and_vfx(float delta) {
                     spawn_pulse_ring(p.end_pos, color_f(0.22f, 0.74f, 0.97f), 1.6f);
                 }
                 if (m_dark_pact_rank > 0 && hit_total > 0.0f && !m_dead) {
-                    m_hp = std::min(m_max_hp, m_hp + hit_total * (0.25f * static_cast<float>(m_dark_pact_rank)));
+                    const float pact_pct = (m_dark_pact_rank >= 2) ? 0.35f : 0.20f;
+                    m_hp = std::min(m_max_hp, m_hp + hit_total * pact_pct);
                 }
             } else if (p.kind == 1) {
                 if (p.target_enemy_idx >= 0 && p.target_enemy_idx < static_cast<int>(m_enemies.size()) &&
                     !m_enemies[static_cast<size_t>(p.target_enemy_idx)].dead) {
-                    damage_enemy(p.target_enemy_idx, p.damage, 1, false);
+                    damage_enemy(p.target_enemy_idx, p.damage, 1, p.is_crit);
                     if (!m_dead && m_minion_vampirism_ratio > 0.0f) {
                         m_hp = std::min(m_max_hp, m_hp + p.damage * m_minion_vampirism_ratio);
                     }
                 }
             } else if (p.kind == 2) {
                 if (p.target_is_player) {
-                    damage_player(p.damage);
+                    damage_player(p.damage, -1);
                 } else if (p.target_minion_idx >= 0 && p.target_minion_idx < static_cast<int>(m_minions.size())) {
                     damage_minion(p.target_minion_idx, p.damage);
+                }
+            } else if (p.kind == 3) {
+                if (p.target_enemy_idx >= 0 && p.target_enemy_idx < static_cast<int>(m_enemies.size()) &&
+                    !m_enemies[static_cast<size_t>(p.target_enemy_idx)].dead) {
+                    damage_enemy(p.target_enemy_idx, p.damage, 0, p.is_crit);
                 }
             }
             m_projectiles.erase(m_projectiles.begin() + i);
@@ -2657,9 +2847,9 @@ bool GameWorld::spend_mana(float amount) {
 
 void GameWorld::cast_skull() {
     if (m_dead || m_skull_cd > 0.0f) return;
-    const float cost = std::max(6.0f, 12.0f - static_cast<float>(m_skull_mastery_rank) * 2.0f);
+    const float cost = std::max(4.0f, 12.0f - static_cast<float>(m_skull_mastery_rank) * 1.5f);
     if (!spend_mana(cost)) return;
-    m_skull_cd = 0.6f;
+    m_skull_cd = std::max(0.28f, 0.6f * m_cooldown_mult);
     m_action_lock_timer = 0.42f;
     play_player_clip("spell", 1.35f, true);
     if (m_audio) m_audio->play_cast();
@@ -2686,7 +2876,7 @@ void GameWorld::cast_skull() {
     }
 
     const bool is_crit = (m_spell_crit_chance > 0.0f && randf01() < m_spell_crit_chance);
-    const float dmg = m_spell_power * 0.2875f * m_admin_ability_damage * (is_crit ? 1.75f : 1.0f);
+    const float dmg = m_spell_power * 0.2875f * m_admin_ability_damage * (is_crit ? m_crit_damage_mult : 1.0f);
     if (is_crit && target_idx >= 0) {
         char buf[96];
         snprintf(buf, sizeof(buf), "Крит! Синий череп (%d)", static_cast<int>(std::lround(dmg)));
@@ -2699,18 +2889,20 @@ void GameWorld::cast_skull() {
 void GameWorld::cast_bone_blast() {
     if (m_dead || m_nova_cd > 0.0f) return;
     if (!spend_mana(26.0f)) return;
-    m_nova_cd = 0.5f;
+    m_nova_cd = std::max(0.28f, 0.5f * m_cooldown_mult);
     m_action_lock_timer = 0.42f;
     play_player_clip("spell", 1.35f, true);
     if (m_audio) m_audio->play_cast();
-    spawn_pulse_ring(m_player_pos, color_f(0.51f, 0.55f, 0.97f), 7.5f);
+    const float blast_r = 7.8f + m_nova_radius_bonus;
+    spawn_pulse_ring(m_player_pos, color_f(0.51f, 0.55f, 0.97f), blast_r);
 
     const bool is_crit = (m_spell_crit_chance > 0.0f && randf01() < m_spell_crit_chance);
-    const float dmg = m_spell_power * 0.3625f * m_nova_power_mult * m_admin_ability_damage * (is_crit ? 1.75f : 1.0f);
+    const float dmg = m_spell_power * 0.3625f * m_nova_power_mult * m_admin_ability_damage * (is_crit ? m_crit_damage_mult : 1.0f);
     float hit_total = 0.0f;
+    const float r_sq = blast_r * blast_r;
     for (int idx : m_active_enemy_indices) {
         EnemyUnit& e = m_enemies[static_cast<size_t>(idx)];
-        if (!e.dead && e.pos.getDistanceFromSQ(m_player_pos) <= 60.84f) {
+        if (!e.dead && e.pos.getDistanceFromSQ(m_player_pos) <= r_sq) {
             e.slow_timer = std::max(e.slow_timer, 4.0f);
             damage_enemy(idx, dmg, 0, is_crit);
             hit_total += dmg;
@@ -2723,7 +2915,8 @@ void GameWorld::cast_bone_blast() {
         push_log(std::string("[Бой] ") + buf, "combat");
     }
     if (m_dark_pact_rank > 0 && hit_total > 0.0f) {
-        m_hp = std::min(m_max_hp, m_hp + hit_total * (0.25f * static_cast<float>(m_dark_pact_rank)));
+        const float pact_pct = (m_dark_pact_rank >= 2) ? 0.35f : 0.20f;
+        m_hp = std::min(m_max_hp, m_hp + hit_total * pact_pct);
     }
 }
 
@@ -2735,9 +2928,10 @@ void GameWorld::cast_bone_shield() {
     }
     if (m_shield_cd > 0.0f) return;
     if (!spend_mana(18.0f)) return;
-    m_shield_cd = 12.0f;
+    m_shield_cd = std::max(5.0f, 12.0f * m_cooldown_mult);
     m_bone_shield_timer = 6.5f;
     activate_buff_slot("bone_shield");
+    if (m_syn_magic_blood) apply_player_stats(false);
     if (m_audio) m_audio->play_cast();
     spawn_pulse_ring(m_player_pos, color_f(0.88f, 0.92f, 0.98f), 3.6f);
     push_toast("Костяной щит активен!");
@@ -2747,17 +2941,212 @@ void GameWorld::cast_bone_shield() {
 void GameWorld::cast_dark_heal() {
     if (m_dead || m_heal_cd > 0.0f) return;
     if (!spend_mana(22.0f)) return;
-    m_heal_cd = 8.0f;
+    const int heal_rank = get_talent_rank("heal_mastery");
+    m_heal_cd = std::max(2.5f, (8.0f - static_cast<float>(heal_rank) * 0.8f) * m_cooldown_mult);
     m_action_lock_timer = 0.42f;
     play_player_clip("spell", 1.35f, true);
     if (m_audio) m_audio->play_cast();
     const float heal_amt = (m_max_hp * 0.35f + m_spell_power * 0.8f) * m_heal_mult;
     m_hp = std::min(m_max_hp, m_hp + heal_amt);
+    const float minion_syn = m_syn_army_blood ? 1.25f : 1.0f;
     for (auto& u : m_minions) {
-        u.hp = std::min(u.max_hp, u.hp + u.max_hp * 0.45f * m_heal_mult);
+        u.hp = std::min(u.max_hp, u.hp + u.max_hp * 0.45f * m_heal_mult * minion_syn);
     }
     spawn_pulse_ring(m_player_pos, color_f(0.29f, 0.87f, 0.50f), 4.4f);
     push_toast("Тёмное лечение применено");
+}
+
+void GameWorld::cast_curse_weakness() {
+    if (m_dead) return;
+    if (m_curse_weakness_rank <= 0) {
+        push_toast("Изучите талант «Проклятие немощи» в ветке Повелителя нежити [N]!");
+        return;
+    }
+    if (m_curse_cd > 0.0f) return;
+    if (!spend_mana(20.0f)) return;
+    m_curse_cd = std::max(4.5f, 10.0f * m_cooldown_mult);
+    m_action_lock_timer = 0.38f;
+    play_player_clip("spell", 1.35f, true);
+    if (m_audio) m_audio->play_cast();
+
+    irr::core::vector3df center = m_player_pos;
+    if (m_selected_enemy_idx >= 0 && m_selected_enemy_idx < static_cast<int>(m_enemies.size())) {
+        const EnemyUnit& sel = m_enemies[static_cast<size_t>(m_selected_enemy_idx)];
+        if (!sel.dead && !sel.is_culled && sel.pos.getDistanceFromSQ(m_player_pos) <= 18.0f * 18.0f) {
+            center = sel.pos;
+        }
+    }
+    spawn_pulse_ring(center, color_f(0.72f, 0.28f, 0.92f), 10.0f);
+    const float weaken = (m_curse_weakness_rank >= 2) ? 0.35f : 0.25f;
+    const float vuln = (m_curse_weakness_rank >= 2) ? 0.30f : 0.20f;
+    int affected = 0;
+    for (int idx : m_active_enemy_indices) {
+        EnemyUnit& e = m_enemies[static_cast<size_t>(idx)];
+        if (!e.dead && e.pos.getDistanceFromSQ(center) <= 10.0f * 10.0f) {
+            e.curse_timer = 8.0f;
+            e.curse_weaken = weaken;
+            e.curse_vuln = vuln;
+            e.slow_timer = std::max(e.slow_timer, 3.0f);
+            e.player_aggro_timer = std::max(e.player_aggro_timer, 12.0f);
+            ++affected;
+        }
+    }
+    if (affected > 0) push_toast("Проклятие немощи поразило врагов (" + std::to_string(affected) + ")");
+    else push_toast("Проклятие немощи применено");
+}
+
+void GameWorld::cast_corpse_explosion() {
+    if (m_dead) return;
+    if (m_corpse_explosion_rank <= 0) {
+        push_toast("Изучите талант «Взрыв трупа» в ветке Тёмной магии [N]!");
+        return;
+    }
+    if (m_corpse_cd > 0.0f) return;
+    if (!spend_mana(24.0f)) return;
+    m_corpse_cd = std::max(2.5f, 6.0f * m_cooldown_mult);
+    m_action_lock_timer = 0.42f;
+    play_player_clip("spell", 1.35f, true);
+    if (m_audio) m_audio->play_cast();
+
+    std::vector<irr::core::vector3df> blast_points;
+    for (int idx : m_active_enemy_indices) {
+        EnemyUnit& dead_e = m_enemies[static_cast<size_t>(idx)];
+        if (dead_e.dead && m_elapsed_sec < dead_e.corpse_visible_until_sec &&
+            dead_e.pos.getDistanceFromSQ(m_player_pos) <= 14.0f * 14.0f) {
+            dead_e.corpse_visible_until_sec = 0.0;
+            if (dead_e.root) dead_e.root->setVisible(false);
+            blast_points.push_back(dead_e.pos);
+            if (blast_points.size() >= 3) break;
+        }
+    }
+
+    bool fallback_blast = false;
+    if (blast_points.empty()) {
+        fallback_blast = true;
+        if (m_selected_enemy_idx >= 0 && m_selected_enemy_idx < static_cast<int>(m_enemies.size()) &&
+            !m_enemies[static_cast<size_t>(m_selected_enemy_idx)].dead) {
+            blast_points.push_back(m_enemies[static_cast<size_t>(m_selected_enemy_idx)].pos);
+        } else {
+            blast_points.push_back(m_player_pos + irr::core::vector3df(std::sin(m_model_yaw), 0.0f, std::cos(m_model_yaw)) * 5.0f);
+        }
+    }
+
+    const bool is_crit = (m_spell_crit_chance > 0.0f && randf01() < m_spell_crit_chance);
+    const float base_blast = (m_spell_power * (0.48f + 0.14f * static_cast<float>(m_corpse_explosion_rank)) +
+                              28.0f * static_cast<float>(m_corpse_explosion_rank)) * m_admin_ability_damage;
+    const float dmg = base_blast * (fallback_blast ? 0.65f : 1.0f) * (is_crit ? m_crit_damage_mult : 1.0f);
+
+    float hit_total = 0.0f;
+    for (const auto& bp : blast_points) {
+        spawn_pulse_ring(bp, color_f(0.95f, 0.34f, 0.18f), 5.5f);
+        for (int idx : m_active_enemy_indices) {
+            EnemyUnit& e = m_enemies[static_cast<size_t>(idx)];
+            if (!e.dead && e.pos.getDistanceFromSQ(bp) <= 5.5f * 5.5f) {
+                damage_enemy(idx, dmg, 0, is_crit);
+                hit_total += dmg;
+            }
+        }
+    }
+    if (m_dark_pact_rank > 0 && hit_total > 0.0f) {
+        const float pact_pct = (m_dark_pact_rank >= 2) ? 0.35f : 0.20f;
+        m_hp = std::min(m_max_hp, m_hp + hit_total * pact_pct);
+    }
+    push_toast(fallback_blast ? "Тёмный подрыв области!" : ("Взрыв трупов x" + std::to_string(blast_points.size()) + "!"));
+}
+
+void GameWorld::cast_death_grip() {
+    if (m_dead) return;
+    if (m_death_grip_rank <= 0) {
+        push_toast("Изучите талант «Хватка смерти» в ветке Крови и Кости [N]!");
+        return;
+    }
+    if (m_grip_cd > 0.0f) return;
+
+    int target_idx = -1;
+    if (m_selected_enemy_idx >= 0 && m_selected_enemy_idx < static_cast<int>(m_enemies.size())) {
+        const EnemyUnit& sel = m_enemies[static_cast<size_t>(m_selected_enemy_idx)];
+        if (!sel.dead && !sel.is_culled && sel.pos.getDistanceFromSQ(m_player_pos) <= 26.0f * 26.0f) {
+            target_idx = m_selected_enemy_idx;
+        }
+    }
+    if (target_idx < 0) target_idx = nearest_enemy_within(m_player_pos, 26.0f);
+    if (target_idx < 0) {
+        push_toast("Нет цели в радиусе 26 м для Хватки смерти!");
+        return;
+    }
+    if (!spend_mana(18.0f)) return;
+
+    m_grip_cd = std::max(5.0f, 11.0f * m_cooldown_mult);
+    m_action_lock_timer = 0.36f;
+    play_player_clip("spell", 1.35f, true);
+    if (m_audio) m_audio->play_cast();
+
+    EnemyUnit& e = m_enemies[static_cast<size_t>(target_idx)];
+    m_selected_enemy_idx = target_idx;
+    m_forced_target_enemy_idx = target_idx;
+    const float pull_yaw = std::atan2(e.pos.X - m_player_pos.X, e.pos.Z - m_player_pos.Z);
+    float px = m_player_pos.X + std::sin(pull_yaw) * 2.8f;
+    float pz = m_player_pos.Z + std::cos(pull_yaw) * 2.8f;
+    if (px * px + pz * pz <= (SAFE_ZONE_RADIUS + 1.2f) * (SAFE_ZONE_RADIUS + 1.2f)) {
+        const float r = std::max(0.01f, std::hypot(px, pz));
+        px = (px / r) * (SAFE_ZONE_RADIUS + 1.4f);
+        pz = (pz / r) * (SAFE_ZONE_RADIUS + 1.4f);
+    }
+    e.pos.set(px, effective_ground_y(px, pz), pz);
+    e.vel.set(0, 0, 0);
+    if (e.root) e.root->setPosition(e.pos);
+    e.root_timer = (m_death_grip_rank >= 2) ? 4.0f : 2.5f;
+    e.slow_timer = std::max(e.slow_timer, 4.0f);
+    spawn_pulse_ring(e.pos, color_f(0.92f, 0.22f, 0.42f), 2.8f);
+    damage_enemy(target_idx, (m_spell_power * 0.22f + 18.0f) * m_admin_ability_damage, 0, false);
+    for (auto& u : m_minions) {
+        u.cached_target_idx = target_idx;
+        u.ai_timer = 0.0f;
+    }
+    push_toast("Хватка смерти притянула врага!");
+}
+
+void GameWorld::cast_blood_frenzy() {
+    if (m_dead) return;
+    if (m_blood_frenzy_rank <= 0) {
+        push_toast("Изучите талант «Кровавое неистовство» в ветке Крови и Кости [N]!");
+        return;
+    }
+    if (m_frenzy_cd > 0.0f) return;
+    if (!spend_mana(22.0f)) return;
+    m_frenzy_cd = std::max(7.0f, 16.0f * m_cooldown_mult);
+    m_blood_frenzy_timer = 10.0f;
+    activate_buff_slot("blood_frenzy");
+    if (m_audio) m_audio->play_cast();
+    spawn_pulse_ring(m_player_pos, color_f(0.96f, 0.20f, 0.28f), 5.0f);
+    push_toast("Кровавое неистовство: армия в ярости (10 с)!");
+    push_log("[Бой] Кровавое неистовство активно (10 с)!", "combat");
+}
+
+void GameWorld::toggle_auto_attack() {
+    m_auto_attack_enabled = !m_auto_attack_enabled;
+    if (m_audio) m_audio->play_ui_click();
+    push_toast(m_auto_attack_enabled ? "Автоатака посохом: ВКЛ" : "Автоатака посохом: ВЫКЛ");
+}
+
+bool GameWorld::is_ability_unlocked(const std::string& id) const {
+    if (id == "bone_shield") return m_bone_shield_rank > 0;
+    if (id == "curse_weakness") return m_curse_weakness_rank > 0;
+    if (id == "corpse_explosion") return m_corpse_explosion_rank > 0;
+    if (id == "death_grip") return m_death_grip_rank > 0;
+    if (id == "blood_frenzy") return m_blood_frenzy_rank > 0;
+    if (id == "summon_tank") return compute_squad_caps().tank > 0;
+    if (id == "summon_mage") return compute_squad_caps().mage > 0;
+    if (id == "summon_crossbow") return compute_squad_caps().crossbow > 0;
+    return true;
+}
+
+int GameWorld::get_branch_points(const std::string& branch) const {
+    int sum = 0;
+    for (const auto& td : WorldData::get_talent_defs()) {
+        if (td.branch == branch) sum += get_talent_rank(td.id);
+    }
+    return sum;
 }
 
 void GameWorld::spawn_floating_damage(const irr::core::vector3df& world_pos, float amount, irr::video::SColor col, bool is_crit) {
@@ -2776,7 +3165,7 @@ void GameWorld::spawn_floating_damage(const irr::core::vector3df& world_pos, flo
     }
 }
 
-void GameWorld::damage_player(float amount) {
+void GameWorld::damage_player(float amount, int attacker_enemy_idx) {
     if (m_dead) return;
     if (m_player_pos.X * m_player_pos.X + m_player_pos.Z * m_player_pos.Z <= SAFE_ZONE_RADIUS * SAFE_ZONE_RADIUS) return;
     float final_dmg = amount;
@@ -2785,11 +3174,18 @@ void GameWorld::damage_player(float amount) {
         final_dmg *= (1.0f - mit);
     }
     if (m_bone_shield_timer > 0.0f) {
-        final_dmg *= (1.0f - ((m_bone_shield_rank >= 2) ? 0.55f : 0.45f));
+        const float dr = (m_bone_shield_rank >= 3) ? 0.60f : ((m_bone_shield_rank == 2) ? 0.52f : 0.45f);
+        final_dmg *= (1.0f - dr);
     }
     const float applied = std::max(1.0f, final_dmg);
     m_hp = std::max(0.0f, m_hp - applied);
     spawn_floating_damage(m_player_pos + irr::core::vector3df(0.0f, 2.05f, 0.0f), applied, color_f(0.98f, 0.22f, 0.22f), false);
+
+    if (m_crimson_fortitude_rank > 0 && attacker_enemy_idx >= 0 && attacker_enemy_idx < static_cast<int>(m_enemies.size())) {
+        const float reflect_ratio = 0.15f * static_cast<float>(m_crimson_fortitude_rank);
+        damage_enemy(attacker_enemy_idx, applied * reflect_ratio, 0, false);
+    }
+
     if (m_hp <= 0.0f) {
         m_dead = true;
         m_respawn_timer = 2.5f;
@@ -2806,7 +3202,8 @@ void GameWorld::damage_minion(int minion_idx, float amount) {
     if (minion_idx < 0 || minion_idx >= static_cast<int>(m_minions.size())) return;
     MinionUnit& u = m_minions[static_cast<size_t>(minion_idx)];
     if (u.pos.X * u.pos.X + u.pos.Z * u.pos.Z <= SAFE_ZONE_RADIUS * SAFE_ZONE_RADIUS) return;
-    const float applied = std::max(1.0f, amount);
+    const float res_mult = std::max(0.55f, 1.0f - static_cast<float>(m_grave_resilience_rank) * 0.10f);
+    const float applied = std::max(1.0f, amount * res_mult);
     u.hp = std::max(0.0f, u.hp - applied);
     spawn_floating_damage(u.pos + irr::core::vector3df(0.0f, 1.55f, 0.0f), applied, color_f(0.98f, 0.22f, 0.22f), false);
 }
@@ -2815,10 +3212,19 @@ void GameWorld::damage_enemy(int enemy_idx, float amount, int source_kind, bool 
     if (enemy_idx < 0 || enemy_idx >= static_cast<int>(m_enemies.size())) return;
     EnemyUnit& e = m_enemies[static_cast<size_t>(enemy_idx)];
     if (e.dead) return;
-    const float applied = std::max(1.0f, amount);
+    const float curse_mult = (e.curse_timer > 0.0f) ? (1.0f + e.curse_vuln) : 1.0f;
+    const float applied = std::max(1.0f, amount * curse_mult);
     e.hp = std::max(0.0f, e.hp - applied);
     e.hit_flash_timer = 0.22f;
     e.player_aggro_timer = std::max(e.player_aggro_timer, (source_kind == 0) ? 14.0f : 12.0f);
+    if (is_crit && !m_dead) {
+        if (m_soul_conduit_rank > 0) {
+            m_mana = std::min(m_max_mana, m_mana + static_cast<float>(m_soul_conduit_rank) * 8.0f);
+        }
+        if (m_syn_magic_blood && source_kind == 0) {
+            m_hp = std::min(m_max_hp, m_hp + m_max_hp * 0.04f);
+        }
+    }
     const irr::video::SColor dmg_col = (source_kind == 1)
         ? color_f(0.28f, 0.68f, 1.0f)
         : (is_crit ? color_f(1.0f, 0.58f, 0.14f) : color_f(1.0f, 0.90f, 0.28f));
@@ -2903,6 +3309,11 @@ void GameWorld::trigger_ability(const std::string& ability_id) {
     else if (ability_id == "bone_blast") cast_bone_blast();
     else if (ability_id == "bone_shield") cast_bone_shield();
     else if (ability_id == "dark_heal") cast_dark_heal();
+    else if (ability_id == "curse_weakness") cast_curse_weakness();
+    else if (ability_id == "corpse_explosion") cast_corpse_explosion();
+    else if (ability_id == "death_grip") cast_death_grip();
+    else if (ability_id == "blood_frenzy") cast_blood_frenzy();
+    else if (ability_id == "auto_attack") toggle_auto_attack();
     else if (ability_id == "attack_target") command_minions_attack();
     else if (ability_id == "recall_sanctuary") {
         if (m_recall_cd > 0.0f || m_portal_cast_remaining > 0.0f) return;
@@ -2930,8 +3341,9 @@ SquadCaps GameWorld::compute_squad_caps() const {
     const int m_rank = get_talent_rank("minion_ranks");
     const int base_minions = (m_rank == 0) ? 1 : (2 + m_rank);
     const int legion_bonus = (get_talent_rank("legion") > 0) ? 2 : 0;
+    const int triad_bonus = m_syn_triad ? 1 : 0;
     const int non_minion = c.tank + c.crossbow + c.mage;
-    c.minion = std::min(base_minions + legion_bonus + gear.max_minions, std::max(0, MAX_ARMY - non_minion));
+    c.minion = std::min(base_minions + legion_bonus + triad_bonus + gear.max_minions, std::max(0, MAX_ARMY - non_minion));
     c.total = std::min(MAX_ARMY, non_minion + c.minion);
     return c;
 }
@@ -2939,7 +3351,9 @@ SquadCaps GameWorld::compute_squad_caps() const {
 float GameWorld::minion_hp_mult() const {
     const int armor_rank = get_talent_rank("bone_armor");
     const GearBonuses gear = LootSystem::compute_gear_bonuses(m_equipped_gear);
-    return 1.0f + static_cast<float>(armor_rank) * 0.15f + static_cast<float>(m_player_level - 1) * 0.05f + static_cast<float>(gear.stamina) * 0.015f;
+    const float syn_hp = m_syn_army_blood ? 0.20f : 0.0f;
+    const float triad_hp = m_syn_triad ? 0.10f : 0.0f;
+    return 1.0f + static_cast<float>(armor_rank) * 0.15f + syn_hp + triad_hp + static_cast<float>(m_player_level - 1) * 0.05f + static_cast<float>(gear.stamina) * 0.015f;
 }
 
 float GameWorld::minion_dmg_mult() const {
@@ -2947,34 +3361,50 @@ float GameWorld::minion_dmg_mult() const {
     const int legion_rank = get_talent_rank("legion");
     const GearBonuses gear = LootSystem::compute_gear_bonuses(m_equipped_gear);
     const float scroll_bonus = (m_scroll_power_timer > 0.0f) ? 0.25f : 0.0f;
-    return 1.0f + static_cast<float>(unholy_rank) * 0.15f + (legion_rank > 0 ? 0.35f : 0.0f) + static_cast<float>(m_player_level - 1) * 0.04f + static_cast<float>(gear.spell_power) * 0.008f + scroll_bonus;
+    const float triad_dmg = m_syn_triad ? 0.10f : 0.0f;
+    const float magic_scale = m_syn_army_magic ? (static_cast<float>(gear.spell_power) * 0.0020f) : 0.0f;
+    return 1.0f + static_cast<float>(unholy_rank) * 0.15f + (legion_rank > 0 ? 0.35f : 0.0f) +
+           static_cast<float>(m_player_level - 1) * 0.04f + static_cast<float>(gear.spell_power) * 0.008f +
+           scroll_bonus + triad_dmg + magic_scale;
 }
 
-static void configure_minion_stats(MinionUnit& u, float hp_mult, float dmg_mult, float admin_hp_mult, float admin_dmg_mult, bool heal_partial) {
+static void configure_minion_stats(MinionUnit& u, float hp_mult, float dmg_mult, float admin_hp_mult, float admin_dmg_mult,
+                                   bool syn_army_magic, int grave_rank, int vamp_rank, bool heal_partial) {
     float base_hp = 155.0f;
     float base_dmg = 22.0f;
+    float extra_ranged = 1.0f;
     if (u.unit_type == "tank") {
         base_hp = 230.0f; base_dmg = 24.0f; u.attack_range = 2.3f; u.attack_interval = 1.35f;
     } else if (u.unit_type == "mage") {
         base_hp = 115.0f; base_dmg = 28.0f; u.attack_range = 14.0f; u.attack_interval = 1.55f;
+        if (syn_army_magic) extra_ranged = 1.20f;
     } else if (u.unit_type == "crossbow") {
         base_hp = 130.0f; base_dmg = 26.0f; u.attack_range = 13.0f; u.attack_interval = 1.05f;
+        if (syn_army_magic) extra_ranged = 1.20f;
     } else {
         u.attack_range = 2.1f; u.attack_interval = 1.25f;
     }
     const float old_max = u.max_hp;
     u.base_max_hp = std::round(base_hp * hp_mult);
-    u.base_damage = std::round(base_dmg * dmg_mult);
+    u.base_damage = std::round(base_dmg * dmg_mult * extra_ranged);
     u.max_hp = std::max(1.0f, std::round(u.base_max_hp * admin_hp_mult));
     u.damage = std::max(1.0f, std::round(u.base_damage * admin_dmg_mult));
+    u.crit_chance = std::min(0.45f, static_cast<float>(grave_rank) * 0.05f);
+    u.lifesteal_ratio = static_cast<float>(vamp_rank) * 0.08f;
     u.hp = heal_partial ? std::min(u.max_hp, u.hp + std::max(25.0f, u.max_hp - old_max)) : u.max_hp;
 }
 
-void GameWorld::summon_squad() {
+void GameWorld::reconcile_squad_caps() {
     const SquadCaps caps = compute_squad_caps();
+    m_known_minions = clampi(m_known_minions, 1, caps.minion);
+    m_known_tanks = clampi(m_known_tanks, 0, caps.tank);
+    m_known_crossbows = clampi(m_known_crossbows, 0, caps.crossbow);
+    m_known_mages = clampi(m_known_mages, 0, caps.mage);
+
     const auto slots = build_formation_slots(caps);
     const float hp_m = minion_hp_mult();
     const float dmg_m = minion_dmg_mult();
+    const int vamp_rank = get_talent_rank("minion_vampirism");
 
     std::unordered_map<std::string, std::vector<MinionUnit>> buckets;
     for (auto& u : m_minions) {
@@ -2989,16 +3419,69 @@ void GameWorld::summon_squad() {
             vec.erase(vec.begin());
             u.form_local_x = sl.lx;
             u.form_local_z = sl.lz;
-            configure_minion_stats(u, hp_m, dmg_m, m_admin_minion_hp, m_admin_minion_damage, true);
+            configure_minion_stats(u, hp_m, dmg_m, m_admin_minion_hp, m_admin_minion_damage,
+                                   m_syn_army_magic, m_grave_resilience_rank, vamp_rank, true);
             updated.push_back(u);
-        } else if (static_cast<int>(updated.size()) < MAX_ARMY) {
+        }
+    }
+    for (auto& kv : buckets) {
+        for (auto& extra : kv.second) {
+            if (extra.id == m_selected_minion_id) m_selected_minion_id = -1;
+            if (extra.root) extra.root->remove();
+        }
+    }
+    m_minions = std::move(updated);
+}
+
+void GameWorld::summon_squad() {
+    if (m_dead) return;
+    const SquadCaps caps = compute_squad_caps();
+    m_known_minions = clampi(m_known_minions, 1, caps.minion);
+    m_known_tanks = clampi(m_known_tanks, 0, caps.tank);
+    m_known_crossbows = clampi(m_known_crossbows, 0, caps.crossbow);
+    m_known_mages = clampi(m_known_mages, 0, caps.mage);
+
+    const auto slots = build_formation_slots(caps);
+    const float hp_m = minion_hp_mult();
+    const float dmg_m = minion_dmg_mult();
+    const int vamp_rank = get_talent_rank("minion_vampirism");
+
+    auto known_limit = [&](const std::string& kind) -> int {
+        if (kind == "tank") return m_known_tanks;
+        if (kind == "crossbow") return m_known_crossbows;
+        if (kind == "mage") return m_known_mages;
+        return m_known_minions;
+    };
+
+    std::unordered_map<std::string, std::vector<MinionUnit>> buckets;
+    for (auto& u : m_minions) {
+        buckets[u.unit_type].push_back(u);
+    }
+
+    std::unordered_map<std::string, int> count_for_kind;
+    int resurrected = 0;
+    std::vector<MinionUnit> updated;
+    for (const auto& sl : slots) {
+        int& cnt = count_for_kind[sl.kind];
+        auto& vec = buckets[sl.kind];
+        if (!vec.empty()) {
+            MinionUnit u = vec.front();
+            vec.erase(vec.begin());
+            u.form_local_x = sl.lx;
+            u.form_local_z = sl.lz;
+            configure_minion_stats(u, hp_m, dmg_m, m_admin_minion_hp, m_admin_minion_damage,
+                                   m_syn_army_magic, m_grave_resilience_rank, vamp_rank, true);
+            updated.push_back(u);
+            ++cnt;
+        } else if (cnt < known_limit(sl.kind) && static_cast<int>(updated.size()) < MAX_ARMY) {
             MinionUnit u;
             u.id = m_next_minion_id++;
             u.unit_type = sl.kind;
             u.form_local_x = sl.lx;
             u.form_local_z = sl.lz;
             u.ai_timer = randf_range(0.0f, 0.22f);
-            configure_minion_stats(u, hp_m, dmg_m, m_admin_minion_hp, m_admin_minion_damage, false);
+            configure_minion_stats(u, hp_m, dmg_m, m_admin_minion_hp, m_admin_minion_damage,
+                                   m_syn_army_magic, m_grave_resilience_rank, vamp_rank, false);
             const float sx = m_player_pos.X + std::sin(m_model_yaw) * sl.lz + std::cos(m_model_yaw) * sl.lx;
             const float sz = m_player_pos.Z + std::cos(m_model_yaw) * sl.lz - std::sin(m_model_yaw) * sl.lx;
             u.pos.set(sx, effective_ground_y(sx, sz), sz);
@@ -3010,7 +3493,7 @@ void GameWorld::summon_squad() {
                     u.anim_node = m_smgr->addAnimatedMeshSceneNode(it_ma->second.mesh, u.root);
                     if (u.anim_node) {
                         const float desired_h = (sl.kind == "tank") ? 1.44f : ((sl.kind == "mage") ? 1.34f : ((sl.kind == "crossbow") ? 1.30f : 1.28f));
-                        const std::string model_id = "skeleton_" + (u.unit_type);
+                        const std::string model_id = "skeleton_" + u.unit_type;
                         const ModelAdjustment adj = get_model_adjustment(model_id);
                         u.base_scale = (desired_h / std::max(0.05f, it_ma->second.height)) * adj.scale;
                         u.base_y = model_ground_offset(it_ma->second, u.base_scale, adj) + adj.ground_offset;
@@ -3034,6 +3517,8 @@ void GameWorld::summon_squad() {
                 }
             }
             updated.push_back(u);
+            ++cnt;
+            ++resurrected;
         }
     }
 
@@ -3044,9 +3529,14 @@ void GameWorld::summon_squad() {
     }
 
     m_minions = std::move(updated);
-    m_action_lock_timer = 0.42f;
-    play_player_clip("spell", 1.35f, true);
-    if (m_audio) m_audio->play_summon();
+    if (resurrected > 0) {
+        m_action_lock_timer = 0.42f;
+        play_player_clip("spell", 1.35f, true);
+        if (m_audio) m_audio->play_summon();
+        push_toast("Восстановлен строй: поднято павших миньонов (" + std::to_string(resurrected) + ")");
+    } else {
+        push_toast("Все ранее призванные миньоны уже в строю");
+    }
 }
 
 void GameWorld::summon_unit_type(const std::string& kind, bool consume_mana) {
@@ -3056,6 +3546,16 @@ void GameWorld::summon_unit_type(const std::string& kind, bool consume_mana) {
         push_toast("Откройте этот тип войск в окне талантов [N]!");
         return;
     }
+
+    int existing_count = 0;
+    for (const auto& u : m_minions) {
+        if (u.unit_type == kind) ++existing_count;
+    }
+    if (existing_count >= cap_for_kind || static_cast<int>(m_minions.size()) >= MAX_ARMY) {
+        push_toast("Достигнут лимит этого типа миньонов!");
+        return;
+    }
+
     if (consume_mana) {
         const float cost = (kind == "tank") ? 18.0f : ((kind == "mage" || kind == "crossbow") ? 16.0f : 12.0f);
         if (!spend_mana(cost)) return;
@@ -3063,68 +3563,78 @@ void GameWorld::summon_unit_type(const std::string& kind, bool consume_mana) {
         play_player_clip("spell", 1.35f, true);
         if (m_audio) m_audio->play_summon();
     }
-    // Synchronize via full slot assignment for that unit type
+
     const auto slots = build_formation_slots(caps);
     std::vector<SquadSlotSpec> kind_slots;
     for (const auto& s : slots) {
         if (s.kind == kind) kind_slots.push_back(s);
     }
-    std::vector<int> existing_indices;
-    for (int i = 0; i < static_cast<int>(m_minions.size()); ++i) {
-        if (m_minions[static_cast<size_t>(i)].unit_type == kind) existing_indices.push_back(i);
-    }
     const float hp_m = minion_hp_mult();
     const float dmg_m = minion_dmg_mult();
-    for (size_t i = 0; i < kind_slots.size(); ++i) {
-        if (i < existing_indices.size()) {
-            MinionUnit& u = m_minions[static_cast<size_t>(existing_indices[i])];
-            u.form_local_x = kind_slots[i].lx;
-            u.form_local_z = kind_slots[i].lz;
-            configure_minion_stats(u, hp_m, dmg_m, m_admin_minion_hp, m_admin_minion_damage, true);
-        } else if (static_cast<int>(m_minions.size()) < MAX_ARMY) {
-            MinionUnit u;
-            u.id = m_next_minion_id++;
-            u.unit_type = kind;
-            u.form_local_x = kind_slots[i].lx;
-            u.form_local_z = kind_slots[i].lz;
-            u.ai_timer = randf_range(0.0f, 0.22f);
-            configure_minion_stats(u, hp_m, dmg_m, m_admin_minion_hp, m_admin_minion_damage, false);
-            const float sx = m_player_pos.X + std::sin(m_model_yaw) * u.form_local_z + std::cos(m_model_yaw) * u.form_local_x;
-            const float sz = m_player_pos.Z + std::cos(m_model_yaw) * u.form_local_z - std::sin(m_model_yaw) * u.form_local_x;
-            u.pos.set(sx, effective_ground_y(sx, sz), sz);
-            if (m_smgr) {
-                u.root = m_smgr->addEmptySceneNode();
-                u.root->setPosition(u.pos);
-                auto it_ma = m_minion_assets.find(kind);
-                if (it_ma != m_minion_assets.end() && it_ma->second.valid) {
-                    u.anim_node = m_smgr->addAnimatedMeshSceneNode(it_ma->second.mesh, u.root);
-                    if (u.anim_node) {
-                        const float desired_h = (kind == "tank") ? 1.44f : ((kind == "mage") ? 1.34f : ((kind == "crossbow") ? 1.30f : 1.28f));
-                        const std::string model_id = "skeleton_" + (u.unit_type);
-                        const ModelAdjustment adj = get_model_adjustment(model_id);
-                        u.base_scale = (desired_h / std::max(0.05f, it_ma->second.height)) * adj.scale;
-                        u.base_y = model_ground_offset(it_ma->second, u.base_scale, adj) + adj.ground_offset;
-                        u.anim_node->setScale(irr::core::vector3df(u.base_scale));
-                        u.anim_node->setPosition(irr::core::vector3df(0.0f, u.base_y, 0.0f));
-                        u.anim_node->setRotation(compose_model_rotation(u.model_yaw * (180.0f / PI_F) + 180.0f, it_ma->second, adj));
-                        play_minion_clip(u, "spawn", 1.0f, true);
-                    }
-                }
-                const irr::video::SColor rc = (kind == "tank")
-                    ? color_f(0.22f, 0.74f, 0.97f, 0.72f)
-                    : ((kind == "mage") ? color_f(0.75f, 0.52f, 0.99f, 0.72f)
-                    : ((kind == "crossbow") ? color_f(0.20f, 0.83f, 0.60f, 0.72f) : color_f(0.18f, 0.83f, 0.75f, 0.65f)));
-                irr::scene::IMesh* rm = create_torus_mesh(0.40f, 0.46f, 14, 5, rc, true);
-                u.ring_node = m_smgr->addMeshSceneNode(rm, u.root);
-                rm->drop();
-                if (u.ring_node) {
-                    u.ring_node->setPosition(irr::core::vector3df(0.0f, 0.06f, 0.0f));
-                    u.ring_node->setScale(irr::core::vector3df(1.0f, 0.16f, 1.0f));
+    const int vamp_rank = get_talent_rank("minion_vampirism");
+
+    size_t next_slot = 0;
+    for (size_t i = 0; i < m_minions.size() && next_slot < kind_slots.size(); ++i) {
+        MinionUnit& u = m_minions[i];
+        if (u.unit_type != kind) continue;
+        u.form_local_x = kind_slots[next_slot].lx;
+        u.form_local_z = kind_slots[next_slot].lz;
+        configure_minion_stats(u, hp_m, dmg_m, m_admin_minion_hp, m_admin_minion_damage,
+                               m_syn_army_magic, m_grave_resilience_rank, vamp_rank, true);
+        ++next_slot;
+    }
+
+    if (next_slot < kind_slots.size()) {
+        MinionUnit u;
+        u.id = m_next_minion_id++;
+        u.unit_type = kind;
+        u.form_local_x = kind_slots[next_slot].lx;
+        u.form_local_z = kind_slots[next_slot].lz;
+        u.ai_timer = randf_range(0.0f, 0.22f);
+        configure_minion_stats(u, hp_m, dmg_m, m_admin_minion_hp, m_admin_minion_damage,
+                               m_syn_army_magic, m_grave_resilience_rank, vamp_rank, false);
+        const float sx = m_player_pos.X + std::sin(m_model_yaw) * u.form_local_z + std::cos(m_model_yaw) * u.form_local_x;
+        const float sz = m_player_pos.Z + std::cos(m_model_yaw) * u.form_local_z - std::sin(m_model_yaw) * u.form_local_x;
+        u.pos.set(sx, effective_ground_y(sx, sz), sz);
+        if (m_smgr) {
+            u.root = m_smgr->addEmptySceneNode();
+            u.root->setPosition(u.pos);
+            auto it_ma = m_minion_assets.find(kind);
+            if (it_ma != m_minion_assets.end() && it_ma->second.valid) {
+                u.anim_node = m_smgr->addAnimatedMeshSceneNode(it_ma->second.mesh, u.root);
+                if (u.anim_node) {
+                    const float desired_h = (kind == "tank") ? 1.44f : ((kind == "mage") ? 1.34f : ((kind == "crossbow") ? 1.30f : 1.28f));
+                    const std::string model_id = "skeleton_" + u.unit_type;
+                    const ModelAdjustment adj = get_model_adjustment(model_id);
+                    u.base_scale = (desired_h / std::max(0.05f, it_ma->second.height)) * adj.scale;
+                    u.base_y = model_ground_offset(it_ma->second, u.base_scale, adj) + adj.ground_offset;
+                    u.anim_node->setScale(irr::core::vector3df(u.base_scale));
+                    u.anim_node->setPosition(irr::core::vector3df(0.0f, u.base_y, 0.0f));
+                    u.anim_node->setRotation(compose_model_rotation(u.model_yaw * (180.0f / PI_F) + 180.0f, it_ma->second, adj));
+                    u.action_lock_timer = 0.55f;
+                    play_minion_clip(u, "spawn", 1.0f, true);
                 }
             }
-            m_minions.push_back(u);
+            const irr::video::SColor rc = (kind == "tank")
+                ? color_f(0.22f, 0.74f, 0.97f, 0.72f)
+                : ((kind == "mage") ? color_f(0.75f, 0.52f, 0.99f, 0.72f)
+                : ((kind == "crossbow") ? color_f(0.20f, 0.83f, 0.60f, 0.72f) : color_f(0.18f, 0.83f, 0.75f, 0.65f)));
+            irr::scene::IMesh* rm = create_torus_mesh(0.40f, 0.46f, 14, 5, rc, true);
+            u.ring_node = m_smgr->addMeshSceneNode(rm, u.root);
+            rm->drop();
+            if (u.ring_node) {
+                u.ring_node->setPosition(irr::core::vector3df(0.0f, 0.06f, 0.0f));
+                u.ring_node->setScale(irr::core::vector3df(1.0f, 0.16f, 1.0f));
+            }
         }
+        m_minions.push_back(u);
     }
+
+    const int new_alive = existing_count + 1;
+    if (kind == "tank") m_known_tanks = clampi(std::max(m_known_tanks, new_alive), 0, cap_for_kind);
+    else if (kind == "crossbow") m_known_crossbows = clampi(std::max(m_known_crossbows, new_alive), 0, cap_for_kind);
+    else if (kind == "mage") m_known_mages = clampi(std::max(m_known_mages, new_alive), 0, cap_for_kind);
+    else m_known_minions = clampi(std::max(m_known_minions, new_alive), 1, cap_for_kind);
 }
 
 int GameWorld::get_talent_rank(const std::string& id) const {
@@ -3148,7 +3658,7 @@ void GameWorld::allocate_talent(const std::string& talent_id) {
     m_talent_points -= 1;
     if (m_audio) m_audio->play_ui_click();
     apply_player_stats(false);
-    summon_squad();
+    reconcile_squad_caps();
 }
 
 void GameWorld::respec_talents() {
@@ -3173,7 +3683,7 @@ void GameWorld::respec_talents() {
         push_toast(buf);
     }
     apply_player_stats(false);
-    summon_squad();
+    reconcile_squad_caps();
 }
 
 void GameWorld::apply_player_stats(bool restore_full) {
@@ -3182,36 +3692,65 @@ void GameWorld::apply_player_stats(bool restore_full) {
     const int mana_rank = get_talent_rank("mana_well");
     const int dark_crit_rank = get_talent_rank("dark_crit");
     const int nova_rank = get_talent_rank("bone_nova_power");
+    const int imbue_rank = get_talent_rank("arcane_imbue");
     const int eff_rank = get_talent_rank("mana_efficiency");
+    const int conduit_rank = get_talent_rank("soul_conduit");
     const int armor_rank = get_talent_rank("bone_armor");
     const int heal_rank = get_talent_rank("heal_mastery");
+    const int fort_rank = get_talent_rank("crimson_fortitude");
     const int vamp_rank = get_talent_rank("minion_vampirism");
     const int pact_rank = get_talent_rank("dark_pact");
+
+    const int pts_army = get_branch_points("army");
+    const int pts_magic = get_branch_points("magic");
+    const int pts_blood = get_branch_points("blood");
+    m_syn_army_magic = (pts_army >= 6 && pts_magic >= 6);
+    m_syn_army_blood = (pts_army >= 6 && pts_blood >= 6);
+    m_syn_magic_blood = (pts_magic >= 6 && pts_blood >= 6);
+    m_syn_triad = (pts_army >= 5 && pts_magic >= 5 && pts_blood >= 5);
+
     const GearBonuses gear = LootSystem::compute_gear_bonuses(m_equipped_gear);
 
     const int intellect = 10 + lvl_bonus * 2 + gear.intellect;
     const int stamina = 12 + lvl_bonus * 2 + gear.stamina;
-    const int armor_val = gear.armor + armor_rank * 15 + ((m_scroll_armor_timer > 0.0f) ? 65 : 0);
+    const int armor_val = gear.armor + armor_rank * 16 + ((m_scroll_armor_timer > 0.0f) ? 65 : 0);
 
     const float prev_hp = m_max_hp;
     const float prev_mana = m_max_mana;
-    const float hp_mult = (1.0f + static_cast<float>(armor_rank) * 0.08f) * ((m_scroll_armor_timer > 0.0f) ? 1.20f : 1.0f);
-    const float hp_flat = (pact_rank > 0) ? 120.0f : 0.0f;
+    const float triad_mult = m_syn_triad ? 1.10f : 1.0f;
+    const float hp_mult = (1.0f + static_cast<float>(armor_rank) * 0.08f) * ((m_scroll_armor_timer > 0.0f) ? 1.20f : 1.0f) * triad_mult;
+    const float hp_flat = ((pact_rank == 1) ? 120.0f : ((pact_rank >= 2) ? 220.0f : 0.0f)) + static_cast<float>(fort_rank) * 45.0f;
 
     m_max_hp = std::round((28.0f + static_cast<float>(stamina) * 3.0f + hp_flat) * hp_mult * m_admin_player_hp);
-    m_max_mana = (40.0f + static_cast<float>(intellect) * 12.0f + static_cast<float>(mana_rank) * 45.0f) * 0.80f;
-    m_mana_regen = (4.5f + static_cast<float>(intellect) * 0.12f + static_cast<float>(lvl_bonus) * 0.25f) * (1.0f + static_cast<float>(mana_rank) * 0.30f);
+    m_max_mana = (40.0f + static_cast<float>(intellect) * 12.0f + static_cast<float>(mana_rank) * 45.0f) * 0.80f * triad_mult;
+    m_mana_regen = (4.5f + static_cast<float>(intellect) * 0.12f + static_cast<float>(lvl_bonus) * 0.25f) * (1.0f + static_cast<float>(mana_rank) * 0.25f);
 
     const float sp_scroll = (m_scroll_power_timer > 0.0f) ? 1.25f : 1.0f;
-    m_spell_power = std::round((36.0f + static_cast<float>(intellect) * 1.2f + static_cast<float>(gear.spell_power) + static_cast<float>(lvl_bonus) * 3.5f) * (1.0f + static_cast<float>(skull_rank) * 0.18f) * sp_scroll);
+    const float sp_shield_syn = (m_syn_magic_blood && m_bone_shield_timer > 0.0f) ? 1.15f : 1.0f;
+    m_spell_power = std::round((36.0f + static_cast<float>(intellect) * 1.2f + static_cast<float>(gear.spell_power) + static_cast<float>(lvl_bonus) * 3.5f) *
+                               (1.0f + static_cast<float>(skull_rank) * 0.16f + static_cast<float>(imbue_rank) * 0.10f) *
+                               sp_scroll * sp_shield_syn * triad_mult);
     m_armor_rating = armor_val;
     m_skull_mastery_rank = skull_rank;
     m_frost_nova_skull_rank = get_talent_rank("frost_nova_skull");
     m_bone_shield_rank = get_talent_rank("bone_shield");
     m_dark_pact_rank = pact_rank;
+    m_curse_weakness_rank = get_talent_rank("curse_weakness");
+    m_corpse_explosion_rank = get_talent_rank("corpse_explosion");
+    m_death_grip_rank = get_talent_rank("death_grip");
+    m_blood_frenzy_rank = get_talent_rank("blood_frenzy");
+    m_soul_conduit_rank = conduit_rank;
+    m_crimson_fortitude_rank = fort_rank;
+    m_grave_resilience_rank = get_talent_rank("grave_resilience");
+    m_arcane_imbue_rank = imbue_rank;
+    m_skeletal_swiftness_rank = get_talent_rank("skeletal_swiftness");
+
     m_spell_crit_chance = std::min(0.65f, 0.05f + static_cast<float>(dark_crit_rank) * 0.06f);
-    m_mana_cost_mult = std::max(0.55f, 1.0f - static_cast<float>(eff_rank) * 0.10f);
+    m_crit_damage_mult = 1.75f + static_cast<float>(conduit_rank) * 0.12f;
+    m_mana_cost_mult = std::max(0.50f, 1.0f - static_cast<float>(eff_rank) * 0.08f);
+    m_cooldown_mult = std::max(0.55f, (1.0f - static_cast<float>(eff_rank) * 0.07f) * (m_syn_army_magic ? 0.90f : 1.0f));
     m_nova_power_mult = 1.0f + static_cast<float>(nova_rank) * 0.22f;
+    m_nova_radius_bonus = static_cast<float>(nova_rank) * 0.5f;
     m_nova_cd_reduction = 0.0f;
     m_heal_mult = 1.0f + static_cast<float>(heal_rank) * 0.20f;
     m_minion_vampirism_ratio = static_cast<float>(vamp_rank) * 0.06f;
@@ -3222,7 +3761,10 @@ void GameWorld::apply_player_stats(bool restore_full) {
     m_stats.armor = armor_val;
     m_stats.crit_pct = static_cast<int>(std::lround(m_spell_crit_chance * 100.0f));
     m_stats.max_minions_bonus = gear.max_minions;
-    m_staff_attack_damage = std::max(6, static_cast<int>(std::lround((6.0f + static_cast<float>(lvl_bonus) * 2.0f + static_cast<float>(gear.attack_damage)) * sp_scroll)));
+    const float staff_imbue_mult = 1.0f + static_cast<float>(imbue_rank) * 0.14f;
+    m_staff_attack_damage = std::max(6, static_cast<int>(std::lround(
+        (6.0f + static_cast<float>(lvl_bonus) * 2.0f + static_cast<float>(gear.attack_damage)) * sp_scroll * staff_imbue_mult * sp_shield_syn
+    )));
     m_stats.attack_damage = m_staff_attack_damage;
 
     if (restore_full) {
@@ -3264,9 +3806,17 @@ std::vector<ActiveBuffDisplay> GameWorld::get_active_buffs() const {
             out.push_back({
                 "bone_shield",
                 "Костяной щит",
-                (m_bone_shield_rank >= 2) ? "-55% получаемого урона и +18% к скорости." : "-45% получаемого урона и +18% к скорости.",
+                (m_bone_shield_rank >= 3) ? "-60% урона и +26% скорости." : ((m_bone_shield_rank == 2) ? "-52% урона и +22% скорости." : "-45% урона и +18% скорости."),
                 m_bone_shield_timer, 6.5f,
                 color_f(0.32f, 0.84f, 0.98f)
+            });
+        } else if (id == "blood_frenzy" && m_blood_frenzy_timer > 0.0f) {
+            out.push_back({
+                "blood_frenzy",
+                "Кровавое неистовство",
+                "Ускорение атак армии/посоха и +15% вампиризма.",
+                m_blood_frenzy_timer, 10.0f,
+                color_f(0.95f, 0.26f, 0.34f)
             });
         }
     }
@@ -3482,7 +4032,8 @@ void GameWorld::spawn_loot_pickup(const irr::core::vector3df& pos, int gold, con
         if (r == "common") return 1;
         if (r == "uncommon") return 2;
         if (r == "rare") return 3;
-        return 4;
+        if (r == "epic") return 4;
+        return 5;
     };
     for (const auto& it : items) {
         if (it.kind == "bag") {
@@ -3580,7 +4131,7 @@ void GameWorld::equip_or_use_item(int inv_idx) {
             if (item.count <= 0) item.valid = false;
             if (m_audio) m_audio->play_cast();
             apply_player_stats(false);
-            summon_squad();
+            reconcile_squad_caps();
         }
         return;
     }
@@ -3616,7 +4167,7 @@ void GameWorld::equip_or_use_item(int inv_idx) {
     if (m_audio) m_audio->play_ui_click();
     m_char_equip_anim_req = true;
     apply_player_stats(false);
-    summon_squad();
+    reconcile_squad_caps();
 }
 
 void GameWorld::unequip_gear(const std::string& slot_id) {
@@ -3629,7 +4180,7 @@ void GameWorld::unequip_gear(const std::string& slot_id) {
     it->second.valid = false;
     if (m_audio) m_audio->play_ui_click();
     apply_player_stats(false);
-    summon_squad();
+    reconcile_squad_caps();
 }
 
 void GameWorld::unequip_bag(int bag_idx) {
@@ -3745,7 +4296,7 @@ void GameWorld::upgrade_equipped(const std::string& slot_id) {
     LootSystem::apply_upgrade_to_item(it->second);
     if (m_audio) m_audio->play_level_up();
     apply_player_stats(false);
-    summon_squad();
+    reconcile_squad_caps();
     push_toast("Улучшено: " + it->second.name + " (-" + std::to_string(cost) + " зол.)");
 }
 
@@ -4054,15 +4605,23 @@ float GameWorld::get_ability_cooldown(const std::string& id) const {
     if (id == "bone_blast") return m_nova_cd;
     if (id == "bone_shield") return m_shield_cd;
     if (id == "dark_heal") return m_heal_cd;
+    if (id == "curse_weakness") return m_curse_cd;
+    if (id == "corpse_explosion") return m_corpse_cd;
+    if (id == "death_grip") return m_grip_cd;
+    if (id == "blood_frenzy") return m_frenzy_cd;
     if (id == "recall_sanctuary") return m_recall_cd;
     return 0.0f;
 }
 
 float GameWorld::get_ability_max_cooldown(const std::string& id) const {
-    if (id == "blue_skull") return 0.6f;
-    if (id == "bone_blast") return 0.5f;
-    if (id == "bone_shield") return 12.0f;
-    if (id == "dark_heal") return 8.0f;
+    if (id == "blue_skull") return std::max(0.28f, 0.6f * m_cooldown_mult);
+    if (id == "bone_blast") return std::max(0.28f, 0.5f * m_cooldown_mult);
+    if (id == "bone_shield") return std::max(5.0f, 12.0f * m_cooldown_mult);
+    if (id == "dark_heal") return std::max(2.5f, (8.0f - static_cast<float>(get_talent_rank("heal_mastery")) * 0.8f) * m_cooldown_mult);
+    if (id == "curse_weakness") return std::max(4.5f, 10.0f * m_cooldown_mult);
+    if (id == "corpse_explosion") return std::max(2.5f, 6.0f * m_cooldown_mult);
+    if (id == "death_grip") return std::max(5.0f, 11.0f * m_cooldown_mult);
+    if (id == "blood_frenzy") return std::max(7.0f, 16.0f * m_cooldown_mult);
     if (id == "recall_sanctuary") return 8.0f;
     return 0.0f;
 }

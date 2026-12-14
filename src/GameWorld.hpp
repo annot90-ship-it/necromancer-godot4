@@ -32,6 +32,7 @@ struct KeyBindings {
     irr::EKEY_CODE talents_win = irr::KEY_KEY_N;
     irr::EKEY_CODE map_win = irr::KEY_KEY_M;
     irr::EKEY_CODE shop_win = irr::KEY_KEY_P;
+    irr::EKEY_CODE spellbook_win = irr::KEY_KEY_K;
     irr::EKEY_CODE loot_key = irr::KEY_KEY_G;
     std::array<irr::EKEY_CODE, 11> bar_keys = {
         irr::KEY_KEY_Q, irr::KEY_KEY_E, irr::KEY_KEY_R, irr::KEY_KEY_F, irr::KEY_KEY_5,
@@ -72,6 +73,8 @@ struct MinionUnit {
     float base_scale = 1.0f;
     float base_y = 0.0f;
     float anim_phase = 0.0f;
+    float crit_chance = 0.0f;
+    float lifesteal_ratio = 0.0f;
 };
 
 struct EnemyUnit {
@@ -112,6 +115,10 @@ struct EnemyUnit {
     float death_elapsed = 0.0f;
     float attack_cooldown = 0.0f;
     float slow_timer = 0.0f;
+    float curse_timer = 0.0f;
+    float curse_vuln = 0.0f;
+    float curse_weaken = 0.0f;
+    float root_timer = 0.0f;
     float hit_flash_timer = 0.0f;
     float attack_anim_timer = 0.0f;
     float player_aggro_timer = 0.0f;
@@ -330,6 +337,10 @@ public:
     bool is_player_dead() const { return m_dead; }
     bool is_bone_shield_active() const { return m_bone_shield_timer > 0.0f; }
     bool is_bone_shield_unlocked() const { return get_talent_rank("bone_shield") > 0; }
+    bool is_auto_attack_enabled() const { return m_auto_attack_enabled; }
+    bool is_ability_unlocked(const std::string& id) const;
+    int get_branch_points(const std::string& branch) const;
+    float get_blood_frenzy_timer() const { return m_blood_frenzy_timer; }
     float get_scroll_power_timer() const { return m_scroll_power_timer; }
     float get_scroll_armor_timer() const { return m_scroll_armor_timer; }
     std::vector<ActiveBuffDisplay> get_active_buffs() const;
@@ -385,8 +396,13 @@ private:
     void cast_bone_blast();
     void cast_bone_shield();
     void cast_dark_heal();
+    void cast_curse_weakness();
+    void cast_corpse_explosion();
+    void cast_death_grip();
+    void cast_blood_frenzy();
+    void toggle_auto_attack();
     bool spend_mana(float amount);
-    void damage_player(float amount);
+    void damage_player(float amount, int attacker_enemy_idx = -1);
     void damage_minion(int minion_idx, float amount);
     void damage_enemy(int enemy_idx, float amount, int source_kind = 0, bool is_crit = false);
     void spawn_floating_damage(const irr::core::vector3df& world_pos, float amount, irr::video::SColor col, bool is_crit = false);
@@ -394,6 +410,7 @@ private:
     void award_xp(int amount);
 
     void apply_player_stats(bool restore_full);
+    void reconcile_squad_caps();
     void summon_squad();
     void summon_unit_type(const std::string& kind, bool consume_mana);
     float minion_hp_mult() const;
@@ -474,6 +491,7 @@ private:
     bool m_mouse_look = false;
     bool m_orbit_look = false;
     float m_cam_yaw = PI_F; // Look outward along +Z toward Zone 1 at start
+    float m_orbit_offset_yaw = 0.0f;
     float m_cam_pitch = -0.32f;
     float m_target_zoom = 11.5f;
     float m_current_zoom = 11.5f;
@@ -496,30 +514,56 @@ private:
     int m_frost_nova_skull_rank = 0;
     int m_bone_shield_rank = 0;
     int m_dark_pact_rank = 0;
+    int m_curse_weakness_rank = 0;
+    int m_corpse_explosion_rank = 0;
+    int m_death_grip_rank = 0;
+    int m_blood_frenzy_rank = 0;
+    int m_soul_conduit_rank = 0;
+    int m_crimson_fortitude_rank = 0;
+    int m_grave_resilience_rank = 0;
+    int m_arcane_imbue_rank = 0;
+    int m_skeletal_swiftness_rank = 0;
     float m_spell_crit_chance = 0.05f;
+    float m_crit_damage_mult = 1.75f;
     float m_mana_cost_mult = 1.0f;
+    float m_cooldown_mult = 1.0f;
     float m_nova_power_mult = 1.0f;
+    float m_nova_radius_bonus = 0.0f;
     float m_nova_cd_reduction = 0.0f;
     float m_heal_mult = 1.0f;
     float m_minion_vampirism_ratio = 0.0f;
+    bool m_syn_army_magic = false;
+    bool m_syn_army_blood = false;
+    bool m_syn_magic_blood = false;
+    bool m_syn_triad = false;
 
     float m_skull_cd = 0.0f;
     float m_nova_cd = 0.0f;
     float m_shield_cd = 0.0f;
     float m_heal_cd = 0.0f;
     float m_recall_cd = 0.0f;
+    float m_curse_cd = 0.0f;
+    float m_corpse_cd = 0.0f;
+    float m_grip_cd = 0.0f;
+    float m_frenzy_cd = 0.0f;
     float m_staff_swing_cd = 0.0f;
     int m_staff_attack_damage = 10;
     float m_bone_shield_timer = 0.0f;
+    float m_blood_frenzy_timer = 0.0f;
     float m_scroll_power_timer = 0.0f;
     float m_scroll_armor_timer = 0.0f;
     float m_action_lock_timer = 0.0f;
+    bool m_auto_attack_enabled = true;
     std::vector<std::string> m_active_buff_order;
 
     int m_selected_enemy_idx = -1;
     int m_selected_minion_id = -1;
     int m_next_minion_id = 1;
     int m_forced_target_enemy_idx = -1;
+    int m_known_minions = 1;
+    int m_known_tanks = 0;
+    int m_known_crossbows = 0;
+    int m_known_mages = 0;
 
     // Minions, enemies, VFX, pickups
     std::vector<MinionUnit> m_minions;

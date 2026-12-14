@@ -40,6 +40,7 @@ float LootSystem::rarity_mult(const std::string& rarity) {
     if (rarity == "uncommon") return 1.48f;
     if (rarity == "rare") return 2.10f;
     if (rarity == "epic") return 3.00f;
+    if (rarity == "legendary") return 3.90f;
     return 1.0f;
 }
 
@@ -147,14 +148,16 @@ int LootSystem::roll_gold_for_kill(int zone_level, const std::string& tier) {
     return std::max(1, static_cast<int>(std::lround(amount * 0.60f)));
 }
 
-std::string LootSystem::roll_rarity(const std::string& tier) {
+std::string LootSystem::roll_rarity(const std::string& tier, int zone_level) {
     const float r = randf01();
     if (tier == "boss") {
-        if (r < 0.52f) return "epic";
+        if (zone_level >= 6 && r < 0.06f) return "legendary";
+        if (r < 0.54f) return "epic";
         if (r < 0.94f) return "rare";
         return "uncommon";
     }
     if (tier == "miniboss") {
+        if (zone_level >= 5 && r < 0.025f) return "legendary";
         if (r < 0.28f) return "epic";
         if (r < 0.78f) return "rare";
         return "uncommon";
@@ -233,12 +236,13 @@ Item LootSystem::generate_equipment(const std::string& slot_id, const std::strin
 
     ItemStats st;
     const bool is_caster_focus = (slot_id == "staff" || slot_id == "tome" || slot_id == "neck" || slot_id == "ring1" || slot_id == "ring2");
+    const bool is_high_rarity = (rarity == "rare" || rarity == "epic" || rarity == "legendary");
     if (is_caster_focus) {
         st.intellect = std::max(1, static_cast<int>(std::lround(3.4f * scale)));
         st.spell_power = std::max(2, static_cast<int>(std::lround(6.0f * scale)));
         if (slot_id == "staff" || slot_id == "tome") {
             st.stamina = std::max(1, static_cast<int>(std::lround(1.9f * scale)));
-        } else if (rarity == "rare" || rarity == "epic") {
+        } else if (is_high_rarity) {
             st.stamina = std::max(1, static_cast<int>(std::lround(1.5f * scale)));
         }
         if (slot_id == "staff") {
@@ -248,14 +252,16 @@ Item LootSystem::generate_equipment(const std::string& slot_id, const std::strin
         st.stamina = std::max(1, static_cast<int>(std::lround(3.2f * scale)));
         st.intellect = std::max(1, static_cast<int>(std::lround(2.3f * scale)));
         st.armor = std::max(4, static_cast<int>(std::lround(10.0f * scale)));
-        if (rarity == "rare" || rarity == "epic") {
+        if (is_high_rarity) {
             st.spell_power = std::max(2, static_cast<int>(std::lround(3.0f * scale)));
         }
     }
 
-    if ((rarity == "rare" || rarity == "epic") &&
+    if (is_high_rarity &&
         (slot_id == "staff" || slot_id == "tome" || slot_id == "chest" || slot_id == "head" || slot_id == "shoulder")) {
-        if (rarity == "epic" && (tier == "boss" || randf01() < 0.45f)) {
+        if (rarity == "legendary") {
+            st.max_minions = (tier == "boss" || randf01() < 0.50f) ? 3 : 2;
+        } else if (rarity == "epic" && (tier == "boss" || randf01() < 0.45f)) {
             st.max_minions = 2;
         } else if (randf01() < 0.65f) {
             st.max_minions = 1;
@@ -313,7 +319,7 @@ std::vector<Item> LootSystem::roll_drops_for_kill(int zone_level, const std::str
     if (randf01() <= equip_chance) {
         const auto& slots = equip_slots();
         const std::string& slot_id = slots[static_cast<size_t>(randi_range(0, static_cast<int>(slots.size()) - 1))];
-        const std::string rarity = roll_rarity(tier);
+        const std::string rarity = roll_rarity(tier, zone_level);
         drops.push_back(generate_equipment(slot_id, rarity, zone_level, tier, mob_level));
     }
 
@@ -326,14 +332,44 @@ std::vector<Item> LootSystem::generate_merchant_stock(int player_level) {
     const int z_est = clampi((p_lvl - 1) / 5 + 1, 1, 6);
     std::vector<std::string> candidate_slots = equip_slots();
     std::shuffle(candidate_slots.begin(), candidate_slots.end(), global_rng());
+
+    bool has_legendary = false;
+    int epic_count = 0;
     for (int i = 0; i < 6 && i < static_cast<int>(candidate_slots.size()); ++i) {
         const std::string& slot_id = candidate_slots[static_cast<size_t>(i)];
-        const std::string rarity = (i == 0 || (player_level >= 4 && randf01() < 0.35f)) ? "epic" : "rare";
-        Item item = generate_equipment(slot_id, rarity, z_est, rarity == "epic" ? "miniboss" : "elite", p_lvl);
+        std::string rarity = "common";
+        const float r = randf01();
+        if (p_lvl < 20) {
+            // Maximum blue (rare) quality until level 20
+            if (p_lvl <= 5) {
+                rarity = (r < 0.14f) ? "rare" : ((r < 0.58f) ? "uncommon" : "common");
+            } else if (p_lvl <= 12) {
+                rarity = (r < 0.28f) ? "rare" : ((r < 0.80f) ? "uncommon" : "common");
+            } else {
+                rarity = (r < 0.55f) ? "rare" : "uncommon";
+            }
+        } else {
+            // Levels 20..30: rare baseline with very rare epic and ultra-rare legendary
+            if (!has_legendary && r < 0.025f) {
+                rarity = "legendary";
+                has_legendary = true;
+            } else if (epic_count < 2 && r < 0.115f) {
+                rarity = "epic";
+                ++epic_count;
+            } else if (r < 0.82f) {
+                rarity = "rare";
+            } else {
+                rarity = "uncommon";
+            }
+        }
+
+        const std::string roll_tier = (rarity == "legendary") ? "boss" : ((rarity == "epic") ? "miniboss" : "elite");
+        Item item = generate_equipment(slot_id, rarity, z_est, roll_tier, p_lvl);
         if (item.item_level > p_lvl) {
             item.item_level = p_lvl;
         }
-        item.buy_price = std::max(45, item.gold_value * 3);
+        // Equipment shop price increased 3x (gold_value * 9 vs old gold_value * 3)
+        item.buy_price = std::max(135, item.gold_value * 9);
         stock.push_back(item);
     }
     return stock;
@@ -391,6 +427,7 @@ irr::video::SColor LootSystem::get_rarity_color(const std::string& rarity) {
     if (rarity == "uncommon") return color_f(0.22f, 0.85f, 0.45f);
     if (rarity == "rare") return color_f(0.22f, 0.74f, 0.97f);
     if (rarity == "epic") return color_f(0.75f, 0.46f, 0.98f);
+    if (rarity == "legendary") return color_f(1.0f, 0.54f, 0.10f);
     return color_f(0.94f, 0.95f, 0.98f);
 }
 
@@ -399,6 +436,7 @@ irr::video::SColor LootSystem::get_rarity_bg(const std::string& rarity) {
     if (rarity == "uncommon") return color_f(0.08f, 0.22f, 0.14f, 0.95f);
     if (rarity == "rare") return color_f(0.08f, 0.18f, 0.28f, 0.95f);
     if (rarity == "epic") return color_f(0.20f, 0.10f, 0.30f, 0.95f);
+    if (rarity == "legendary") return color_f(0.28f, 0.13f, 0.04f, 0.96f);
     return color_f(0.16f, 0.19f, 0.25f, 0.95f);
 }
 
@@ -407,6 +445,7 @@ std::string LootSystem::get_rarity_label(const std::string& rarity) {
     if (rarity == "uncommon") return "Необычный";
     if (rarity == "rare") return "Редкий";
     if (rarity == "epic") return "Эпический";
+    if (rarity == "legendary") return "Легендарный";
     return "Обычный";
 }
 

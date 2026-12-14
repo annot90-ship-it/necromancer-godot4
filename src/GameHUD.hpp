@@ -16,6 +16,7 @@ enum class HudModal {
     None = 0,
     Inventory,
     Talents,
+    Spellbook,
     WorldMap,
     Shop,
     Settings
@@ -109,6 +110,7 @@ private:
 
     void render_modal_inventory(int sw, int sh);
     void render_modal_talents(int sw, int sh);
+    void render_modal_spellbook(int sw, int sh);
     void render_modal_world_map(int sw, int sh);
     void render_modal_shop(int sw, int sh);
     void render_modal_settings(int sw, int sh);
@@ -132,6 +134,7 @@ private:
     static std::string key_name(irr::EKEY_CODE kc);
     static std::string key_short(irr::EKEY_CODE kc);
     static const std::unordered_map<std::string, ActionAbilityDef>& action_defs();
+    static const std::vector<std::string>& spellbook_order();
 
     irr::IrrlichtDevice* m_device = nullptr;
     irr::video::IVideoDriver* m_driver = nullptr;
@@ -169,6 +172,7 @@ private:
     int m_warp_y = 0;
 
     int m_drag_slot = -1;
+    std::string m_drag_ability;
     int m_drag_start_x = 0;
     int m_drag_start_y = 0;
     bool m_drag_active = false;
