@@ -375,6 +375,10 @@ public:
     const std::vector<MinimapBlip>& get_minimap_blips() const { return m_minimap_blips; }
     irr::core::vector3df get_merchant_pos() const { return m_merchant_pos; }
     irr::core::vector3df get_quest_npc_pos() const { return m_quest_npc_pos; }
+    irr::core::vector3df get_fisher_pos() const { return m_fisher_pos; }
+    bool is_raft_active() const { return m_raft_active; }
+    bool is_fishing() const { return m_fishing_cast_active; }
+    bool is_fish_bite_ready() const { return m_fishing_bite_ready; }
     bool is_near_quest_npc() const;
     bool pop_quest_open_request();
     std::vector<QuestDef> get_available_quests() const;
@@ -416,6 +420,9 @@ private:
     void update_projectiles_and_vfx(float delta);
     void update_pickups(float delta);
     void update_portals(float delta);
+    void update_fishing(float delta);
+    void cast_or_reel_fishing();
+    void summon_or_dismiss_raft();
     void create_portal_pair();
     void teleport_to_portal_destination(const irr::core::vector3df& destination, const irr::core::vector3df& exit_offset);
     void refresh_minimap_blips();
@@ -491,6 +498,17 @@ private:
     irr::scene::IAnimatedMeshSceneNode* m_merchant_node = nullptr;
     irr::core::vector3df m_quest_npc_pos{4.2f, 0.0f, 7.6f};
     irr::scene::IAnimatedMeshSceneNode* m_quest_npc_node = nullptr;
+    irr::core::vector3df m_fisher_pos{10.2f, 0.0f, 5.8f};
+    irr::scene::IAnimatedMeshSceneNode* m_fisher_node = nullptr;
+    irr::scene::ISceneNode* m_raft_root = nullptr;
+    irr::scene::IMeshSceneNode* m_raft_sail = nullptr;
+    bool m_fishing_unlocked = false;
+    bool m_raft_unlocked = false;
+    bool m_raft_active = false;
+    bool m_fishing_cast_active = false;
+    bool m_fishing_bite_ready = false;
+    float m_fishing_bite_timer = 0.0f;
+    float m_fishing_float_phase = 0.0f;
 
     // Cached meshes
     SkinnedModelAsset m_necro_asset;

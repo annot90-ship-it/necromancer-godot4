@@ -662,6 +662,34 @@ void GameWorld::create_sanctuary() {
     }
     mring->drop();
 
+    // Friendly fisherman uses the existing Fish model.
+    m_fisher_pos.Y = effective_ground_y(m_fisher_pos.X, m_fisher_pos.Z);
+    const SkinnedModelAsset fisher_asset = m_loader.load_skinned_gltf("assets/models/monsters/Fish.gltf", ModelLoader::monster_clips());
+    if (fisher_asset.valid) {
+        m_fisher_node = m_smgr->addAnimatedMeshSceneNode(fisher_asset.mesh);
+        if (m_fisher_node) {
+            const float yaw_deg = std::atan2(-m_fisher_pos.X, -m_fisher_pos.Z) * (180.0f / PI_F) + 180.0f;
+            const float sc = 1.25f / std::max(0.1f, fisher_asset.height);
+            m_fisher_node->setPosition(m_fisher_pos + irr::core::vector3df(0.0f, model_ground_offset(fisher_asset, sc, ModelAdjustment{}), 0.0f));
+            m_fisher_node->setRotation(irr::core::vector3df(0.0f, yaw_deg, 90.0f));
+            m_fisher_node->setScale(irr::core::vector3df(sc, sc, sc));
+            auto it_clip = fisher_asset.clips.find("idle");
+            if (it_clip != fisher_asset.clips.end()) {
+                const irr::f32 fr = it_clip->second.start_frame;
+                m_fisher_node->setFrameLoop(static_cast<irr::s32>(fr), static_cast<irr::s32>(fr));
+                m_fisher_node->setAnimationSpeed(0.0f);
+                m_fisher_node->setLoopMode(false);
+                m_fisher_node->setCurrentFrame(fr);
+            }
+        }
+    }
+    irr::scene::IMesh* fring = create_torus_mesh(0.72f, 0.84f, 16, 5, color_f(0.20f, 0.72f, 0.98f, 0.90f), true);
+    if (auto* frn = m_smgr->addMeshSceneNode(fring)) {
+        frn->setPosition(irr::core::vector3df(m_fisher_pos.X, m_fisher_pos.Y + 0.055f, m_fisher_pos.Z));
+        frn->setScale(irr::core::vector3df(1.0f, 0.18f, 1.0f));
+    }
+    fring->drop();
+
     // Quest Giver NPC ("quest_npc") next to Morgain inside Sanctuary
     m_quest_npc_asset = m_loader.load_skinned_gltf("assets/models/monsters/Monkroose.gltf", ModelLoader::monster_clips());
     m_quest_npc_pos.Y = effective_ground_y(m_quest_npc_pos.X, m_quest_npc_pos.Z);
@@ -1477,6 +1505,7 @@ void GameWorld::spawn_all_zone_encounters() {
 
 void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_down, bool ui_blocks_world) {
     m_elapsed_sec += static_cast<double>(delta);
+    update_fishing(delta);
 
     // Keep the sanctuary's boundary and dais markings stationary.
     // Water surface texture animation remains enabled below for lakes/ocean.
@@ -1489,6 +1518,14 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
         tm.setTextureTranslate(tr.X, tr.Y);
     }
     update_player(delta, keys, key_down, ui_blocks_world);
+    if (m_raft_active && m_raft_root) {
+        const float water = WorldData::get_water_level_at(m_player_pos.X, m_player_pos.Z);
+        m_raft_root->setPosition(irr::core::vector3df(m_player_pos.X, (water > -500.0f ? water : m_player_pos.Y) - 0.12f, m_player_pos.Z));
+        if (m_raft_sail) {
+            const float billow = std::sin(static_cast<float>(m_elapsed_sec) * 2.8f) * 5.0f;
+            m_raft_sail->setRotation(irr::core::vector3df(0.0f, 0.0f, billow));
+        }
+    }
     if (m_navigation_active) {
         const float dx = m_navigation_target.X - m_player_pos.X;
         const float dz = m_navigation_target.Z - m_player_pos.Z;
@@ -2155,7 +2192,13 @@ void GameWorld::handle_world_left_click(int screen_x, int screen_y) {
         }
     }
 
-    // 1b. Quest Giver NPC
+    // 1b. Fisher NPC
+    {
+        const float t = ray_sphere_t(ray, m_fisher_pos + irr::core::vector3df(0.0f, 1.0f, 0.0f), 1.35f);
+        if (t >= 0.0f && t < best_t) { best_t = t; hit_kind = 6; }
+    }
+
+    // 1c. Quest Giver NPC
     {
         const float t = ray_sphere_t(ray, m_quest_npc_pos + irr::core::vector3df(0.0f, 1.15f, 0.0f), 1.40f);
         if (t >= 0.0f && t < best_t) {
@@ -2206,6 +2249,21 @@ void GameWorld::handle_world_left_click(int screen_x, int screen_y) {
 
     if (hit_kind == 1) {
         m_shop_open_req = true;
+    } else if (hit_kind == 6) {
+        if (m_player_pos.getDistanceFromSQ(m_fisher_pos) > 100.0f) {
+            push_toast("Подойдите ближе к Рыбаку!");
+        } else if (!m_fishing_unlocked) {
+            if (m_player_gold < 50) push_toast("Рыбак обучит рыбалке и вызову плота за 50 золота.");
+            else {
+                m_player_gold -= 50;
+                m_fishing_unlocked = true;
+                m_raft_unlocked = true;
+                push_toast("Изучены «Вызов плота» и «Рыбалка»! Удочка выдана.");
+                push_log("[Умения] Рыбак обучил вас рыбалке и вызову плота.", "system");
+            }
+        } else {
+            push_toast("Рыбалка изучена. Умения доступны в книге [K].");
+        }
     } else if (hit_kind == 5) {
         if (!is_near_quest_npc()) {
             push_toast("Подойдите ближе к Хранителю Заветов!");
@@ -2324,6 +2382,17 @@ void GameWorld::command_minions_attack() {
 }
 
 void GameWorld::update_minions(float delta) {
+    if (m_raft_active) {
+        for (auto& u : m_minions) {
+            if (u.root) u.root->setVisible(false);
+            if (u.ring_node) u.ring_node->setVisible(false);
+        }
+        return;
+    }
+    for (auto& u : m_minions) {
+        if (u.root) u.root->setVisible(true);
+        if (u.ring_node) u.ring_node->setVisible(true);
+    }
     const float p_yaw = m_model_yaw;
     const float pr_sq = m_player_pos.X * m_player_pos.X + m_player_pos.Z * m_player_pos.Z;
     const bool in_safe = (pr_sq <= SAFE_ZONE_RADIUS * SAFE_ZONE_RADIUS);
@@ -3346,6 +3415,8 @@ void GameWorld::toggle_auto_attack() {
 }
 
 bool GameWorld::is_ability_unlocked(const std::string& id) const {
+    if (id == "raft_call") return m_raft_unlocked;
+    if (id == "fishing_cast") return m_fishing_unlocked;
     if (id == "bone_shield") return m_bone_shield_rank > 0;
     if (id == "curse_weakness") return m_curse_weakness_rank > 0;
     if (id == "corpse_explosion") return m_corpse_explosion_rank > 0;
@@ -3540,7 +3611,9 @@ void GameWorld::award_xp(int amount) {
 }
 
 void GameWorld::trigger_ability(const std::string& ability_id) {
-    if (ability_id == "summon_minion") summon_unit_type("minion", true);
+    if (ability_id == "raft_call") summon_or_dismiss_raft();
+    else if (ability_id == "fishing_cast") cast_or_reel_fishing();
+    else if (ability_id == "summon_minion") summon_unit_type("minion", true);
     else if (ability_id == "summon_tank") summon_unit_type("tank", true);
     else if (ability_id == "summon_mage") summon_unit_type("mage", true);
     else if (ability_id == "summon_crossbow") summon_unit_type("crossbow", true);
@@ -5448,3 +5521,104 @@ irr::scene::IMesh* GameWorld::create_box_mesh(const irr::core::vector3df& sz, ir
 }
 
 } // namespace necro
+
+
+void GameWorld::summon_or_dismiss_raft() {
+    if (!m_raft_unlocked) {
+        push_toast("Изучите вызов плота у Рыбака в Святилище.");
+        return;
+    }
+    if (m_raft_active) {
+        m_raft_active = false;
+        if (m_raft_root) { m_raft_root->remove(); m_raft_root = nullptr; m_raft_sail = nullptr; }
+        for (auto& u : m_minions) {
+            if (u.root) u.root->setVisible(true);
+            if (u.ring_node) u.ring_node->setVisible(true);
+        }
+        push_toast("Плот убран. Армия вернулась.");
+        return;
+    }
+    const float water = WorldData::get_water_level_at(m_player_pos.X, m_player_pos.Z);
+    if (water < -500.0f) {
+        push_toast("Для вызова плота подойдите к воде.");
+        return;
+    }
+    if (!m_smgr) return;
+    m_raft_root = m_smgr->addEmptySceneNode();
+    if (!m_raft_root) return;
+    irr::scene::IMesh* hull = create_box_mesh(irr::core::vector3df(2.6f, 0.22f, 4.0f), color_f(0.36f, 0.20f, 0.10f), false);
+    auto* hn = m_smgr->addMeshSceneNode(hull, m_raft_root); hull->drop();
+    if (hn) hn->setPosition(irr::core::vector3df(0.0f, -0.35f, 0.0f));
+    irr::scene::IMesh* mast = create_cylinder_mesh(0.07f, 0.09f, 3.2f, 8, color_f(0.28f, 0.19f, 0.12f), false);
+    auto* mn = m_smgr->addMeshSceneNode(mast, m_raft_root); mast->drop();
+    if (mn) mn->setPosition(irr::core::vector3df(0.0f, 1.35f, 0.0f));
+    irr::scene::IMesh* sail = create_box_mesh(irr::core::vector3df(1.45f, 1.75f, 0.08f), color_f(0.88f, 0.82f, 0.64f), false);
+    m_raft_sail = m_smgr->addMeshSceneNode(sail, m_raft_root); sail->drop();
+    if (m_raft_sail) m_raft_sail->setPosition(irr::core::vector3df(0.0f, 1.25f, 0.0f));
+    m_raft_root->setPosition(irr::core::vector3df(m_player_pos.X, water - 0.12f, m_player_pos.Z));
+    m_raft_active = true;
+    m_fishing_cast_active = false;
+    m_fishing_bite_ready = false;
+    push_toast("Плот спущен на воду. Миньоны временно отозваны.");
+}
+
+void GameWorld::cast_or_reel_fishing() {
+    if (!m_fishing_unlocked) { push_toast("Изучите рыбалку у Рыбака в Святилище."); return; }
+    if (m_fishing_bite_ready) {
+        const int roll = randi_range(0, 99);
+        const int value = (roll < 58) ? randi_range(3, 12) : ((roll < 88) ? randi_range(13, 35) : randi_range(36, 100));
+        static const char* fish_names[] = {"Озерная плотва", "Болотный карась", "Серебряный лещ", "Синяя форель", "Золотой карп"};
+        const int fish_idx = (roll < 58) ? randi_range(0, 1) : ((roll < 88) ? randi_range(1, 3) : 4);
+        Item fish;
+        fish.uid = "caught_fish_" + std::to_string(static_cast<int>(m_elapsed_sec * 1000.0));
+        fish.kind = "consumable";
+        fish.icon_key = "fish";
+        fish.effect_id = "fish_trophy";
+        fish.name = fish_names[fish_idx];
+        fish.base_name = fish.name;
+        fish.slot = "consumable";
+        fish.rarity = (roll < 58) ? "poor" : ((roll < 88) ? "uncommon" : "rare");
+        fish.item_level = std::max(1, m_player_level);
+        fish.gold_value = value;
+        fish.buy_price = value * 2;
+        fish.count = 1;
+        fish.desc = "Пойманная рыба. Стоимость при продаже: " + std::to_string(value) + " золота.";
+        fish.valid = true;
+        m_fishing_cast_active = false;
+        m_fishing_bite_ready = false;
+        if (add_item_to_inventory(fish)) {
+            push_toast("Поймано: " + fish.name + " (цена " + std::to_string(value) + " зол.).");
+            push_log("[Рыбалка] В сумку добавлена рыба: " + fish.name + ".", "loot");
+        } else {
+            spawn_loot_pickup(m_player_pos + irr::core::vector3df(0.8f, 0.0f, 0.8f), 0, {fish});
+            push_toast("Сумки заполнены: рыба выпала рядом с вами.");
+        }
+        if (m_audio) m_audio->play_loot();
+        return;
+    }
+    if (m_fishing_cast_active) { push_toast("Пока нет поклёвки. Дождитесь движения поплавка."); return; }
+    bool valid_spot = m_raft_active || WorldData::get_water_level_at(m_player_pos.X, m_player_pos.Z) > -500.0f;
+    for (int i = 0; i < 48 && !valid_spot; ++i) {
+        const float a = static_cast<float>(i) * (TAU_F / 48.0f);
+        const float x = m_player_pos.X + std::cos(a) * 5.0f;
+        const float z = m_player_pos.Z + std::sin(a) * 5.0f;
+        valid_spot = WorldData::get_water_level_at(x, z) > -500.0f;
+    }
+    if (!valid_spot) { push_toast("Подойдите к берегу или вызовите плот на воде."); return; }
+    m_fishing_cast_active = true;
+    m_fishing_bite_ready = false;
+    m_fishing_bite_timer = randf_range(1.0f, 3.0f);
+    m_fishing_float_phase = 0.0f;
+    push_toast("Удочка заброшена. Дождитесь поклёвки и нажмите умение повторно.");
+}
+
+void GameWorld::update_fishing(float delta) {
+    if (!m_fishing_cast_active || m_fishing_bite_ready) return;
+    m_fishing_bite_timer -= delta;
+    m_fishing_float_phase += delta * 8.0f;
+    if (m_fishing_bite_timer <= 0.0f) {
+        m_fishing_bite_ready = true;
+        push_toast("ПОКЛЁВКА! Нажмите «Рыбалка», чтобы подсечь!");
+        if (m_audio) m_audio->play_ui_click();
+    }
+}

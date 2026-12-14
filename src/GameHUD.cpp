@@ -472,7 +472,11 @@ const std::unordered_map<std::string, ActionAbilityDef>& GameHUD::action_defs() 
         {"death_grip", {"death_grip", "Хватка", "Хватка смерти", "18", "death_grip", color_f(0.42f, 0.82f, 0.98f),
             "Притягивает врага к армии, обездвиживает на 2.5–4 сек. и направляет миньонов в атаку."}},
         {"blood_frenzy", {"blood_frenzy", "Ярость", "Кровавая ярость", "24", "blood_frenzy", color_f(0.96f, 0.24f, 0.32f),
-            "На 10 сек. ускоряет атаки героя и армии на 25–45% и даёт 15% вампиризма всей нежити."}}
+            "На 10 сек. ускоряет атаки героя и армии на 25–45% и даёт 15% вампиризма всей нежити."}},
+        {"raft_call", {"raft_call", "Плот", "Вызов плота", "0", "", color_f(0.28f, 0.72f, 0.96f),
+            "Вызывает или убирает деревянный плот с парусом. Призванные миньоны временно отзываются до схода с плота."}},
+        {"fishing_cast", {"fishing_cast", "Удочка", "Рыбалка", "0", "", color_f(0.36f, 0.86f, 0.96f),
+            "Забросьте удочку с берега или с плота. Дождитесь поклёвки через 1–3 секунды и нажмите умение повторно, чтобы подсечь."}}
     };
     return defs;
 }
@@ -482,7 +486,8 @@ const std::vector<std::string>& GameHUD::spellbook_order() {
         "blue_skull", "bone_blast", "dark_heal", "bone_shield",
         "auto_attack", "attack_target", "recall_sanctuary", "summon_squad",
         "summon_minion", "summon_tank", "summon_mage", "summon_crossbow",
-        "curse_weakness", "corpse_explosion", "death_grip", "blood_frenzy"
+        "curse_weakness", "corpse_explosion", "death_grip", "blood_frenzy",
+        "raft_call", "fishing_cast"
     };
     return order;
 }
@@ -1489,6 +1494,21 @@ void GameHUD::render_world_nameplates(int sw, int sh) {
                 if (sp.X > -120 && sp.X < sw + 120 && sp.Y > 10 && sp.Y < sh - 20) {
                     draw_text(m_font_14, "Интендант Моргрейн", make_rect(sp.X - 120, sp.Y - 30, 240, 16), color_f(0.99f, 0.86f, 0.36f), true, true, true);
                     draw_text(m_font_11, "<Торговец и Заточка · ЛКМ>", make_rect(sp.X - 120, sp.Y - 14, 240, 14), color_f(0.28f, 0.88f, 0.98f), true, true, true);
+                }
+            }
+        }
+    }
+
+    // Fisher NPC nameplate
+    {
+        const irr::core::vector3df fpos = m_world->get_fisher_pos();
+        if ((fpos - ppos).getLengthSQ() < 30.0f * 30.0f) {
+            const irr::core::vector3df np_pos = fpos + irr::core::vector3df(0.0f, 2.0f, 0.0f);
+            if ((np_pos - cam_pos).dotProduct(cam_fwd) > 0.4f) {
+                const irr::core::position2di sp = coll->getScreenCoordinatesFrom3DPosition(np_pos, cam);
+                if (sp.X > -120 && sp.X < sw + 120 && sp.Y > 10 && sp.Y < sh - 20) {
+                    draw_text(m_font_14, "Рыбак", make_rect(sp.X - 90, sp.Y - 30, 180, 16), color_f(0.38f, 0.82f, 0.98f), true, true, true);
+                    draw_text(m_font_11, "<Обучение рыбалке и плоту · ЛКМ>", make_rect(sp.X - 130, sp.Y - 14, 260, 14), color_f(0.82f, 0.90f, 0.96f), true, true, true);
                 }
             }
         }
