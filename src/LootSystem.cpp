@@ -148,29 +148,22 @@ int LootSystem::roll_gold_for_kill(int zone_level, const std::string& tier) {
     return std::max(1, static_cast<int>(std::lround(amount * 0.30f)));
 }
 
-std::string LootSystem::roll_rarity(const std::string& tier, int zone_level) {
+std::string LootSystem::roll_rarity(const std::string& tier, int zone_level, int mob_level) {
+    (void)tier;
+    (void)zone_level;
     const float r = randf01();
-    if (tier == "boss") {
-        if (zone_level >= 6 && r < 0.06f) return "legendary";
-        if (r < 0.54f) return "epic";
-        if (r < 0.94f) return "rare";
-        return "uncommon";
+    if (mob_level < 20) {
+        if (r < 0.65f) return "poor";
+        if (r < 0.90f) return "common";
+        if (r < 0.98f) return "uncommon";
+        return "rare";
     }
-    if (tier == "miniboss") {
-        if (zone_level >= 5 && r < 0.025f) return "legendary";
-        if (r < 0.28f) return "epic";
-        if (r < 0.78f) return "rare";
-        return "uncommon";
-    }
-    if (tier == "elite") {
-        if (r < 0.10f) return "epic";
-        if (r < 0.48f) return "rare";
-        return "uncommon";
-    }
-    if (r < 0.05f) return "rare";
-    if (r < 0.42f) return "uncommon";
-    if (r < 0.80f) return "common";
-    return "poor";
+    if (r < 0.58f) return "poor";
+    if (r < 0.83f) return "common";
+    if (r < 0.95f) return "uncommon";
+    if (r < 0.99f) return "rare";
+    if (r < 0.999f) return "epic";
+    return "legendary";
 }
 
 namespace {
@@ -208,21 +201,9 @@ Item LootSystem::generate_equipment(const std::string& slot_id, const std::strin
     };
 
     const auto lvl_range = zone_item_level_range(zone_level);
-    const int min_lvl = lvl_range.first;
-    const int max_lvl = lvl_range.second;
-    int ilvl = min_lvl;
-    if (tier == "boss") {
-        ilvl = max_lvl;
-    } else if (tier == "miniboss") {
-        ilvl = randi_range(std::max(min_lvl, max_lvl - 1), max_lvl);
-    } else if (tier == "elite") {
-        ilvl = randi_range(std::max(min_lvl, (min_lvl + max_lvl) / 2), max_lvl);
-    } else if (mob_level >= min_lvl && mob_level <= max_lvl) {
-        ilvl = clampi(mob_level + randi_range(-1, 0), min_lvl, max_lvl);
-    } else {
-        ilvl = randi_range(min_lvl, max_lvl);
-    }
-    ilvl = clampi(ilvl, 1, 30);
+    const int min_lvl = (mob_level > 0) ? std::max(1, mob_level - 1) : lvl_range.first;
+    const int max_lvl = (mob_level > 0) ? clampi(mob_level, 1, 30) : lvl_range.second;
+    const int ilvl = randi_range(std::min(min_lvl, max_lvl), std::max(min_lvl, max_lvl));
 
     const float r_mult = rarity_mult(rarity);
     const float scale = r_mult * (0.85f + static_cast<float>(ilvl) * 0.075f);
@@ -319,7 +300,7 @@ std::vector<Item> LootSystem::roll_drops_for_kill(int zone_level, const std::str
     if (randf01() <= equip_chance) {
         const auto& slots = equip_slots();
         const std::string& slot_id = slots[static_cast<size_t>(randi_range(0, static_cast<int>(slots.size()) - 1))];
-        const std::string rarity = roll_rarity(tier, zone_level);
+        const std::string rarity = roll_rarity(tier, zone_level, mob_level);
         drops.push_back(generate_equipment(slot_id, rarity, zone_level, tier, mob_level));
     }
 

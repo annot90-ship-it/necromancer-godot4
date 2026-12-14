@@ -75,7 +75,7 @@ private:
     static int s_next_uid;
     static std::string next_uid(const char* prefix);
     static Item make_starter_item(const std::string& item_name, const std::string& slot_id, const ItemStats& st);
-    static std::string roll_rarity(const std::string& tier, int zone_level);
+    static std::string roll_rarity(const std::string& tier, int zone_level, int mob_level);
     static Item generate_equipment(const std::string& slot_id, const std::string& rarity, int zone_level, const std::string& tier, int mob_level = -1);
     static float rarity_mult(const std::string& rarity);
 };

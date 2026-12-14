@@ -1430,17 +1430,37 @@ void GameWorld::spawn_all_zone_encounters() {
     const ZoneSpec& z6_spec = zone_specs.back();
 
     const float boss_center_angle = PI_F * 0.5f;
-    const float boss_angle_step = 200.0f / boss_mid_r;
+    const float boss_angle_step = 500.0f / boss_mid_r;
     for (int i = 0; i < 6; ++i) {
         const std::string v_id = kBossVariants[i];
         const float a = boss_center_angle + (static_cast<float>(i) - 2.5f) * boss_angle_step;
         const int b_lvl = (i % 2 == 0) ? 31 : 32;
-        spawn_enemy(z6_spec, v_id, "boss", 7, b_lvl, std::cos(a) * boss_mid_r, std::sin(a) * boss_mid_r, false, 0.0f);
+        const auto dry = find_dry_spawn_xz(std::cos(a) * boss_mid_r, std::sin(a) * boss_mid_r,
+                                           BOSS_ZONE_MIN_RADIUS, BOSS_ZONE_MAX_RADIUS);
+        spawn_enemy(z6_spec, v_id, "boss", 7, b_lvl, dry.X, dry.Y, false, 0.0f);
     }
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 6; ++i) {
         const std::string v_id = kBossVariants[(i + 1) % 6];
-        const float a = boss_center_angle + PI_F + (static_cast<float>(i) - 1.0f) * boss_angle_step;
-        spawn_enemy(z6_spec, v_id, "miniboss", 7, 31, std::cos(a) * boss_mid_r, std::sin(a) * boss_mid_r, false, 0.0f);
+        const float a = boss_center_angle + (static_cast<float>(i) - 2.5f) * boss_angle_step
+                      + (250.0f / boss_mid_r);
+        const auto mini_dry = find_dry_spawn_xz(std::cos(a) * boss_mid_r, std::sin(a) * boss_mid_r,
+                                                BOSS_ZONE_MIN_RADIUS, BOSS_ZONE_MAX_RADIUS);
+        spawn_enemy(z6_spec, v_id, "miniboss", 7, 31, mini_dry.X, mini_dry.Y, false, 0.0f);
+
+        const int escort_count = 2 + (i % 3);
+        for (int k = 0; k < escort_count; ++k) {
+            const float escort_angle = a + (static_cast<float>(k) / static_cast<float>(escort_count)) * TAU_F;
+            const float escort_radius = 10.0f + static_cast<float>(k % 2) * 4.0f;
+            const auto escort_dry = find_dry_spawn_xz(
+                mini_dry.X + std::cos(escort_angle) * escort_radius,
+                mini_dry.Y + std::sin(escort_angle) * escort_radius,
+                BOSS_ZONE_MIN_RADIUS, BOSS_ZONE_MAX_RADIUS);
+            const std::string& escort_variant =
+                z6_spec.normal_variants[static_cast<size_t>(i * 4 + k) % z6_spec.normal_variants.size()];
+            const std::string escort_tier = (k == escort_count - 1) ? "elite" : "heavy";
+            spawn_enemy(z6_spec, escort_variant, escort_tier, 7, 30 + (k % 2),
+                        escort_dry.X, escort_dry.Y, false, 0.0f);
+        }
     }
     for (int p = 0; p < 6; ++p) {
         const std::string v_id = kBossVariants[(p + 2) % 6];
@@ -1625,7 +1645,11 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
                         e.attack_cooldown = e.attack_interval;
                         e.attack_anim_timer = 0.45f;
                         play_enemy_clip(e, e.is_ranged ? "attack_ranged" : "attack", 1.15f, true);
-                        const float eff_dmg = e.damage * std::max(0.30f, 1.0f - e.curse_weaken);
+                        const int enemy_level_gap = e.mob_level - m_player_level;
+                        const float level_damage_mult = (enemy_level_gap > 0)
+                            ? (1.0f + static_cast<float>(std::min(enemy_level_gap, 10)) * 0.15f)
+                            : std::max(0.45f, 1.0f - static_cast<float>(-enemy_level_gap) * 0.10f);
+                        const float eff_dmg = e.damage * level_damage_mult * std::max(0.30f, 1.0f - e.curse_weaken);
                         if (e.is_ranged) {
                             spawn_enemy_orb(e.pos + irr::core::vector3df(0, 1.3f, 0),
                                             target_pos + irr::core::vector3df(0, 1.0f, 0),
@@ -3359,17 +3383,22 @@ void GameWorld::damage_enemy(int enemy_idx, float amount, int source_kind, bool 
     if (e.dead) return;
     const int level_diff = e.mob_level - m_player_level;
     bool extreme_level_hit = false;
+    float level_damage_mult = 1.0f;
     if (level_diff >= 7) {
         if (randf01() >= 0.01f) return;
         amount = 1.0f;
         extreme_level_hit = true;
     } else if (level_diff > 0) {
         static const float hit_chance_by_level[] = {1.0f, 0.75f, 0.60f, 0.40f, 0.20f, 0.10f, 0.10f};
+        static const float damage_mult_by_level[] = {1.0f, 0.75f, 0.60f, 0.40f, 0.20f, 0.10f, 0.10f};
         if (randf01() >= hit_chance_by_level[std::min(level_diff, 6)]) return;
+        level_damage_mult = damage_mult_by_level[std::min(level_diff, 6)];
+    } else if (level_diff < 0) {
+        level_damage_mult = std::min(2.0f, 1.0f + static_cast<float>(-level_diff) * 0.12f);
     }
     const float curse_army_bonus = (e.curse_timer > 0.0f && source_kind == 1) ? 0.10f : 0.0f;
     const float curse_mult = (e.curse_timer > 0.0f) ? (1.0f + e.curse_vuln + curse_army_bonus) : 1.0f;
-    const float applied = extreme_level_hit ? 1.0f : std::max(1.0f, amount * curse_mult);
+    const float applied = extreme_level_hit ? 1.0f : std::max(1.0f, amount * level_damage_mult * curse_mult);
     e.hp = std::max(0.0f, e.hp - applied);
     e.hit_flash_timer = 0.22f;
     e.player_aggro_timer = std::max(e.player_aggro_timer, (source_kind == 0) ? 14.0f : 12.0f);

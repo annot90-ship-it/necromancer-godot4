@@ -1853,8 +1853,8 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
     float oy = static_cast<float>(cy);
     if (is_world_map) {
         scale_px = (static_cast<float>(std::min(w, h)) * 0.46f * m_world_map_zoom) / ISLAND_SHORE_RADIUS;
-        ox += m_world_map_pan.X;
-        oy += m_world_map_pan.Y;
+        ox = static_cast<float>(cx) - ppos.X * scale_px + m_world_map_pan.X;
+        oy = static_cast<float>(cy) - ppos.Z * scale_px + m_world_map_pan.Y;
     } else {
         const float view_r = 190.0f / std::max(0.4f, zoom_factor);
         scale_px = (static_cast<float>(std::min(w, h)) * 0.5f) / view_r;
@@ -1910,6 +1910,39 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
             const irr::video::SColor wcol = lk.swamp ? color_f(0.10f, 0.42f, 0.38f) : color_f(0.12f, 0.58f, 0.72f);
             draw_radar_circle(lx, ly, std::max(2, static_cast<int>(std::lround(r_avg))), wcol);
         }
+    }
+
+    if (is_world_map) {
+        const int island_x = static_cast<int>(std::lround(ox));
+        const int island_y = static_cast<int>(std::lround(oy));
+        for (int ring = 600; ring <= 2400; ring += 600) {
+            draw_circle_outline(island_x, island_y, static_cast<int>(std::lround(static_cast<float>(ring) * scale_px)),
+                                color_f(0.72f, 0.83f, 0.91f, 0.16f), 72);
+        }
+        for (int direction = 0; direction < 8; ++direction) {
+            const float angle = static_cast<float>(direction) * (TAU_F / 8.0f);
+            const float extent = ISLAND_SHORE_RADIUS * scale_px;
+            const irr::core::position2di a(island_x, island_y);
+            const irr::core::position2di b(island_x + static_cast<int>(std::lround(std::cos(angle) * extent)),
+                                           island_y + static_cast<int>(std::lround(std::sin(angle) * extent)));
+            m_driver->draw2DLine(a, b, color_f(0.72f, 0.83f, 0.91f, 0.12f));
+        }
+        const float label_angle = -0.72f;
+        for (const auto& zone : WorldData::get_zone_specs()) {
+            const float radius = (zone.min_radius + zone.max_radius) * 0.5f;
+            const int lx = static_cast<int>(std::lround(ox + std::cos(label_angle) * radius * scale_px));
+            const int ly = static_cast<int>(std::lround(oy + std::sin(label_angle) * radius * scale_px));
+            const irr::core::recti label_rect(lx - 54, ly - 10, lx + 54, ly + 10);
+            if (pt_in_rect(lx, ly, box)) {
+                draw_panel(label_rect, color_f(0.03f, 0.06f, 0.09f, 0.82f), zone.accent, 1);
+                draw_text(m_font_11, std::to_string(zone.level) + ". " + zone.biome_name,
+                          label_rect, color_f(0.94f, 0.96f, 0.98f), true, true);
+            }
+        }
+        const int boss_radius = static_cast<int>(std::lround(((BOSS_ZONE_MIN_RADIUS + BOSS_ZONE_MAX_RADIUS) * 0.5f) * scale_px));
+        draw_circle_outline(island_x, island_y, boss_radius, color_f(1.0f, 0.67f, 0.16f, 0.75f), 96);
+        draw_text(m_font_11, "N", make_rect(box.UpperLeftCorner.X + w / 2 - 7, box.UpperLeftCorner.Y + 7, 14, 16),
+                  color_f(0.96f, 0.84f, 0.42f), true, true);
     }
 
     if (!is_world_map) {
@@ -3281,38 +3314,54 @@ void GameHUD::render_modal_quest_giver(int sw, int sh) {
 }
 
 void GameHUD::render_modal_world_map(int sw, int sh) {
-    const int w = 760, h = 540;
+    const int w = std::min(980, sw - 32);
+    const int h = std::min(700, sh - 32);
     const int x0 = (sw - w) / 2;
     const int y0 = (sh - h) / 2;
     const irr::core::recti win(x0, y0, x0 + w, y0 + h);
-    draw_panel(win, color_f(0.06f, 0.08f, 0.13f, 0.96f), color_f(0.18f, 0.83f, 0.75f), 2);
+    draw_panel(win, color_f(0.035f, 0.055f, 0.095f, 0.98f), color_f(0.20f, 0.88f, 0.82f), 2);
     m_blocking_rects.push_back(win);
 
-    draw_text(m_font_18, "Карта острова (7 биомов и Святилище)", make_rect(x0 + 16, y0 + 12, 560, 28), color_f(0.18f, 0.83f, 0.75f));
-    make_button(make_rect(x0 + w - 130, y0 + 12, 114, 30), "Закрыть [" + key_short(m_keybinds.map_win) + "]",
+    draw_text(m_font_18, "АТЛАС ОСТРОВА  /  7 РЕГИОНОВ", make_rect(x0 + 18, y0 + 12, 600, 28),
+              color_f(0.38f, 0.94f, 0.86f));
+    make_button(make_rect(x0 + w - 142, y0 + 12, 124, 30), "Закрыть [" + key_short(m_keybinds.map_win) + "]",
                 color_f(0.94f, 0.27f, 0.27f), [this]() { m_modal = HudModal::None; });
 
-    const irr::core::recti map_box(x0 + 16, y0 + 54, x0 + 16 + 466, y0 + 54 + 466);
+    const int map_size = std::max(320, std::min(h - 96, w - 360));
+    const irr::core::recti map_box(x0 + 16, y0 + 54, x0 + 16 + map_size, y0 + 54 + map_size);
     m_world_map_rect = map_box;
+    draw_panel(map_box, color_f(0.025f, 0.075f, 0.105f, 0.98f), color_f(0.28f, 0.78f, 0.78f), 2);
     render_radar_contents(map_box, true, 1.0f);
-    draw_text(m_font_11, "Колесо: масштаб  ·  ЛКМ: перемещение",
-              make_rect(map_box.UpperLeftCorner.X + 8, map_box.LowerRightCorner.Y - 20, map_box.getWidth() - 16, 16),
-              color_f(0.90f, 0.94f, 0.98f), true, true);
+    draw_text(m_font_11, "КОЛЕСО — МАСШТАБ   ·   ЛКМ — ПЕРЕМЕЩЕНИЕ",
+              make_rect(map_box.UpperLeftCorner.X + 10, map_box.LowerRightCorner.Y - 22, map_box.getWidth() - 20, 16),
+              color_f(0.91f, 0.95f, 0.98f), true, true);
 
-    const int tx = x0 + 498;
-    draw_text(m_font_14, "Обозначения зон:", make_rect(tx, y0 + 56, 240, 22), color_f(0.95f, 0.90f, 0.72f));
-    draw_text(m_font_11, "Карта служит для осмотра мира.\nНажатие на область карты не\nперемещает персонажа.", make_rect(tx, y0 + 88, 244, 66), color_f(0.82f, 0.88f, 0.94f));
+    const int tx = map_box.LowerRightCorner.X + 18;
+    const int side_w = x0 + w - 16 - tx;
+    draw_text(m_font_14, "КАРТА МИРА", make_rect(tx, y0 + 58, side_w, 22), color_f(0.96f, 0.86f, 0.54f));
+    const irr::core::vector3df player_pos = m_world->get_player_pos();
+    char pos_buf[80];
+    snprintf(pos_buf, sizeof(pos_buf), "Позиция: X %.0f  /  Z %.0f", player_pos.X, player_pos.Z);
+    draw_text(m_font_11, pos_buf, make_rect(tx, y0 + 86, side_w, 18), color_f(0.42f, 0.92f, 0.86f));
+    draw_text(m_font_11, "Карта открывается с центром на герое.\nПриближение удерживает точку под курсором.\nПеретаскивай ЛКМ, чтобы осмотреть остров.",
+              make_rect(tx, y0 + 112, side_w, 62), color_f(0.82f, 0.89f, 0.95f));
+
+    draw_text(m_font_14, "РЕГИОНЫ", make_rect(tx, y0 + 190, side_w, 22), color_f(0.96f, 0.86f, 0.54f));
     const auto& specs = WorldData::get_zone_specs();
-    int legend_y = y0 + 170;
+    int legend_y = y0 + 220;
     for (const auto& sp : specs) {
         draw_panel(make_rect(tx, legend_y + 3, 12, 12), sp.accent, sp.accent, 1);
         draw_text(m_font_11, std::to_string(sp.level) + ". " + sp.biome_name,
-                  make_rect(tx + 20, legend_y, 218, 20), color_f(0.86f, 0.90f, 0.96f));
-        legend_y += 34;
+                  make_rect(tx + 20, legend_y, side_w - 22, 20), color_f(0.88f, 0.92f, 0.97f));
+        legend_y += 27;
     }
-    draw_panel(make_rect(tx, legend_y + 3, 12, 12), color_f(0.96f, 0.62f, 0.04f), color_f(0.96f, 0.62f, 0.04f), 1);
-    draw_text(m_font_11, "7. Плато Цитадели · боссы",
-              make_rect(tx + 20, legend_y, 218, 20), color_f(0.98f, 0.78f, 0.32f));
+    draw_panel(make_rect(tx, legend_y + 3, 12, 12), color_f(1.0f, 0.67f, 0.16f), color_f(1.0f, 0.67f, 0.16f), 1);
+    draw_text(m_font_11, "Боссы и мини-боссы",
+              make_rect(tx + 20, legend_y, side_w - 22, 20), color_f(0.98f, 0.78f, 0.32f));
+    legend_y += 28;
+    draw_panel(make_rect(tx, legend_y + 3, 12, 12), color_f(0.99f, 0.94f, 0.46f), color_f(0.99f, 0.94f, 0.46f), 1);
+    draw_text(m_font_11, "Текущее положение героя",
+              make_rect(tx + 20, legend_y, side_w - 22, 20), color_f(0.92f, 0.94f, 0.98f));
 }
 
 void GameHUD::render_modal_shop(int sw, int sh) {
@@ -4111,7 +4160,12 @@ void GameHUD::toggle_modal(HudModal target) {
     m_drag_item_slot.clear();
     m_drag_item_pending = false;
     m_drag_item_active = false;
+    const bool opening_world_map = (target == HudModal::WorldMap && m_modal != HudModal::WorldMap);
     m_modal = (m_modal == target) ? HudModal::None : target;
+    if (opening_world_map && m_modal == HudModal::WorldMap) {
+        m_world_map_zoom = 1.0f;
+        m_world_map_pan.set(0.0f, 0.0f);
+    }
     if (m_audio) m_audio->play_ui_click();
 }
 
@@ -4199,7 +4253,19 @@ bool GameHUD::OnEvent(const irr::SEvent& event) {
             return handle_mouse_release(m.X, m.Y, true);
         } else if (m.Event == irr::EMIE_MOUSE_WHEEL) {
             if (m_modal == HudModal::WorldMap && pt_in_rect(m_mouse_x, m_mouse_y, m_world_map_rect)) {
-                m_world_map_zoom = clampf(m_world_map_zoom * (m.Wheel > 0.0f ? 1.18f : (1.0f / 1.18f)), 0.55f, 8.0f);
+                const float old_zoom = m_world_map_zoom;
+                const float new_zoom = clampf(old_zoom * (m.Wheel > 0.0f ? 1.22f : (1.0f / 1.22f)), 0.40f, 12.0f);
+                const float base_scale = (static_cast<float>(std::min(m_world_map_rect.getWidth(), m_world_map_rect.getHeight())) * 0.46f) / ISLAND_SHORE_RADIUS;
+                const irr::core::vector3df ppos = m_world ? m_world->get_player_pos() : irr::core::vector3df(0, 0, 0);
+                const float old_scale = base_scale * old_zoom;
+                const float new_scale = base_scale * new_zoom;
+                const float cx = static_cast<float>(m_world_map_rect.UpperLeftCorner.X + m_world_map_rect.getWidth() / 2);
+                const float cy = static_cast<float>(m_world_map_rect.UpperLeftCorner.Y + m_world_map_rect.getHeight() / 2);
+                const float world_x = ppos.X + (static_cast<float>(m_mouse_x) - cx - m_world_map_pan.X) / old_scale;
+                const float world_z = ppos.Z + (static_cast<float>(m_mouse_y) - cy - m_world_map_pan.Y) / old_scale;
+                m_world_map_zoom = new_zoom;
+                m_world_map_pan.X = static_cast<float>(m_mouse_x) - cx - (world_x - ppos.X) * new_scale;
+                m_world_map_pan.Y = static_cast<float>(m_mouse_y) - cy - (world_z - ppos.Z) * new_scale;
             } else if (m_modal == HudModal::Inventory && pt_in_rect(m_mouse_x, m_mouse_y, m_inv_scroll_rect)) {
                 m_inv_scroll_row = std::max(0, m_inv_scroll_row + (m.Wheel < 0.0f ? 1 : -1));
             } else if (m_modal == HudModal::Shop && pt_in_rect(m_mouse_x, m_mouse_y, m_shop_scroll_rect)) {
