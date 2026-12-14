@@ -4490,7 +4490,6 @@ bool GameHUD::OnEvent(const irr::SEvent& event) {
                 const float old_zoom = m_world_map_zoom;
                 const float new_zoom = clampf(old_zoom * (m.Wheel > 0.0f ? 1.22f : (1.0f / 1.22f)), 0.40f, 12.0f);
                 const float base_scale = (static_cast<float>(std::min(m_world_map_rect.getWidth(), m_world_map_rect.getHeight())) * 0.46f) / ISLAND_SHORE_RADIUS;
-                const irr::core::vector3df ppos = m_world ? m_world->get_player_pos() : irr::core::vector3df(0, 0, 0);
                 const float old_scale = base_scale * old_zoom;
                 const float new_scale = base_scale * new_zoom;
                 const float cx = static_cast<float>(m_world_map_rect.UpperLeftCorner.X + m_world_map_rect.getWidth() / 2);
@@ -4760,6 +4759,7 @@ bool GameHUD::handle_mouse_release(int x, int y, bool is_rmb) {
     if (m_world_map_dragging) {
         m_world_map_dragging = false;
         if (!m_world_map_drag_moved && m_world && m_world_map_rect.getWidth() > 0) {
+            const irr::core::vector3df player = m_world->get_player_pos();
             const float scale = (static_cast<float>(std::min(m_world_map_rect.getWidth(), m_world_map_rect.getHeight())) * 0.46f * m_world_map_zoom) / ISLAND_SHORE_RADIUS;
             const float cx = static_cast<float>(m_world_map_rect.UpperLeftCorner.X + m_world_map_rect.getWidth() / 2);
             const float cy = static_cast<float>(m_world_map_rect.UpperLeftCorner.Y + m_world_map_rect.getHeight() / 2);
