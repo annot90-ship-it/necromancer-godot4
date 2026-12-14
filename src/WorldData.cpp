@@ -21,10 +21,10 @@ const std::vector<LakeSpec>& WorldData::get_lakes() {
     static const std::vector<LakeSpec> lakes = {
         {"Озеро Светлых Вод", 1, 128.0f, -92.0f, 48.0f, 38.0f, 0.45f, 0.35f, 2.3f, false},
         {"Тихая Заводь", 1, -132.0f, 112.0f, 44.0f, 36.0f, -0.52f, 0.35f, 2.2f, false},
-        {"Топь Мёртвых Вод", 2, 368.0f, 348.0f, 96.0f, 78.0f, 0.35f, 0.15f, 2.2f, true},
-        {"Изумрудный Омут", 2, -362.0f, -352.0f, 98.0f, 80.0f, -0.40f, 0.15f, 2.3f, true},
-        {"Гнилой Плёс", 2, -352.0f, 368.0f, 92.0f, 76.0f, 0.72f, 0.15f, 2.1f, true},
-        {"Трясина Забвения", 2, 358.0f, -364.0f, 94.0f, 74.0f, -0.68f, 0.15f, 2.2f, true},
+        {"Топь Мёртвых Вод", 2, 368.0f, 348.0f, 148.0f, 126.0f, 0.35f, 0.15f, 2.8f, true},
+        {"Изумрудный Омут", 2, -362.0f, -352.0f, 152.0f, 128.0f, -0.40f, 0.15f, 2.9f, true},
+        {"Гнилой Плёс", 2, -352.0f, 368.0f, 142.0f, 122.0f, 0.72f, 0.15f, 2.7f, true},
+        {"Трясина Забвения", 2, 358.0f, -364.0f, 146.0f, 124.0f, -0.68f, 0.15f, 2.8f, true},
         {"Ледяная Бухта", 6, 1720.0f, 1690.0f, 106.0f, 86.0f, 0.65f, 0.25f, 2.6f, false},
         {"Глубокий Фьорд", 6, -1700.0f, -1680.0f, 104.0f, 84.0f, -0.55f, 0.25f, 2.6f, false}
     };
@@ -223,8 +223,8 @@ float WorldData::base_ground_height(float x, float z, float r, float theta) {
 
     // Zone 2
     const float hummock = std::max(0.0f, std::sin(x * 0.048f) * std::cos(z * 0.044f)) * 0.95f;
-    const float swamp_raw = 0.62f + std::sin(x * 0.022f) * std::cos(z * 0.022f) * 0.36f + hummock + std::sin(theta * 8.0f + r * 0.015f) * 0.22f;
-    const float zone2_h = swamp_raw * (1.0f - road_zone1 * 0.65f) + 0.52f * road_zone1;
+    const float swamp_raw = 0.34f + std::sin(x * 0.022f) * std::cos(z * 0.022f) * 0.22f + hummock * 0.72f + std::sin(theta * 8.0f + r * 0.015f) * 0.12f;
+    const float zone2_h = swamp_raw * (1.0f - road_zone1 * 0.82f) + 0.48f * road_zone1;
 
     // Zone 3
     const float z3_t = smoothstep_val(748.0f, 1228.0f, r);
@@ -247,10 +247,10 @@ float WorldData::base_ground_height(float x, float z, float r, float theta) {
     // Zone 5
     const float z5_t = smoothstep_val(1708.0f, 2188.0f, r);
     const float z5_env = std::sin(z5_t * PI_F);
-    const float z5_crags = 0.68f + 0.32f * std::sin(x * 0.036f + z * 0.032f) + 0.16f * std::cos(x * 0.072f - z * 0.064f);
-    const float z5_canyon_carve = canyon_f * (1.0f - trail_mtn) * 5.2f * z5_env;
-    const float z5_raw = 11.2f + z5_env * 16.5f * z5_crags - z5_canyon_carve;
-    const float z5_pass_h = lerpf(11.4f, 7.6f, z5_t) + std::sin(z5_t * PI_F) * 2.4f;
+    const float z5_crags = 0.72f + 0.38f * std::sin(x * 0.036f + z * 0.032f) + 0.22f * std::cos(x * 0.072f - z * 0.064f);
+    const float z5_canyon_carve = canyon_f * (1.0f - trail_mtn) * 7.0f * z5_env;
+    const float z5_raw = 12.0f + z5_env * 20.0f * z5_crags - z5_canyon_carve;
+    const float z5_pass_h = lerpf(12.0f, 8.2f, z5_t) + std::sin(z5_t * PI_F) * 3.0f;
     const float zone5_h = lerpf(z5_raw, z5_pass_h, trail_mtn * 0.92f);
 
     // Zone 6
@@ -258,9 +258,9 @@ float WorldData::base_ground_height(float x, float z, float r, float theta) {
     const float z6_steps = 5.0f;
     const float z6_p = z6_t * z6_steps;
     const float z6_step_t = (std::floor(z6_p) + smoothstep_val(0.25f, 0.78f, z6_p - std::floor(z6_p))) / z6_steps;
-    const float z6_start = lerpf(11.2f, 7.6f, trail_mtn * 0.55f);
-    const float z6_end = 3.8f;
-    const float z6_raw = lerpf(z6_start, z6_end, z6_step_t) + std::sin(x * 0.026f + z * 0.024f) * 0.95f * (1.0f - trail_mtn * 0.75f);
+    const float z6_start = lerpf(16.0f, 9.0f, trail_mtn * 0.55f);
+    const float z6_end = 2.6f;
+    const float z6_raw = lerpf(z6_start, z6_end, z6_step_t) + std::sin(x * 0.026f + z * 0.024f) * 1.65f * (1.0f - trail_mtn * 0.75f) - canyon_f * 3.8f * (1.0f - trail_mtn);
     const float z6_trail_h = lerpf(7.6f, 3.8f, z6_t) + std::sin(r * 0.02f) * 0.15f;
     const float zone6_h = lerpf(z6_raw, z6_trail_h, trail_mtn * 0.82f);
 
@@ -365,14 +365,14 @@ irr::video::SColor WorldData::get_biome_color(float r, float x, float z, float y
     const auto z4_col = lerp_color(z4_base, trail_col, trail_mtn * 0.72f);
 
     const float snow_peak = smoothstep_val(15.0f, 22.0f, y) * (1.0f - trail_mtn * 0.90f) * (1.0f - slope_steepness * 0.85f);
-    const auto peak_rock = color_f(0.33f + noise, 0.36f + noise, 0.43f + noise);
-    const auto peak_snow = color_f(0.78f + noise * 0.5f, 0.83f + noise * 0.5f, 0.90f + noise * 0.5f);
-    const auto z5_base = lerp_color(peak_rock, peak_snow, clampf(snow_peak, 0.0f, 1.0f));
+    const auto ridge_rock = color_f(0.34f + noise, 0.20f + noise * 0.7f, 0.31f + noise);
+    const auto ridge_crystal = color_f(0.72f + noise * 0.5f, 0.39f + noise * 0.5f, 0.60f + noise * 0.5f);
+    const auto z5_base = lerp_color(ridge_rock, ridge_crystal, clampf(snow_peak * 0.55f + 0.18f, 0.0f, 0.78f));
     const auto z5_col = lerp_color(z5_base, trail_col, trail_mtn * 0.84f);
 
-    const auto ice_obsidian = color_f(0.18f + noise, 0.23f + noise, 0.31f + noise);
-    const auto ice_glacier = color_f(0.32f + noise, 0.46f + noise, 0.58f + noise);
-    const auto z6_base = lerp_color(ice_obsidian, ice_glacier, clampf(slope_steepness * 0.8f + std::max(0.0f, std::sin(x * 0.05f + z * 0.05f)) * 0.45f, 0.0f, 1.0f));
+    const auto ice_obsidian = color_f(0.10f + noise, 0.18f + noise, 0.28f + noise);
+    const auto ice_glacier = color_f(0.48f + noise, 0.72f + noise, 0.88f + noise);
+    const auto z6_base = lerp_color(ice_obsidian, ice_glacier, clampf(slope_steepness * 1.15f + std::max(0.0f, std::sin(x * 0.05f + z * 0.05f)) * 0.62f, 0.0f, 1.0f));
     const auto z6_col = lerp_color(z6_base, color_f(0.38f, 0.44f, 0.52f), trail_mtn * 0.65f);
 
     const float arena_f = get_boss_arena_factor(x, z);

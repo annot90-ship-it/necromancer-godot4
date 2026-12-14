@@ -640,26 +640,36 @@ irr::video::ITexture* GameHUD::get_island_map_texture() {
 }
 
 irr::video::ITexture* GameHUD::get_minimap_bezel_texture() {
-    const std::string key = "minimap_bezel_v2";
+    const std::string key = "minimap_bezel_wow_gothic_v3";
     auto it = m_tex_cache.find(key);
     if (it != m_tex_cache.end()) return it->second;
 
     const int sz = 256;
     CartoonCanvas cv(sz, sz, irr::video::SColor(0, 0, 0, 0));
     const float cx = 128.0f, cy = 128.0f;
-    // Outer ink casing + thick cartoon golden-bronze ring + inner ink rim (center stays transparent!)
-    cv.fill_ring_aa(cx, cy, 118.5f, 7.5f, irr::video::SColor(255, 14, 16, 26));
-    cv.fill_ring_aa(cx, cy, 118.5f, 4.8f, color_f(0.86f, 0.67f, 0.26f));
-    cv.fill_ring_aa(cx, cy, 119.5f, 1.8f, color_f(0.98f, 0.86f, 0.48f));
-    // 4 diagonal rivet gems
-    for (int k = 0; k < 4; ++k) {
-        const float a = (0.25f + static_cast<float>(k) * 0.5f) * PI_F;
-        const float rx = cx + std::cos(a) * 118.5f;
-        const float ry = cy + std::sin(a) * 118.5f;
-        cv.ink_circle(rx, ry, 5.2f, color_f(0.24f, 0.84f, 0.96f), 2.0f);
-        cv.fill_circle_aa(rx - 1.5f, ry - 1.5f, 1.6f, color_f(0.92f, 0.99f, 1.0f));
+    // Layered bronze-and-iron Warcraft-era compass housing. The centre remains transparent.
+    cv.fill_ring_aa(cx, cy, 123.0f, 9.0f, color_f(0.035f, 0.045f, 0.065f));
+    cv.fill_ring_aa(cx, cy, 121.0f, 6.5f, color_f(0.30f, 0.22f, 0.12f));
+    cv.fill_ring_aa(cx, cy, 118.0f, 4.0f, color_f(0.78f, 0.57f, 0.25f));
+    cv.fill_ring_aa(cx, cy, 113.0f, 2.0f, color_f(0.98f, 0.84f, 0.48f));
+    cv.fill_ring_aa(cx, cy, 108.0f, 1.4f, color_f(0.16f, 0.22f, 0.30f));
+    for (int k = 0; k < 64; ++k) {
+        const float a = static_cast<float>(k) * TAU_F / 64.0f;
+        const float r0 = (k % 4 == 0) ? 105.0f : 109.0f;
+        const float r1 = 114.0f;
+        const float x0 = cx + std::cos(a) * r0, y0 = cy + std::sin(a) * r0;
+        const float x1 = cx + std::cos(a) * r1, y1 = cy + std::sin(a) * r1;
+        cv.ink_capsule(x0, y0, x1, y1, (k % 4 == 0) ? 1.5f : 0.7f,
+                       (k % 4 == 0) ? color_f(0.95f, 0.76f, 0.36f) : color_f(0.42f, 0.34f, 0.23f), 0.5f);
     }
-
+    for (int k = 0; k < 8; ++k) {
+        const float a = static_cast<float>(k) * TAU_F / 8.0f - PI_F * 0.5f;
+        const float x = cx + std::cos(a) * 119.0f, y = cy + std::sin(a) * 119.0f;
+        cv.ink_star(x, y, (k % 2 == 0) ? 8.0f : 5.0f, 2.6f, 4, a,
+                    (k % 2 == 0) ? color_f(0.86f, 0.69f, 0.32f) : color_f(0.30f, 0.68f, 0.82f), 1.4f);
+    }
+    cv.ink_star(cx, 8.0f, 7.0f, 2.4f, 4, -PI_F * 0.5f, color_f(0.96f, 0.80f, 0.38f), 1.5f);
+    cv.ink_star(cx, 248.0f, 7.0f, 2.4f, 4, PI_F * 0.5f, color_f(0.96f, 0.80f, 0.38f), 1.5f);
     irr::video::ITexture* tex = cv.upload(m_driver, key);
     m_tex_cache[key] = tex;
     return tex;
@@ -1388,10 +1398,10 @@ void GameHUD::render() {
     render_player_and_target_frames(sw, sh);
     render_minimap(sw, sh);
     render_quest_tracker(sw, sh);
-    render_minion_command_panel(sw, sh);
     render_buff_bar(sw);
     render_chat_log(sw, sh);
     render_action_bar(sw, sh);
+    render_minion_command_panel(sw, sh);
     render_micro_menu(sw, sh);
     render_toast(sw, sh);
 
@@ -2226,8 +2236,7 @@ irr::core::recti GameHUD::get_action_slot_rect(int slot_idx, int sw, int sh) con
 void GameHUD::render_action_bar(int sw, int sh) {
     const int slot_w = 42, slot_h = 42, gap_x = 4;
     const int bar_inner_w = ACTION_BAR_COLS * slot_w + (ACTION_BAR_COLS - 1) * gap_x;
-    const int command_w = 4 * slot_w + 3 * gap_x;
-    const int total_w = bar_inner_w + command_w + 24;
+    const int total_w = bar_inner_w + 16;
     const int cx = sw / 2;
     const int bar_x = cx - total_w / 2;
 
@@ -2318,7 +2327,7 @@ void GameHUD::render_action_bar(int sw, int sh) {
     }
 
     // Purple XP bar beneath double action bar
-    const irr::core::recti xp_rect(cx - total_w / 2 + 8, sh - 21, cx + total_w / 2 - 8, sh - 9);
+    const irr::core::recti xp_rect(cx - 246, sh - 21, cx + 246, sh - 9);
     m_blocking_rects.push_back(xp_rect);
     if (m_world->get_level() >= m_world->get_max_level()) {
         char xb[64];
@@ -2384,11 +2393,11 @@ void GameHUD::render_minion_command_panel(int sw, int sh) {
     const int stance = m_world->get_minion_stance();
     const int slot = 42, gap = 4;
     const int bar_inner_w = ACTION_BAR_COLS * slot + (ACTION_BAR_COLS - 1) * gap;
-    const int total_w = bar_inner_w + (4 * slot + 3 * gap) + 24;
+    const int total_w = bar_inner_w + 16;
     const int bar_x = sw / 2 - total_w / 2;
     const int panel_w = 4 * slot + 3 * gap;
-    const int x0 = bar_x + 8 + bar_inner_w + 8;
-    const int y0 = sh - 74;
+    const int x0 = bar_x + total_w - panel_w - 8;
+    const int y0 = sh - 127 - slot - 8;
     const char* labels[4] = {"ALL", "DEF", "FOLLOW", "ATK"};
     const char* glyphs[4] = {"A", "D", "F", "!"};
     const irr::video::SColor accents[4] = {
@@ -2815,11 +2824,12 @@ void GameHUD::render_modal_talents(int sw, int sh) {
     m_blocking_rects.push_back(win);
 
     const char* branch_keys[3] = {"army", "magic", "blood"};
-    const char* branch_titles[3] = {"Повелитель нежити", "Тёмная магия", "Кровь и Кость"};
-    const irr::video::SColor branch_cols[3] = {
-        color_f(0.18f, 0.85f, 0.72f), color_f(0.24f, 0.76f, 0.98f), color_f(0.92f, 0.30f, 0.38f)
+    const char* branch_titles[4] = {"Повелитель нежити", "Тёмная магия", "Кровь и Кость", "Командование армией"};
+    const irr::video::SColor branch_cols[4] = {
+        color_f(0.18f, 0.85f, 0.72f), color_f(0.24f, 0.76f, 0.98f),
+        color_f(0.92f, 0.30f, 0.38f), color_f(0.98f, 0.70f, 0.24f)
     };
-    const irr::video::SColor active_bcol = branch_cols[m_talent_tab];
+    const irr::video::SColor active_bcol = branch_cols[std::min(3, m_talent_tab)];
 
     // Header with portrait, branch accent, Spellbook quick link & close
     draw_panel(make_rect(x0 + 12, y0 + 8, 42, 42), color_f(0.04f, 0.05f, 0.08f), color_f(0.88f, 0.70f, 0.28f), 2);
@@ -2850,12 +2860,14 @@ void GameHUD::render_modal_talents(int sw, int sh) {
         }
     }
 
-    // 3 Branch tabs (each 30 total points)
-    for (int b = 0; b < 3; ++b) {
-        char tb[64];
-        snprintf(tb, sizeof(tb), "%s (%d/30)", branch_titles[b], spent[b]);
+    // Three talent specializations plus an independent army-command page.
+    for (int b = 0; b < 4; ++b) {
+        char tb[96];
+        if (b < 3) snprintf(tb, sizeof(tb), "%s (%d/30)", branch_titles[b], spent[b]);
+        else snprintf(tb, sizeof(tb), "%s", branch_titles[b]);
         const bool sel = (m_talent_tab == b);
-        const irr::core::recti tab_r = make_rect(x0 + 14 + b * 226, y0 + 57, 220, 30);
+        const int tab_w = 166;
+        const irr::core::recti tab_r = make_rect(x0 + 14 + b * 170, y0 + 57, tab_w, 30);
         make_button(tab_r, tb,
                     sel ? branch_cols[b] : color_f(0.36f, 0.34f, 0.28f),
                     [this, b]() { m_talent_tab = b; }, m_font_11, false,
@@ -2868,6 +2880,35 @@ void GameHUD::render_modal_talents(int sw, int sh) {
     draw_icon(get_talent_backdrop_texture(), make_rect(canvas.UpperLeftCorner.X + 2, canvas.UpperLeftCorner.Y + 2,
                                                        canvas.getWidth() - 4, canvas.getHeight() - 4));
 
+    if (m_talent_tab == 3) {
+        const int cx = canvas.UpperLeftCorner.X + 24;
+        const int cy = canvas.UpperLeftCorner.Y + 28;
+        draw_text(m_font_18, "ПРИКАЗЫ ДЛЯ АРМИИ", make_rect(cx, cy, canvas.getWidth() - 48, 28),
+                  color_f(0.99f, 0.84f, 0.42f), true, true);
+        draw_text(m_font_14, "Настройки поведения призванных миньонов. Выбор приказа не расходует очки талантов.",
+                  make_rect(cx + 12, cy + 36, canvas.getWidth() - 72, 42), color_f(0.78f, 0.84f, 0.92f), true, true);
+        const char* command_names[4] = {"Автоатака", "Защита хозяина", "Следовать", "Приказ атаки"};
+        const char* command_desc[4] = {
+            "Армия автоматически атакует ближайших противников.",
+            "Армия атакует только врагов, нападающих на некроманта.",
+            "Миньоны прекращают атаки и следуют за хозяином.",
+            "Отправить армию атаковать выбранную цель."
+        };
+        const int active_stance = m_world->get_minion_stance();
+        for (int i = 0; i < 4; ++i) {
+            const int by = cy + 96 + i * 66;
+            const irr::core::recti row = make_rect(cx + 24, by, canvas.getWidth() - 96, 54);
+            const irr::video::SColor accent = (i < 3 && active_stance == i)
+                ? color_f(0.28f, 0.90f, 0.58f) : (i == 3 ? color_f(0.92f, 0.38f, 0.28f) : color_f(0.42f, 0.58f, 0.72f));
+            draw_panel(row, color_f(0.055f, 0.075f, 0.12f, 0.94f), accent, 2);
+            draw_text(m_font_14, command_names[i], make_rect(row.UpperLeftCorner.X + 12, row.UpperLeftCorner.Y + 4, row.getWidth() - 24, 20), color_f(0.98f, 0.88f, 0.58f));
+            draw_text(m_font_11, command_desc[i], make_rect(row.UpperLeftCorner.X + 12, row.UpperLeftCorner.Y + 26, row.getWidth() - 24, 18), color_f(0.78f, 0.84f, 0.90f));
+            m_click_zones.push_back(ClickZone{row, [this, i]() {
+                if (i < 3) m_world->set_minion_stance(i);
+                else m_world->command_minions_attack();
+            }, nullptr, nullptr});
+        }
+    } else {
     const std::string active_branch = branch_keys[m_talent_tab];
     const int node_w = 48, node_h = 48;
     const int base_x = canvas.UpperLeftCorner.X + 94;
@@ -3053,6 +3094,8 @@ void GameHUD::render_modal_talents(int sw, int sh) {
             m_tooltip.stats = syn.desc;
         }});
     }
+
+    } // talent specialization vs army-command page
 
     // Footer bar
     const int fy = y0 + h - 41;
