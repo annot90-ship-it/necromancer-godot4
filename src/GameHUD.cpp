@@ -3159,7 +3159,7 @@ void GameHUD::render_modal_spellbook(int sw, int sh) {
 
     const auto& defs = action_defs();
     const auto& order = spellbook_order();
-    const int cw = 368, ch = 47;
+    const int cw = 368, ch = 42;
 
     for (size_t i = 0; i < order.size(); ++i) {
         const std::string& ab_id = order[i];
@@ -3170,7 +3170,7 @@ void GameHUD::render_modal_spellbook(int sw, int sh) {
         const int col = static_cast<int>(i % 2);
         const int row = static_cast<int>(i / 2);
         const int cx = body.UpperLeftCorner.X + 8 + col * (cw + 8);
-        const int cy = body.UpperLeftCorner.Y + 6 + row * (ch + 3);
+        const int cy = body.UpperLeftCorner.Y + 6 + row * (ch + 2);
         const irr::core::recti card(cx, cy, cx + cw, cy + ch);
 
         const bool unlocked = m_world->is_ability_unlocked(ab_id);
