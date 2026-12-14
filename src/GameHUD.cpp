@@ -1842,13 +1842,14 @@ void GameHUD::render_minimap(int sw, int) {
     make_button(make_rect(x0 + 68, zy, 120, 22), "Карта [" + key_short(m_keybinds.map_win) + "]", color_f(0.18f, 0.83f, 0.75f), [this]() {
         toggle_modal(HudModal::WorldMap);
     });
-    make_button(make_rect(x0 + 192, zy, 30, 22), "*", color_f(0.68f, 0.76f, 0.88f), [this]() {
-        toggle_modal(HudModal::Settings);
-    });
     if (m_world->has_navigation_target()) {
-        make_button(make_rect(x0 + 174, zy + 26, 48, 20), "Отмена X", color_f(0.90f, 0.32f, 0.24f),
+        make_button(make_rect(x0 + 192, zy, 30, 22), "X", color_f(0.90f, 0.32f, 0.24f),
                     [this]() { m_world->clear_navigation_target(); }, m_font_11, false,
                     color_f(0.16f, 0.07f, 0.08f, 0.96f));
+    } else {
+        make_button(make_rect(x0 + 192, zy, 30, 22), "*", color_f(0.68f, 0.76f, 0.88f), [this]() {
+            toggle_modal(HudModal::Settings);
+        });
     }
     m_blocking_rects.push_back(make_rect(x0, zy, panel_w, 24));
 
@@ -1935,7 +1936,6 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
                                                        cy + static_cast<int>(std::lround(m_world_map_pan.Y)));
             draw_map_line(player_screen, irr::core::position2di(nx, ny), color_f(0.20f, 0.96f, 0.72f, 0.96f));
             draw_circle_filled(nx, ny, 7, color_f(0.20f, 0.96f, 0.72f), &box);
-            draw_circle_outline(nx, ny, 10, color_f(0.96f, 0.94f, 0.62f), 20);
         } else {
             float dx = static_cast<float>(nx - cx), dy = static_cast<float>(ny - cy);
             const float len = std::hypot(dx, dy), max_len = static_cast<float>(radar_rad - 8);
@@ -2358,13 +2358,6 @@ void GameHUD::render_minion_command_panel(int sw, int sh) {
     const int y0 = sh - 127 - slot - 8;
     const char* labels[4] = {"ALL", "DEF", "FOLLOW", "ATK"};
     const char* glyphs[4] = {"A", "D", "F", "!"};
-    const char* titles[4] = {"Автоатака", "Защита хозяина", "Следование", "Приказ атаки"};
-    const char* hints[4] = {
-        "Миньоны автоматически атакуют ближайших врагов.",
-        "Миньоны атакуют только врагов, нападающих на вас.",
-        "Миньоны никого не атакуют и следуют за вами.",
-        "Отправить миньонов на выбранную цель."
-    };
     const irr::video::SColor accents[4] = {
         stance == 0 ? color_f(0.28f, 0.88f, 0.54f) : color_f(0.34f, 0.48f, 0.54f),
         stance == 1 ? color_f(0.28f, 0.82f, 0.98f) : color_f(0.34f, 0.48f, 0.54f),
@@ -2389,7 +2382,14 @@ void GameHUD::render_minion_command_panel(int sw, int sh) {
                 else m_world->command_minions_attack();
             },
             nullptr,
-            [this, i, titles, hints]() {
+            [this, i]() {
+                static const char* titles[4] = {"Автоатака", "Защита хозяина", "Следование", "Приказ атаки"};
+                static const char* hints[4] = {
+                    "Миньоны автоматически атакуют ближайших врагов.",
+                    "Миньоны атакуют только врагов, нападающих на вас.",
+                    "Миньоны никого не атакуют и следуют за вами.",
+                    "Отправить миньонов на выбранную цель."
+                };
                 m_tooltip = TooltipData{};
                 m_tooltip.visible = true;
                 m_tooltip.border_col = color_f(0.68f, 0.54f, 0.28f);
@@ -2429,6 +2429,10 @@ void GameHUD::render_quest_tracker(int sw, int sh) {
         draw_text(m_font_11, truncate_utf8_px(m_font_11, def->title, title_r.getWidth()),
                   title_r, aq.ready_to_turn_in ? color_f(0.42f, 0.98f, 0.56f) : color_f(0.98f, 0.90f, 0.68f),
                   false, true, true, &title_r);
+        m_click_zones.push_back(ClickZone{row, [this, i]() {
+            m_quest_log_index = i;
+            toggle_modal(HudModal::QuestLog);
+        }, nullptr, nullptr});
         make_button(make_rect(x + panel_w - 29, ry + 2, 20, 18), "X", color_f(0.78f, 0.24f, 0.22f),
                     [this, quest_id = aq.quest_id]() { m_world->abandon_quest(quest_id); }, m_font_11, false,
                     color_f(0.16f, 0.07f, 0.08f, 0.98f));
@@ -2446,10 +2450,6 @@ void GameHUD::render_quest_tracker(int sw, int sh) {
                           line_r, color_f(0.80f, 0.88f, 0.94f), false, true, true, &line_r);
             }
         }
-        m_click_zones.push_back(ClickZone{row, [this, i]() {
-            m_quest_log_index = i;
-            toggle_modal(HudModal::QuestLog);
-        }, nullptr, nullptr});
     }
 }
 
