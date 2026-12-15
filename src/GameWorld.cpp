@@ -2069,7 +2069,7 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
             m_action_lock_timer = 0.36f;
             play_player_clip("attack", 1.35f, true);
             const bool is_crit = (m_spell_crit_chance > 0.0f && randf01() < m_spell_crit_chance);
-            if (m_audio) m_audio->play_staff_hit(is_crit);
+            if (m_audio && !m_audio->play_custom_sound("necromancer.auto_attack")) m_audio->play_staff_hit(is_crit);
             const float staff_dmg = static_cast<float>(m_staff_attack_damage) * (is_crit ? m_crit_damage_mult : 1.0f);
             spawn_pulse_ring(tgt.pos, color_f(0.92f, 0.88f, 0.72f), 1.35f);
             damage_enemy(melee_idx, staff_dmg, 0, is_crit);
@@ -2088,7 +2088,7 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
                 m_staff_swing_cd = 1.25f / frenzy_mult;
                 m_action_lock_timer = 0.32f;
                 play_player_clip("attack", 1.25f, true);
-                if (m_audio) m_audio->play_bolt_shot();
+                if (m_audio && !m_audio->play_custom_sound("necromancer.auto_attack")) m_audio->play_bolt_shot();
                 const bool is_crit = (m_spell_crit_chance > 0.0f && randf01() < m_spell_crit_chance);
                 const float bolt_dmg = static_cast<float>(m_staff_attack_damage) * 0.75f * (is_crit ? m_crit_damage_mult : 1.0f);
                 const irr::core::vector3df sp = m_player_pos + irr::core::vector3df(0.0f, 1.35f, 0.0f);
@@ -2978,6 +2978,9 @@ void GameWorld::update_projectiles_and_vfx(float delta) {
         const float t = clampf(p.elapsed / std::max(0.01f, p.duration), 0.0f, 1.0f);
         const irr::core::vector3df cur = p.start_pos + (p.end_pos - p.start_pos) * t;
         if (p.node) p.node->setPosition(cur);
+        if (p.kind == 4 && m_audio && p.elapsed >= p.duration * 0.30f && p.elapsed - delta < p.duration * 0.30f) {
+            m_audio->play_custom_sound("skeleton_crossbow.arrow");
+        }
         if (t >= 1.0f) {
             if (p.node) p.node->remove();
             if (p.kind == 0) {
@@ -3557,7 +3560,7 @@ void GameWorld::damage_minion(int minion_idx, float amount, int attacker_enemy_i
     u.hp = std::max(0.0f, u.hp - applied);
     spawn_floating_damage(u.pos + irr::core::vector3df(0.0f, 1.55f, 0.0f), applied, color_f(0.98f, 0.22f, 0.22f), false);
     if (u.unit_type == "tank" && attacker_enemy_idx >= 0 && attacker_enemy_idx < static_cast<int>(m_enemies.size())) {
-        if (m_audio) m_audio->play_custom_sound("skeleton_tank.shield");
+        if (m_audio && !m_audio->play_custom_sound("skeleton_tank.shield")) m_audio->play_minion_hit(false);
         // Armored tank reflects 15% melee damage back onto its attacker.
         damage_enemy(attacker_enemy_idx, applied * 0.15f, 1, false);
     }
