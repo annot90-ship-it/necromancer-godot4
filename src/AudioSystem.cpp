@@ -199,7 +199,12 @@ bool AudioSystem::play_custom_sound(const std::string& event_id) {
         alias_name = alias_it->second;
     }
     const std::wstring alias(alias_name.begin(), alias_name.end());
+    const std::wstring stop = L"stop " + alias;
+    const std::wstring volume = L"setaudio " + alias + L" volume to " +
+        std::to_wstring(static_cast<int>(std::lround(m_sfx_volume.load() * 1000.0f)));
     const std::wstring play = L"play " + alias + L" from 0";
+    mciSendStringW(stop.c_str(), nullptr, 0, nullptr);
+    mciSendStringW(volume.c_str(), nullptr, 0, nullptr);
     return mciSendStringW(play.c_str(), nullptr, 0, nullptr) == 0;
 #else
     return false;
@@ -815,6 +820,11 @@ void AudioSystem::play_fishing_bite() {
         ping.env_decay = 2.0f;
         push_voice(ping);
     }
+}
+
+void AudioSystem::play_fishing_hook() {
+    if (play_custom_sound("fishing.hook")) return;
+    play_tone(520.0f, 190.0f, 0.12f, 0.16f);
 }
 
 void AudioSystem::play_fishing_reel() {
