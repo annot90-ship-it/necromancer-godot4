@@ -227,7 +227,8 @@ enum class FishingPhase {
 enum class MinionCommandMode {
     FocusTarget = 0,
     AutoAggro = 1,
-    DefendNecromancer = 2
+    DefendNecromancer = 2,
+    FollowOnly = 3
 };
 
 struct ActiveQuestState {
@@ -703,6 +704,7 @@ private:
     irr::core::vector3df m_raft_pos{0, 0, 0};
     float m_raft_yaw = 0.0f;
     float m_raft_wake_timer = 0.0f;
+    float m_raft_audio_timer = 0.0f;
 
     FishingPhase m_fishing_phase = FishingPhase::Idle;
     bool m_auto_fishing_enabled = false;
