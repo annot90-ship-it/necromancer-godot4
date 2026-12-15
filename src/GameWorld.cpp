@@ -1545,11 +1545,15 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
             e.hit_flash_timer = std::max(0.0f, e.hit_flash_timer - delta);
             e.attack_anim_timer = std::max(0.0f, e.attack_anim_timer - delta);
             e.player_aggro_timer = std::max(0.0f, e.player_aggro_timer - delta);
+            e.player_threat_memory_timer = std::max(0.0f, e.player_threat_memory_timer - delta);
             e.ai_timer -= delta;
 
             const float base_aggro_r = e.is_boss ? 18.0f : (e.is_miniboss ? 15.0f : 12.5f);
             if (e.ai_timer <= 0.0f) {
                 e.ai_timer = 0.22f;
+                if (e.cached_target_kind == 1) {
+                    e.player_threat_memory_timer = std::max(e.player_threat_memory_timer, 8.0f);
+                }
                 if (e.cached_target_kind == 2) {
                     // Keep mobs engaged against the Necromancer even if their skeleton target falls.
                     e.player_aggro_timer = std::max(e.player_aggro_timer, 10.0f);
@@ -2451,7 +2455,8 @@ void GameWorld::update_minions(float delta) {
         if (m_minion_command_mode == MinionCommandMode::DefendNecromancer) {
             if (u.cached_target_idx >= 0) {
                 const EnemyUnit& current = m_enemies[static_cast<size_t>(u.cached_target_idx)];
-                if (current.dead || current.is_culled || current.cached_target_kind != 1 ||
+                if (current.dead || current.is_culled ||
+                    (current.cached_target_kind != 1 && current.player_threat_memory_timer <= 0.0f) ||
                     current.pos.getDistanceFromSQ(m_player_pos) > combat_leash_sq) {
                     u.cached_target_idx = -1;
                 }
@@ -2463,7 +2468,8 @@ void GameWorld::update_minions(float delta) {
                 for (int enemy_idx : m_active_enemy_indices) {
                     if (enemy_idx < 0 || enemy_idx >= static_cast<int>(m_enemies.size())) continue;
                     const EnemyUnit& enemy = m_enemies[static_cast<size_t>(enemy_idx)];
-                    if (enemy.dead || enemy.is_culled || enemy.cached_target_kind != 1) continue;
+                    if (enemy.dead || enemy.is_culled ||
+                        (enemy.cached_target_kind != 1 && enemy.player_threat_memory_timer <= 0.0f)) continue;
                     if (enemy.pos.getDistanceFromSQ(m_player_pos) > combat_leash_sq) continue;
                     const float dist_sq = enemy.pos.getDistanceFromSQ(u.pos);
                     if (dist_sq < best_dist_sq) {
@@ -2850,6 +2856,7 @@ void GameWorld::update_enemies_and_culling(float delta) {
                     e.curse_weaken = 0.0f;
                     e.root_timer = 0.0f;
                     e.player_aggro_timer = 0.0f;
+                    e.player_threat_memory_timer = 0.0f;
                     e.cached_target_kind = 0;
                     e.pos = e.home_pos;
                     e.patrol_anchor = e.home_pos;
@@ -5280,6 +5287,21 @@ bool GameWorld::turn_in_quest(const std::string& quest_id) {
                       def->title.c_str(), def->reward_xp, def->reward_gold);
         push_toast(tbuf);
         push_log(std::string("[Квест] Выполнен: ") + def->title, "loot");
+        refresh_minimap_blips();
+        return true;
+    }
+    return false;
+}
+
+bool GameWorld::cancel_quest(const std::string& quest_id) {
+    for (size_t i = 0; i < m_active_quests.size(); ++i) {
+        if (m_active_quests[i].quest_id != quest_id) continue;
+        const QuestDef* def = find_quest_def(quest_id);
+        const std::string title = def ? def->title : quest_id;
+        m_active_quests.erase(m_active_quests.begin() + static_cast<std::ptrdiff_t>(i));
+        if (m_audio) m_audio->play_ui_click();
+        push_toast("Квест отменён: " + title);
+        push_log("[Квест] Отменён: " + title, "system");
         refresh_minimap_blips();
         return true;
     }
