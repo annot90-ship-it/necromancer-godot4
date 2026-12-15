@@ -1947,7 +1947,7 @@ void GameHUD::render_minion_command_panel(int sw, int sh) {
         const char* icon;
         irr::video::SColor accent;
     };
-    const ModeButton buttons[3] = {
+    const ModeButton buttons[4] = {
         {MinionCommandMode::AutoAggro, "АВТО", "Автобой",
          "Каждый миньон самостоятельно выбирает ближайшего противника и атакует его.",
          "auto_attack", color_f(0.24f, 0.88f, 0.62f)},
@@ -1956,16 +1956,15 @@ void GameHUD::render_minion_command_panel(int sw, int sh) {
          "bone_shield", color_f(0.28f, 0.72f, 0.98f)},
         {MinionCommandMode::FocusTarget, "ЦЕЛЬ", "Бой по выбранной цели",
          "Выберите противника ЛКМ. Все миньоны сосредоточат атаку на выбранной цели.",
-         "attack_target", color_f(0.96f, 0.34f, 0.28f)}
+         "attack_target", color_f(0.96f, 0.34f, 0.28f)},
+        {MinionCommandMode::FollowOnly, "ПАССИВ", "Бездействие",
+         "Миньоны прекращают атаки, не выбирают врагов и только следуют за некромантом.",
+         "follow", color_f(0.70f, 0.76f, 0.86f)}
     };
 
     for (int i = 0; i < 4; ++i) {
         const int bx = x + i * (cell_w + gap);
         const irr::core::recti cell(bx, y, bx + cell_w, y + cell_h);
-        if (i == 3) {
-            draw_panel(cell, color_f(0.035f, 0.045f, 0.070f, 0.78f), color_f(0.22f, 0.26f, 0.34f), 1);
-            continue;
-        }
         const ModeButton& b = buttons[i];
         const bool active = (active_mode == b.mode);
         const bool hovered = pt_in_rect(m_mouse_x, m_mouse_y, cell);
@@ -4002,10 +4001,10 @@ void GameHUD::render_modal_settings(int sw, int sh) {
     make_button(make_rect(x0 + w - 134, y0 + 12, 118, 30), "Закрыть [Esc]", color_f(0.94f, 0.27f, 0.27f),
                 [this]() { m_rebinding_action.clear(); m_modal = HudModal::None; });
 
-    const char* tabs[5] = {"Графика", "Звук", "Клавиши", "3D модели", "Админ"};
-    for (int t = 0; t < 5; ++t) {
+    const char* tabs[6] = {"Графика", "Звук", "Клавиши", "3D модели", "Админ", "Админ звук"};
+    for (int t = 0; t < 6; ++t) {
         const bool sel = (m_settings_tab == t);
-        make_button(make_rect(x0 + 16 + t * 150, y0 + 50, 144, 30), tabs[t],
+        make_button(make_rect(x0 + 16 + t * 124, y0 + 50, 120, 30), tabs[t],
                     sel ? color_f(0.86f, 0.68f, 0.26f) : color_f(0.36f, 0.42f, 0.50f),
                     [this, t]() { m_settings_tab = t; }, m_font_11, false,
                     sel ? color_f(0.16f, 0.14f, 0.08f, 0.98f) : color_f(0.08f, 0.10f, 0.15f, 0.94f));
@@ -4285,6 +4284,92 @@ void GameHUD::render_modal_settings(int sw, int sh) {
                         }
                     }, m_font_11);
 #endif
+    } else if (m_settings_tab == 5) {
+        struct SoundEntry { std::string id; std::string label; };
+        std::vector<SoundEntry> entries = {
+            {"necromancer.skull_cast", "Некромант · Выстрел черепа"},
+            {"necromancer.skull_impact", "Некромант · Попадание черепа"},
+            {"necromancer.bone_blast", "Некромант · Взрыв"},
+            {"necromancer.auto_attack", "Некромант · Автобой"},
+            {"skeleton_minion.melee", "Скелет-миньон · Удар оружием"},
+            {"skeleton_tank.melee", "Скелет-танк · Удар оружием"},
+            {"skeleton_tank.shield", "Скелет-танк · Удар щитом"},
+            {"skeleton_crossbow.shot", "Арбалетчик · Выстрел арбалета"},
+            {"skeleton_crossbow.arrow", "Арбалетчик · Полёт стрелы"},
+            {"skeleton_mage.cast", "Скелет-маг · Магический выстрел"},
+            {"mob.all.melee", "Все мобы · Ближний бой (общий)"},
+            {"mob.all.ranged", "Все мобы · Дальний бой (общий)"},
+            {"fishing.cast", "Рыбалка · Заброс"},
+            {"fishing.bite", "Рыбалка · Поклёвка"},
+            {"fishing.reel", "Рыбалка · Подсечка / вытягивание"},
+            {"fishing.catch", "Рыбалка · Улов"},
+            {"raft.move", "Плот · Движение по воде"}
+        };
+        const std::vector<std::pair<std::string, std::string>> mobs = {
+            {"bunny", "Кролик"}, {"frog", "Лягушка"}, {"birb", "Птица"},
+            {"mushroom_king", "Король грибов"}, {"cactoro", "Какторо"}, {"tribal", "Племенной воин"},
+            {"dino", "Динозавр"}, {"monkroose", "Монкруз"}, {"orc", "Орк"},
+            {"orc_skull", "Орк-череп"}, {"yeti", "Йети"}, {"blue_demon", "Синий демон"},
+            {"ninja", "Ниндзя"}, {"alien", "Пришелец"}, {"demon", "Демон"}, {"fish", "Рыба-хищник"}
+        };
+        for (const auto& mob : mobs) {
+            entries.push_back({"mob." + mob.first + ".melee", mob.second + " · Ближняя атака"});
+            entries.push_back({"mob." + mob.first + ".ranged", mob.second + " · Дальняя атака"});
+        }
+
+        m_admin_sound_index = clamp_i(m_admin_sound_index, 0, static_cast<int>(entries.size()) - 1);
+        const int list_x = body.UpperLeftCorner.X + 10;
+        const int list_y = body.UpperLeftCorner.Y + 8;
+        const int row_h = 34;
+        const int visible_rows = 10;
+        m_admin_sound_scroll_row = clamp_i(m_admin_sound_scroll_row, 0, std::max(0, static_cast<int>(entries.size()) - visible_rows));
+        if (m_admin_sound_index < m_admin_sound_scroll_row) m_admin_sound_scroll_row = m_admin_sound_index;
+        if (m_admin_sound_index >= m_admin_sound_scroll_row + visible_rows) m_admin_sound_scroll_row = m_admin_sound_index - visible_rows + 1;
+        m_admin_sound_list_rect = make_rect(list_x, list_y, 354, visible_rows * row_h);
+        draw_panel(m_admin_sound_list_rect, color_f(0.025f, 0.04f, 0.07f, 0.98f), color_f(0.42f, 0.50f, 0.62f), 1);
+        for (int row = 0; row < visible_rows; ++row) {
+            const int idx = m_admin_sound_scroll_row + row;
+            if (idx >= static_cast<int>(entries.size())) break;
+            const irr::core::recti rr(list_x + 3, list_y + row * row_h + 2, list_x + 351, list_y + (row + 1) * row_h - 1);
+            const bool selected = idx == m_admin_sound_index;
+            if (selected) draw_panel(rr, color_f(0.16f, 0.30f, 0.42f), color_f(0.22f, 0.74f, 0.97f), 1);
+            draw_text(m_font_11, truncate_utf8_px(m_font_11, entries[static_cast<size_t>(idx)].label, rr.getWidth() - 10),
+                      make_rect(rr.UpperLeftCorner.X + 5, rr.UpperLeftCorner.Y, rr.getWidth() - 10, rr.getHeight()),
+                      selected ? color_f(0.99f, 0.90f, 0.56f) : color_f(0.82f, 0.88f, 0.94f), false, true);
+            m_click_zones.push_back(ClickZone{rr, [this, idx]() { m_admin_sound_index = idx; }, nullptr, nullptr});
+        }
+
+        const auto& selected = entries[static_cast<size_t>(m_admin_sound_index)];
+        const int control_x = list_x + 368;
+        const int control_w = body.LowerRightCorner.X - control_x - 10;
+        draw_text(m_font_14, selected.label, make_rect(control_x, list_y + 8, control_w, 38), color_f(0.96f, 0.86f, 0.48f));
+        const std::string path = m_audio ? m_audio->get_custom_sound_path(selected.id) : std::string();
+        draw_text(m_font_11, path.empty() ? "Пользовательский звук не выбран" : truncate_utf8_px(m_font_11, path, control_w),
+                  make_rect(control_x, list_y + 52, control_w, 38), color_f(0.72f, 0.82f, 0.92f));
+#ifdef _WIN32
+        make_button(make_rect(control_x, list_y + 102, 170, 32), "Выбрать WAV-файл…", color_f(0.22f, 0.74f, 0.97f),
+                    [this, id = selected.id]() {
+                        wchar_t file_name[MAX_PATH] = {};
+                        OPENFILENAMEW ofn{};
+                        ofn.lStructSize = sizeof(ofn);
+                        ofn.hwndOwner = GetForegroundWindow();
+                        ofn.lpstrFilter = L"Звуковые файлы WAV (*.wav)\0*.wav\0Все файлы (*.*)\0*.*\0";
+                        ofn.lpstrFile = file_name;
+                        ofn.nMaxFile = MAX_PATH;
+                        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+                        if (GetOpenFileNameW(&ofn)) {
+                            char path_buf[MAX_PATH * 4] = {};
+                            WideCharToMultiByte(CP_UTF8, 0, file_name, -1, path_buf, static_cast<int>(sizeof(path_buf)), nullptr, nullptr);
+                            if (m_audio) m_audio->set_custom_sound(id, path_buf);
+                        }
+                    }, m_font_11);
+#endif
+        make_button(make_rect(control_x + 178, list_y + 102, 126, 32), "Сбросить", color_f(0.78f, 0.38f, 0.30f),
+                    [this, id = selected.id]() { if (m_audio) m_audio->set_custom_sound(id, std::string()); }, m_font_11);
+        draw_text(m_font_11, "Поддерживаются WAV-файлы. Пути сохраняются в custom_sounds.ini.",
+                  make_rect(control_x, list_y + 150, control_w, 34), color_f(0.70f, 0.78f, 0.88f));
+        draw_text(m_font_11, "Для мобов индивидуальная настройка имеет приоритет над общей настройкой ближнего / дальнего боя.",
+                  make_rect(control_x, list_y + 188, control_w, 54), color_f(0.70f, 0.78f, 0.88f));
     } else {
         const int bx = body.UpperLeftCorner.X + 12;
         const int by = body.UpperLeftCorner.Y;
@@ -4588,6 +4673,9 @@ bool GameHUD::OnEvent(const irr::SEvent& event) {
                 const int count = std::max(1, m_model_entry_count);
                 m_model_scroll_row = clamp_i(m_model_scroll_row + (m.Wheel < 0.0f ? 1 : -1), 0, std::max(0, count - 10));
                 m_model_setting_index = clamp_i(m_model_setting_index + (m.Wheel < 0.0f ? 1 : -1), 0, count - 1);
+            } else if (m_modal == HudModal::Settings && m_settings_tab == 5 && pt_in_rect(m_mouse_x, m_mouse_y, m_admin_sound_list_rect)) {
+                m_admin_sound_scroll_row = std::max(0, m_admin_sound_scroll_row + (m.Wheel < 0.0f ? 1 : -1));
+                m_admin_sound_index = clamp_i(m_admin_sound_scroll_row, 0, 48);
             } else if (m_world && !is_ui_blocking_world()) {
                 m_world->on_mouse_wheel(m.Wheel);
             }
