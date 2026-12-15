@@ -27,7 +27,7 @@ constexpr int AUDIO_SAMPLE_RATE = 22050;
 constexpr int AUDIO_BUF_FRAMES = 1024;
 constexpr int AUDIO_NUM_BUFS = 4;
 
-std::wstring utf8_to_wide(const std::string& value) {
+std::wstring custom_sound_path_to_wide(const std::string& value) {
 #ifdef _WIN32
     if (value.empty()) return {};
     const int count = MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, nullptr, 0);
@@ -191,7 +191,7 @@ bool AudioSystem::play_custom_sound(const std::string& event_id) {
     if (alias_it == m_custom_sound_aliases.end()) {
         alias_name = "necro_custom_" + std::to_string(m_next_custom_sound_alias++);
         const std::wstring alias(alias_name.begin(), alias_name.end());
-        const std::wstring path = utf8_to_wide(it->second);
+        const std::wstring path = custom_sound_path_to_wide(it->second);
         const std::wstring open = L"open \"" + path + L"\" type waveaudio alias " + alias;
         if (mciSendStringW(open.c_str(), nullptr, 0, nullptr) != 0) return false;
         m_custom_sound_aliases[event_id] = alias_name;
