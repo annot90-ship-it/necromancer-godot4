@@ -3104,7 +3104,7 @@ void GameHUD::render_modal_quest_log(int sw, int sh) {
         const irr::core::recti info_r(left_p.UpperLeftCorner.X + 8, left_p.LowerRightCorner.Y - 56, left_p.LowerRightCorner.X - 8, left_p.LowerRightCorner.Y - 8);
         draw_panel(info_r, color_f(0.06f, 0.09f, 0.14f, 0.95f), color_f(0.28f, 0.68f, 0.64f), 1);
         char avb[96];
-        std::snprintf(avb, sizeof(avb), "Доступно у NPC (ур. %d): %zu", m_world->get_level(), avail.size());
+        snprintf(avb, sizeof(avb), "Доступно у NPC (ур. %d): %zu", m_world->get_level(), avail.size());
         draw_text(m_font_11, avb, make_rect(info_r.UpperLeftCorner.X + 8, info_r.UpperLeftCorner.Y + 6, info_r.getWidth() - 16, 18), color_f(0.36f, 0.94f, 0.88f));
         draw_text(m_font_11, "Святилище: рядом с Моргрейном", make_rect(info_r.UpperLeftCorner.X + 8, info_r.UpperLeftCorner.Y + 25, info_r.getWidth() - 16, 18), color_f(0.84f, 0.86f, 0.92f));
     }
@@ -3145,7 +3145,7 @@ void GameHUD::render_modal_quest_log(int sw, int sh) {
                 const int cur = (oi < aq.progress.size()) ? aq.progress[oi] : 0;
                 const bool done = cur >= obj.required_count;
                 char obuf[160];
-                std::snprintf(obuf, sizeof(obuf), "%s%s: %d / %d", done ? "[V] " : "• ", obj.label.c_str(), cur, obj.required_count);
+                snprintf(obuf, sizeof(obuf), "%s%s: %d / %d", done ? "[V] " : "• ", obj.label.c_str(), cur, obj.required_count);
                 const float frac = static_cast<float>(cur) / static_cast<float>(std::max(1, obj.required_count));
                 draw_bar(make_rect(rx, ry, rw, 22), frac,
                          done ? color_f(0.22f, 0.80f, 0.42f) : color_f(0.20f, 0.62f, 0.88f),
@@ -3173,7 +3173,7 @@ void GameHUD::render_modal_quest_log(int sw, int sh) {
                     nav_dist_line = "Вы уже рядом с Хранителем! Закройте папку и нажмите на него ЛКМ.";
                 } else {
                     char nb[160];
-                    std::snprintf(nb, sizeof(nb), "Направление: %s · ~%d м от вас", compass_bearing_ru(dx, dz).c_str(), static_cast<int>(std::lround(d)));
+                    snprintf(nb, sizeof(nb), "Направление: %s · ~%d м от вас", compass_bearing_ru(dx, dz).c_str(), static_cast<int>(std::lround(d)));
                     nav_dist_line = nb;
                 }
             } else {
@@ -3197,13 +3197,13 @@ void GameHUD::render_modal_quest_log(int sw, int sh) {
                 nav_title = "Ориентир: " + zone_nav_name(def->target_zone);
                 if (pr >= min_r && pr <= max_r + 3.0f) {
                     char nb[160];
-                    std::snprintf(nb, sizeof(nb), "Вы в нужной зоне (радиус %d м из %d–%d м). Ищите цели вокруг!",
+                    snprintf(nb, sizeof(nb), "Вы в нужной зоне (радиус %d м из %d–%d м). Ищите цели вокруг!",
                                   static_cast<int>(std::lround(pr)), static_cast<int>(std::lround(min_r)), static_cast<int>(std::lround(max_r)));
                     nav_dist_line = nb;
                 } else {
                     const float dist_to_edge = (pr < min_r) ? (min_r - pr) : (pr - max_r);
                     char nb[160];
-                    std::snprintf(nb, sizeof(nb), "Двигайтесь %s (%s от центра) · ~%d м до границы зоны",
+                    snprintf(nb, sizeof(nb), "Двигайтесь %s (%s от центра) · ~%d м до границы зоны",
                                   (pr < min_r) ? "от центра острова" : "ближе к центру",
                                   compass_bearing_ru(dx, dz).c_str(),
                                   static_cast<int>(std::lround(dist_to_edge)));
@@ -3258,7 +3258,7 @@ void GameHUD::render_modal_quest_log(int sw, int sh) {
         draw_text(m_font_18, "Поручения Святилища", make_rect(rx, ry, rw, 28), color_f(0.98f, 0.86f, 0.44f));
         ry += 38;
         char nb[256];
-        std::snprintf(nb, sizeof(nb),
+        snprintf(nb, sizeof(nb),
                       "Хранитель Заветов ждёт вас в Святилище рядом с Интендантом Моргрейном.\n\nНаправление до Святилища: %s (~%d м от вас).\nПодойдите вплотную к нему и нажмите ЛКМ, чтобы выбрать квест вашего уровня!",
                       compass_bearing_ru(dx, dz).c_str(), static_cast<int>(std::lround(d)));
         draw_text(m_font_14, nb, make_rect(rx, ry, rw, 160), color_f(0.88f, 0.92f, 0.96f));
@@ -3366,9 +3366,9 @@ void GameHUD::render_modal_quest_giver(int sw, int sh) {
         const int cur = (oi < sel_e.progress.size()) ? sel_e.progress[oi] : 0;
         char obuf[160];
         if (sel_e.mode == 1) {
-            std::snprintf(obuf, sizeof(obuf), "• %s: %d", obj.label.c_str(), obj.required_count);
+            snprintf(obuf, sizeof(obuf), "• %s: %d", obj.label.c_str(), obj.required_count);
         } else {
-            std::snprintf(obuf, sizeof(obuf), "• %s: %d / %d", obj.label.c_str(), cur, obj.required_count);
+            snprintf(obuf, sizeof(obuf), "• %s: %d / %d", obj.label.c_str(), cur, obj.required_count);
         }
         draw_text(m_font_11, obuf, make_rect(rx + 6, ry, rw - 12, 20),
                   (cur >= obj.required_count) ? color_f(0.42f, 0.98f, 0.56f) : color_f(0.88f, 0.92f, 0.96f));
