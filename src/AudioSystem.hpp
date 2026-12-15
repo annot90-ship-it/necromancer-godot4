@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace necro {
@@ -32,6 +33,9 @@ public:
     void set_muted(bool muted);
     bool choose_music_file();
     const std::string& get_music_file_name() const { return m_music_file_name; }
+    void set_custom_sound(const std::string& event_id, const std::string& path);
+    std::string get_custom_sound_path(const std::string& event_id) const;
+    bool play_custom_sound(const std::string& event_id);
 
     float get_music_volume() const { return m_music_volume.load(); }
     float get_sfx_volume() const { return m_sfx_volume.load(); }
@@ -60,7 +64,9 @@ public:
     void play_fishing_cast();
     void play_water_splash();
     void play_fishing_bite();
+    void play_fishing_reel();
     void play_fishing_catch();
+    void play_raft_move();
 
 private:
     struct SfxVoice {
@@ -90,6 +96,9 @@ private:
     std::atomic<bool> m_muted{false};
 
     std::string m_music_file_name = "Файл не выбран";
+    std::unordered_map<std::string, std::string> m_custom_sounds;
+    std::unordered_map<std::string, std::string> m_custom_sound_aliases;
+    int m_next_custom_sound_alias = 0;
 
     std::mutex m_sfx_mutex;
     std::vector<SfxVoice> m_active_sfx;
