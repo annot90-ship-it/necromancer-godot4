@@ -2049,12 +2049,9 @@ void GameHUD::render_quest_tracker(int sw, int sh) {
         draw_text(m_font_11, truncate_utf8_px(m_font_11, progress_line, 196),
                   make_rect(row.UpperLeftCorner.X + 6, row.UpperLeftCorner.Y + 25, 196, 16),
                   aq.ready_to_turn_in ? color_f(0.48f, 0.96f, 0.58f) : color_f(0.68f, 0.84f, 0.94f));
-        const irr::core::recti cancel_r(row.LowerRightCorner.X - 22, row.UpperLeftCorner.Y + 2,
-                                        row.LowerRightCorner.X - 4, row.UpperLeftCorner.Y + 20);
-        make_button(cancel_r, "X", color_f(0.94f, 0.30f, 0.28f),
-                    [this, quest_id = aq.quest_id]() { if (m_world) m_world->cancel_quest(quest_id); });
         m_click_zones.push_back(ClickZone{
-            row, [this]() { if (m_world) m_modal = HudModal::QuestLog; }, nullptr,
+            make_rect(row.UpperLeftCorner.X, row.UpperLeftCorner.Y, row.getWidth() - 26, row.getHeight()),
+            [this]() { if (m_world) m_modal = HudModal::QuestLog; }, nullptr,
             [this, title = def->title, progress_line]() {
                 m_tooltip = TooltipData{};
                 m_tooltip.visible = true;
@@ -2063,6 +2060,10 @@ void GameHUD::render_quest_tracker(int sw, int sh) {
                 m_tooltip.hint = "ЛКМ — открыть журнал заданий. Кнопка X — отменить задание.";
             }
         });
+        const irr::core::recti cancel_r(row.LowerRightCorner.X - 22, row.UpperLeftCorner.Y + 2,
+                                        row.LowerRightCorner.X - 4, row.UpperLeftCorner.Y + 20);
+        make_button(cancel_r, "X", color_f(0.94f, 0.30f, 0.28f),
+                    [this, quest_id = aq.quest_id]() { if (m_world) m_world->cancel_quest(quest_id); });
     }
     if (static_cast<int>(active.size()) > visible_count) {
         draw_text(m_font_11, "+" + std::to_string(active.size() - visible_count) + " ещё · открыть журнал [L]",
