@@ -1573,16 +1573,18 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
                         best_kind = 1;
                     }
                 }
-                for (int m_i = 0; m_i < static_cast<int>(m_minions.size()); ++m_i) {
-                    const MinionUnit& u = m_minions[static_cast<size_t>(m_i)];
-                    if (u.pos.X * u.pos.X + u.pos.Z * u.pos.Z <= SAFE_ZONE_RADIUS * SAFE_ZONE_RADIUS) continue;
-                    float d_sq = u.pos.getDistanceFromSQ(e.pos);
-                    // Tanks generate stronger threat and pull aggro from nearby enemies.
-                    if (u.unit_type == "tank") d_sq *= 0.55f;
-                    if (d_sq < best_d_sq) {
-                        best_d_sq = d_sq;
-                        best_kind = 2;
-                        best_minion = m_i;
+                if (!m_on_raft) {
+                    for (int m_i = 0; m_i < static_cast<int>(m_minions.size()); ++m_i) {
+                        const MinionUnit& u = m_minions[static_cast<size_t>(m_i)];
+                        if (u.pos.X * u.pos.X + u.pos.Z * u.pos.Z <= SAFE_ZONE_RADIUS * SAFE_ZONE_RADIUS) continue;
+                        float d_sq = u.pos.getDistanceFromSQ(e.pos);
+                        // Tanks generate stronger threat and pull aggro from nearby enemies.
+                        if (u.unit_type == "tank") d_sq *= 0.55f;
+                        if (d_sq < best_d_sq) {
+                            best_d_sq = d_sq;
+                            best_kind = 2;
+                            best_minion = m_i;
+                        }
                     }
                 }
                 e.cached_target_kind = best_kind;
@@ -1838,6 +1840,7 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
         if (jump_held) {
             m_on_raft = false;
             if (m_raft_node) m_raft_node->setVisible(false);
+            set_minions_raft_state(false);
             m_player_vel.Y = JUMP_VELOCITY * 0.9f;
             m_on_floor = false;
             cancel_fishing(false);
@@ -1942,6 +1945,7 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
         if (next_water_y < -500.0f || next_water_depth < 0.06f) {
             m_on_raft = false;
             if (m_raft_node) m_raft_node->setVisible(false);
+            set_minions_raft_state(false);
             m_player_pos.Y = next_ground_y;
             m_player_vel.Y = 0.0f;
             m_on_floor = true;
@@ -1992,6 +1996,10 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
     m_landing_squash = std::max(0.0f, m_landing_squash - delta);
 
     if (m_fishing_phase != FishingPhase::Idle && (horiz_spd > 0.35f || airborne_now || m_is_swimming || m_portal_cast_remaining > 0.0f)) {
+        if (m_auto_fishing_enabled) {
+            m_auto_fishing_enabled = false;
+            m_auto_fishing_restart_timer = 0.0f;
+        }
         cancel_fishing(true);
     }
 
@@ -2363,6 +2371,7 @@ void GameWorld::command_minions_attack() {
         return;
     }
     m_forced_target_enemy_idx = m_selected_enemy_idx;
+    m_minion_command_mode = MinionCommandMode::FocusTarget;
     for (auto& u : m_minions) {
         u.cached_target_idx = m_forced_target_enemy_idx;
         u.ai_timer = 0.0f;
@@ -2371,7 +2380,36 @@ void GameWorld::command_minions_attack() {
     push_toast("Миньоны атакуют: " + tgt.enemy_name);
 }
 
+void GameWorld::set_minion_command_mode(MinionCommandMode mode) {
+    if (mode == MinionCommandMode::FocusTarget) {
+        command_minions_attack();
+        return;
+    }
+    if (m_dead) return;
+
+    m_minion_command_mode = mode;
+    m_forced_target_enemy_idx = -1;
+    for (auto& u : m_minions) {
+        u.cached_target_idx = -1;
+        u.ai_timer = 0.0f;
+        u.pending_target_idx = -1;
+        u.windup_timer = 0.0f;
+    }
+    if (m_audio) m_audio->play_ui_click();
+
+    if (mode == MinionCommandMode::AutoAggro) {
+        push_toast(m_minions.empty()
+            ? "Режим миньонов: Автоагрессия (призовите отряд)"
+            : "Режим миньонов: Автоагрессия — каждый атакует ближайшего врага");
+    } else {
+        push_toast(m_minions.empty()
+            ? "Режим миньонов: Защита некроманта (призовите отряд)"
+            : "Режим миньонов: Защита — атакуют только врагов, нацеленных на вас");
+    }
+}
+
 void GameWorld::update_minions(float delta) {
+    if (m_on_raft) return;
     const float p_yaw = m_model_yaw;
     const float pr_sq = m_player_pos.X * m_player_pos.X + m_player_pos.Z * m_player_pos.Z;
     const bool in_safe = (pr_sq <= SAFE_ZONE_RADIUS * SAFE_ZONE_RADIUS);
@@ -2382,6 +2420,7 @@ void GameWorld::update_minions(float delta) {
             m_enemies[static_cast<size_t>(m_forced_target_enemy_idx)].is_culled ||
             m_enemies[static_cast<size_t>(m_forced_target_enemy_idx)].pos.getDistanceFromSQ(m_player_pos) > 52.0f * 52.0f) {
             m_forced_target_enemy_idx = -1;
+            m_minion_command_mode = MinionCommandMode::AutoAggro;
         }
     }
 
@@ -2409,7 +2448,32 @@ void GameWorld::update_minions(float delta) {
         u.clip_hold_timer = std::max(0.0f, u.clip_hold_timer - delta);
         u.ai_timer -= delta;
 
-        if (m_forced_target_enemy_idx >= 0) {
+        if (m_minion_command_mode == MinionCommandMode::DefendNecromancer) {
+            if (u.cached_target_idx >= 0) {
+                const EnemyUnit& current = m_enemies[static_cast<size_t>(u.cached_target_idx)];
+                if (current.dead || current.is_culled || current.cached_target_kind != 1 ||
+                    current.pos.getDistanceFromSQ(m_player_pos) > combat_leash_sq) {
+                    u.cached_target_idx = -1;
+                }
+            }
+            if (!in_safe && u.cached_target_idx < 0 && u.ai_timer <= 0.0f) {
+                u.ai_timer = 0.22f;
+                int best_enemy = -1;
+                float best_dist_sq = combat_leash_sq;
+                for (int enemy_idx : m_active_enemy_indices) {
+                    if (enemy_idx < 0 || enemy_idx >= static_cast<int>(m_enemies.size())) continue;
+                    const EnemyUnit& enemy = m_enemies[static_cast<size_t>(enemy_idx)];
+                    if (enemy.dead || enemy.is_culled || enemy.cached_target_kind != 1) continue;
+                    if (enemy.pos.getDistanceFromSQ(m_player_pos) > combat_leash_sq) continue;
+                    const float dist_sq = enemy.pos.getDistanceFromSQ(u.pos);
+                    if (dist_sq < best_dist_sq) {
+                        best_dist_sq = dist_sq;
+                        best_enemy = enemy_idx;
+                    }
+                }
+                u.cached_target_idx = best_enemy;
+            }
+        } else if (m_forced_target_enemy_idx >= 0) {
             u.cached_target_idx = m_forced_target_enemy_idx;
         } else if (in_safe) {
             u.cached_target_idx = -1;
@@ -3385,7 +3449,7 @@ bool GameWorld::is_ability_unlocked(const std::string& id) const {
     if (id == "summon_tank") return compute_squad_caps().tank > 0;
     if (id == "summon_mage") return compute_squad_caps().mage > 0;
     if (id == "summon_crossbow") return compute_squad_caps().crossbow > 0;
-    if (id == "fishing_rod") return m_learned_fishing;
+    if (id == "fishing_rod" || id == "auto_fishing") return m_learned_fishing;
     if (id == "summon_raft") return m_learned_raft;
     return true;
 }
@@ -3439,6 +3503,7 @@ void GameWorld::damage_player(float amount, int attacker_enemy_idx) {
         cancel_fishing(false);
         m_on_raft = false;
         if (m_raft_node) m_raft_node->setVisible(false);
+        set_minions_raft_state(false);
         m_dead = true;
         m_respawn_timer = 2.5f;
         play_player_clip("death", 1.0f, true);
@@ -3561,7 +3626,28 @@ void GameWorld::award_xp(int amount) {
 }
 
 void GameWorld::trigger_ability(const std::string& ability_id) {
+    if (ability_id == "auto_fishing") {
+        if (!m_learned_fishing) {
+            push_toast("Изучите умение «Рыбалка» у Старого Рыболова в Святилище!");
+            return;
+        }
+        m_auto_fishing_enabled = !m_auto_fishing_enabled;
+        m_auto_fishing_restart_timer = 0.0f;
+        if (m_audio) m_audio->play_ui_click();
+        if (m_auto_fishing_enabled) {
+            push_toast("Авторыбалка ВКЛ — заброс и подсечка выполняются автоматически");
+            if (m_fishing_phase == FishingPhase::Idle) start_fishing();
+        } else {
+            push_toast("Авторыбалка ВЫКЛ — рыбалка в ручном режиме");
+        }
+        return;
+    }
     if (ability_id == "fishing_rod") {
+        if (m_auto_fishing_enabled) {
+            m_auto_fishing_enabled = false;
+            m_auto_fishing_restart_timer = 0.0f;
+            push_toast("Авторыбалка выключена — ручное управление удочкой");
+        }
         if (!m_learned_fishing) {
             push_toast("Изучите умение «Рыбалка» у Старого Рыболова в Святилище!");
             return;
@@ -3581,6 +3667,8 @@ void GameWorld::trigger_ability(const std::string& ability_id) {
     }
 
     if (m_fishing_phase != FishingPhase::Idle && ability_id != "auto_attack") {
+        m_auto_fishing_enabled = false;
+        m_auto_fishing_restart_timer = 0.0f;
         cancel_fishing(false);
     }
 
@@ -3720,6 +3808,10 @@ void GameWorld::reconcile_squad_caps() {
 
 void GameWorld::summon_squad() {
     if (m_dead) return;
+    if (m_on_raft) {
+        push_toast("На плоту некромант путешествует один. Сойдите на берег, чтобы восстановить отряд.");
+        return;
+    }
     const SquadCaps caps = compute_squad_caps();
     m_known_minions = clampi(m_known_minions, 1, caps.minion);
     m_known_tanks = clampi(m_known_tanks, 0, caps.tank);
@@ -3826,6 +3918,10 @@ void GameWorld::summon_squad() {
 }
 
 void GameWorld::summon_unit_type(const std::string& kind, bool consume_mana) {
+    if (m_on_raft) {
+        push_toast("На плоту нельзя призывать миньонов. Сойдите на берег.");
+        return;
+    }
     const SquadCaps caps = compute_squad_caps();
     const int cap_for_kind = (kind == "tank") ? caps.tank : ((kind == "mage") ? caps.mage : ((kind == "crossbow") ? caps.crossbow : caps.minion));
     if (cap_for_kind <= 0) {
@@ -5773,6 +5869,7 @@ void GameWorld::start_fishing() {
     m_player_vel.X = 0.0f;
     m_player_vel.Z = 0.0f;
 
+    m_auto_fishing_restart_timer = 0.0f;
     m_fishing_zone_level = zone_lvl;
     m_fishing_bobber_pos = target_water;
     m_fishing_cast_start = m_player_pos + irr::core::vector3df(std::sin(m_model_yaw) * 1.1f, 2.2f, std::cos(m_model_yaw) * 1.1f);
@@ -5826,6 +5923,69 @@ void GameWorld::try_reel_fish() {
     m_fishing_bite_remaining = 0.0f;
 }
 
+void GameWorld::set_minions_raft_state(bool aboard) {
+    if (aboard) {
+        m_forced_target_enemy_idx = -1;
+        m_minion_command_mode = MinionCommandMode::AutoAggro;
+        m_selected_minion_id = -1;
+
+        for (auto& u : m_minions) {
+            u.vel.set(0.0f, 0.0f, 0.0f);
+            u.cached_target_idx = -1;
+            u.pending_target_idx = -1;
+            u.windup_timer = 0.0f;
+            if (u.root) u.root->setVisible(false);
+        }
+        for (auto& enemy : m_enemies) {
+            if (enemy.cached_target_kind == 2) {
+                enemy.cached_target_kind = 0;
+                enemy.cached_target_minion = -1;
+            }
+        }
+        return;
+    }
+
+    // Restore the preserved army in formation beside the Necromancer.
+    for (size_t i = 0; i < m_minions.size(); ++i) {
+        MinionUnit& u = m_minions[i];
+        const float ox = std::sin(m_model_yaw) * u.form_local_z + std::cos(m_model_yaw) * u.form_local_x;
+        const float oz = std::cos(m_model_yaw) * u.form_local_z - std::sin(m_model_yaw) * u.form_local_x;
+        float sx = m_player_pos.X + ox;
+        float sz = m_player_pos.Z + oz;
+
+        if (WorldData::get_water_level_at(sx, sz) > -500.0f) {
+            bool found_dry = false;
+            for (int ring = 0; ring < 8 && !found_dry; ++ring) {
+                const float radius = (ring == 0) ? 0.0f : 0.9f + static_cast<float>(ring - 1) * 0.8f;
+                for (int step = 0; step < 16; ++step) {
+                    const float angle = (static_cast<float>(step) / 16.0f) * TAU_F;
+                    const float tx = sx + std::cos(angle) * radius;
+                    const float tz = sz + std::sin(angle) * radius;
+                    if (std::sqrt(tx * tx + tz * tz) >= ARENA_RADIUS - 2.5f) continue;
+                    if (WorldData::get_water_level_at(tx, tz) < -500.0f) {
+                        sx = tx;
+                        sz = tz;
+                        found_dry = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        u.pos.set(sx, effective_ground_y(sx, sz), sz);
+        u.vel.set(0.0f, 0.0f, 0.0f);
+        u.model_yaw = m_model_yaw;
+        u.cached_target_idx = -1;
+        u.pending_target_idx = -1;
+        u.windup_timer = 0.0f;
+        u.ai_timer = 0.0f;
+        if (u.root) {
+            u.root->setPosition(u.pos);
+            u.root->setVisible(true);
+        }
+    }
+}
+
 void GameWorld::toggle_raft() {
     if (m_dead) return;
     if (!m_learned_raft) {
@@ -5837,6 +5997,7 @@ void GameWorld::toggle_raft() {
     if (m_on_raft) {
         m_on_raft = false;
         if (m_raft_node) m_raft_node->setVisible(false);
+        set_minions_raft_state(false);
         cancel_fishing(false);
         if (m_audio) m_audio->play_water_splash();
         push_toast("Плот убран");
@@ -5876,6 +6037,7 @@ void GameWorld::toggle_raft() {
 
     cancel_fishing(false);
     m_on_raft = true;
+    set_minions_raft_state(true);
     m_raft_yaw = m_model_yaw;
     m_raft_pos.set(mount_x, mount_wy + 0.06f, mount_z);
     m_player_pos.set(mount_x, mount_wy + 0.21f, mount_z);
@@ -5894,7 +6056,18 @@ void GameWorld::toggle_raft() {
 }
 
 void GameWorld::update_fishing(float delta) {
-    if (m_fishing_phase == FishingPhase::Idle) return;
+    if (m_fishing_phase == FishingPhase::Idle) {
+        if (m_auto_fishing_enabled && m_auto_fishing_restart_timer > 0.0f) {
+            m_auto_fishing_restart_timer = std::max(0.0f, m_auto_fishing_restart_timer - delta);
+            if (m_auto_fishing_restart_timer <= 0.0f) start_fishing();
+        }
+        return;
+    }
+
+    if (m_fishing_phase == FishingPhase::Biting && m_auto_fishing_enabled) {
+        try_reel_fish();
+        return;
+    }
 
     if (m_fishing_phase == FishingPhase::Casting) {
         m_fishing_phase_timer -= delta;
@@ -5912,7 +6085,9 @@ void GameWorld::update_fishing(float delta) {
             m_fishing_splash_timer = 0.0f;
             if (m_audio) m_audio->play_fishing_bite();
             spawn_pulse_ring(m_fishing_bobber_pos, color_f(0.98f, 0.84f, 0.24f, 0.88f), 2.5f);
-            push_toast("КЛЮЁТ! Нажмите кнопку Удочки!");
+            push_toast(m_auto_fishing_enabled
+                ? "КЛЮЁТ! Автоматическая подсечка..."
+                : "КЛЮЁТ! Нажмите кнопку Удочки!");
         }
     } else if (m_fishing_phase == FishingPhase::Biting) {
         m_fishing_bite_remaining -= delta;
@@ -5922,13 +6097,21 @@ void GameWorld::update_fishing(float delta) {
             spawn_pulse_ring(m_fishing_bobber_pos, color_f(0.75f, 0.95f, 1.0f, 0.72f), 1.8f);
         }
         if (m_fishing_bite_remaining <= 0.0f) {
-            push_toast("Рыба сорвалась...");
-            cancel_fishing(false);
+            if (m_auto_fishing_enabled) {
+                push_toast("Рыба сорвалась — повторный заброс...");
+                cancel_fishing(false);
+                m_auto_fishing_restart_timer = 0.75f;
+            } else {
+                push_toast("Рыба сорвалась...");
+                cancel_fishing(false);
+            }
         }
     } else if (m_fishing_phase == FishingPhase::Reeling) {
         m_fishing_phase_timer -= delta;
         if (m_fishing_phase_timer <= 0.0f) {
+            const bool repeat_auto_cast = m_auto_fishing_enabled;
             cancel_fishing(false);
+            if (repeat_auto_cast) m_auto_fishing_restart_timer = 0.40f;
         }
     }
 }

@@ -223,6 +223,12 @@ enum class FishingPhase {
     Reeling = 4
 };
 
+enum class MinionCommandMode {
+    FocusTarget = 0,
+    AutoAggro = 1,
+    DefendNecromancer = 2
+};
+
 struct ActiveQuestState {
     std::string quest_id;
     std::vector<int> progress;
@@ -291,6 +297,9 @@ public:
     // Gameplay triggers from HUD
     void trigger_ability(const std::string& ability_id);
     void command_minions_attack();
+    void set_minion_command_mode(MinionCommandMode mode);
+    MinionCommandMode get_minion_command_mode() const { return m_minion_command_mode; }
+    bool is_auto_fishing_enabled() const { return m_auto_fishing_enabled; }
     void allocate_talent(const std::string& talent_id);
     void respec_talents();
     void teleport_to_zone(int zone_level);
@@ -438,6 +447,7 @@ private:
     void cancel_fishing(bool with_toast);
     void try_reel_fish();
     bool find_fishing_water_target(irr::core::vector3df& out_water_pos, int& out_zone) const;
+    void set_minions_raft_state(bool aboard);
     void toggle_raft();
     void create_portal_pair();
     void teleport_to_portal_destination(const irr::core::vector3df& destination, const irr::core::vector3df& exit_offset);
@@ -624,6 +634,7 @@ private:
 
     int m_selected_enemy_idx = -1;
     int m_selected_minion_id = -1;
+    MinionCommandMode m_minion_command_mode = MinionCommandMode::AutoAggro;
     int m_next_minion_id = 1;
     int m_forced_target_enemy_idx = -1;
     int m_known_minions = 1;
@@ -692,6 +703,8 @@ private:
     float m_raft_wake_timer = 0.0f;
 
     FishingPhase m_fishing_phase = FishingPhase::Idle;
+    bool m_auto_fishing_enabled = false;
+    float m_auto_fishing_restart_timer = 0.0f;
     float m_fishing_phase_timer = 0.0f;
     float m_fishing_wait_duration = 4.0f;
     float m_fishing_bite_remaining = 0.0f;

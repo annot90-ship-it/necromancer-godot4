@@ -475,6 +475,8 @@ const std::unordered_map<std::string, ActionAbilityDef>& GameHUD::action_defs() 
             "На 10 сек. ускоряет атаки героя и армии на 25–45% и даёт 15% вампиризма всей нежити."}},
         {"fishing_rod", {"fishing_rod", "Удочка", "Рыбалка (Удочка)", "0", "", color_f(0.22f, 0.82f, 0.96f),
             "Забрасывает поплавок в воду у берега или с плота. При поклёвке нажмите снова, чтобы вытащить рыбу! (Обучение у Старого Рыболова)"}},
+        {"auto_fishing", {"auto_fishing", "Авто-рыба", "Автоматическая рыбалка", "0", "", color_f(0.24f, 0.90f, 0.74f),
+            "Переключает непрерывную авторабалку: автоматический заброс, ожидание поклёвки, подсечка и повторный заброс. Движение или другое заклинание останавливает цикл."}},
         {"summon_raft", {"summon_raft", "Плот", "Брёвенчатый плот", "0", "", color_f(0.30f, 0.72f, 0.94f),
             "Призывает или убирает брёвенчатый плот на воде для быстрого плавания и рыбалки с глубины. (Обучение у Старого Рыболова)"}}
     };
@@ -487,7 +489,7 @@ const std::vector<std::string>& GameHUD::spellbook_order() {
         "auto_attack", "attack_target", "recall_sanctuary", "summon_squad",
         "summon_minion", "summon_tank", "summon_mage", "summon_crossbow",
         "curse_weakness", "corpse_explosion", "death_grip", "blood_frenzy",
-        "fishing_rod", "summon_raft"
+        "fishing_rod", "auto_fishing", "summon_raft"
     };
     return order;
 }
@@ -503,7 +505,7 @@ GameHUD::GameHUD(irr::IrrlichtDevice* device, GameWorld* world, AudioSystem* aud
         "summon_squad", "summon_tank", "summon_mage", "summon_crossbow", "recall_sanctuary",
         "attack_target",
         "auto_attack", "curse_weakness", "corpse_explosion", "death_grip", "blood_frenzy",
-        "", "", "", "", "", ""
+        "auto_fishing", "", "", "", "", ""
     };
     reset_default_keybinds();
 }
@@ -946,6 +948,15 @@ irr::video::ITexture* GameHUD::get_ability_icon(const std::string& ability_id, i
         cv.fill_circle_aa(44.0f, 39.0f, 3.8f, color_f(0.96f, 0.97f, 0.99f));
         cv.fill_capsule_aa(44.0f, 42.0f, 44.0f, 49.0f, 1.0f, color_f(0.82f, 0.88f, 0.96f));
         cv.ink_capsule(44.0f, 49.0f, 39.0f, 48.0f, 1.3f, color_f(0.82f, 0.88f, 0.96f), 1.0f);
+    } else if (ability_id == "auto_fishing") {
+        // Fishing bobber with a circular repeat current: automatic cast and reel.
+        cv.fill_ring_aa(32.0f, 32.0f, 22.0f, 2.2f, color_f(0.26f, 0.92f, 0.72f, 0.86f));
+        cv.ink_tri(48.0f, 12.0f, 53.0f, 25.0f, 39.0f, 22.0f, color_f(0.46f, 1.0f, 0.80f), 1.6f);
+        cv.ink_capsule(17.0f, 48.0f, 27.0f, 35.0f, 2.2f, color_f(0.78f, 0.56f, 0.30f), 1.7f);
+        cv.ink_capsule(27.0f, 35.0f, 43.0f, 15.0f, 1.7f, color_f(0.86f, 0.94f, 1.0f), 1.3f);
+        cv.ink_circle(43.0f, 35.0f, 6.0f, color_f(0.96f, 0.26f, 0.22f), 1.8f);
+        cv.fill_circle_aa(43.0f, 37.0f, 3.8f, color_f(0.98f, 0.98f, 1.0f));
+        cv.ink_capsule(18.0f, 53.0f, 48.0f, 53.0f, 1.8f, color_f(0.20f, 0.70f, 0.96f), 1.2f);
     } else if (ability_id == "summon_raft") {
         // Bound timber log raft floating on water with glowing bow lantern
         cv.fill_capsule_aa(10.0f, 49.0f, 54.0f, 49.0f, 2.6f, color_f(0.14f, 0.58f, 0.88f, 0.80f));
@@ -1413,6 +1424,7 @@ void GameHUD::render() {
     render_world_nameplates(sw, sh);
     render_player_and_target_frames(sw, sh);
     render_minimap(sw, sh);
+    render_minion_command_panel(sw, sh);
     render_buff_bar(sw);
     render_chat_log(sw, sh);
     render_action_bar(sw, sh);
@@ -1914,6 +1926,90 @@ void GameHUD::render_minimap(int sw, int) {
     draw_text(m_font_11, pbuf, perf_box, color_f(0.76f, 0.86f, 0.94f), true, true, true, &perf_box);
 }
 
+void GameHUD::render_minion_command_panel(int sw, int sh) {
+    if (!m_world || !m_driver) return;
+
+    const int panel_w = 226;
+    const int panel_h = 108;
+    const int x = std::max(8, sw - panel_w - 12);
+    const int y = 266;
+    const irr::core::recti panel(x, y, x + panel_w, y + panel_h);
+    draw_panel(panel, color_f(0.045f, 0.060f, 0.105f, 0.96f), color_f(0.68f, 0.56f, 0.30f), 2);
+    m_blocking_rects.push_back(panel);
+
+    const int army_count = m_world->get_army_count();
+    draw_text(m_font_11, "УПРАВЛЕНИЕ МИНЬОНАМИ",
+              make_rect(x + 8, y + 4, panel_w - 16, 17), color_f(0.99f, 0.86f, 0.44f), true, true);
+    char count_buf[40];
+    snprintf(count_buf, sizeof(count_buf), "Отряд: %d", army_count);
+    draw_text(m_font_11, count_buf,
+              make_rect(x + 8, y + 19, panel_w - 16, 14), color_f(0.72f, 0.82f, 0.92f), true, true);
+
+    struct ModeButton {
+        MinionCommandMode mode;
+        const char* label;
+        const char* title;
+        const char* hint;
+        const char* icon;
+        irr::video::SColor accent;
+    };
+    const ModeButton buttons[3] = {
+        {MinionCommandMode::FocusTarget, "БОЙ", "Фокус по цели",
+         "Выберите врага ЛКМ и нажмите: весь отряд атакует только его.",
+         "attack_target", color_f(0.96f, 0.34f, 0.28f)},
+        {MinionCommandMode::AutoAggro, "АВТО", "Автоагрессия",
+         "Каждый миньон самостоятельно выбирает ближайшего противника.",
+         "auto_attack", color_f(0.24f, 0.88f, 0.62f)},
+        {MinionCommandMode::DefendNecromancer, "ЗАЩИТА", "Защита некроманта",
+         "Миньоны атакуют только врагов, которые сейчас выбрали целью некроманта.",
+         "bone_shield", color_f(0.28f, 0.72f, 0.98f)}
+    };
+
+    const MinionCommandMode active_mode = m_world->get_minion_command_mode();
+    const int cell_w = 66;
+    const int cell_h = 62;
+    const int gap = 4;
+    const int start_x = x + 10;
+    const int cell_y = y + 40;
+
+    for (int i = 0; i < 3; ++i) {
+        const ModeButton& b = buttons[i];
+        const int bx = start_x + i * (cell_w + gap);
+        const irr::core::recti cell(bx, cell_y, bx + cell_w, cell_y + cell_h);
+        const bool active = (active_mode == b.mode);
+        const bool hovered = pt_in_rect(m_mouse_x, m_mouse_y, cell);
+        const irr::video::SColor border = active
+            ? b.accent
+            : (hovered ? lighten_col(b.accent, 0.28f) : darken_col(b.accent, 0.28f));
+        const irr::video::SColor bg = active
+            ? color_f(0.10f, 0.15f, 0.20f, 0.98f)
+            : color_f(0.035f, 0.050f, 0.085f, 0.96f);
+        draw_panel(cell, bg, border, active ? 2 : 1);
+        draw_icon(get_ability_icon(b.icon, b.accent),
+                  make_rect(bx + 16, cell_y + 3, 34, 34));
+        draw_text(m_font_11, b.label,
+                  make_rect(bx + 2, cell_y + 40, cell_w - 4, 17),
+                  active ? lighten_col(b.accent, 0.35f) : color_f(0.90f, 0.92f, 0.96f), true, true);
+
+        m_click_zones.push_back(ClickZone{
+            cell,
+            [this, mode = b.mode]() { if (m_world) m_world->set_minion_command_mode(mode); },
+            nullptr,
+            [this, mode = b.mode, title = std::string(b.title), hint = std::string(b.hint), accent = b.accent]() {
+                m_tooltip = TooltipData{};
+                m_tooltip.visible = true;
+                m_tooltip.border_col = accent;
+                m_tooltip.title_col = lighten_col(accent, 0.30f);
+                m_tooltip.title = title;
+                m_tooltip.sub = hint;
+                m_tooltip.hint = (mode == MinionCommandMode::FocusTarget)
+                    ? "Сначала выберите противника ЛКМ."
+                    : "Режим действует, пока не выберете другой.";
+            }
+        });
+    }
+}
+
 void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_map, float zoom_factor) {
     if (!m_driver || !m_world) return;
     const int w = box.getWidth();
@@ -2209,7 +2305,8 @@ void GameHUD::render_action_bar(int sw, int sh) {
             (ab_id == "bone_shield" && m_world->is_bone_shield_active()) ||
             (ab_id == "blood_frenzy" && m_world->get_blood_frenzy_timer() > 0.0f) ||
             (ab_id == "summon_raft" && m_world->is_on_raft()) ||
-            (ab_id == "fishing_rod" && m_world->is_fishing_active());
+            (ab_id == "fishing_rod" && m_world->is_fishing_active()) ||
+            (ab_id == "auto_fishing" && m_world->is_auto_fishing_enabled());
         const irr::video::SColor bite_col = (std::sin(m_ui_time * 12.0f) > 0.0f)
             ? color_f(0.99f, 0.86f, 0.22f)
             : color_f(0.32f, 0.96f, 0.90f);
@@ -2346,7 +2443,8 @@ void GameHUD::render_toast(int sw, int sh) {
             const irr::core::recti bpanel(sw / 2 - 220, sh / 2 - 122, sw / 2 + 220, sh / 2 - 64);
             const irr::video::SColor bborder = lerp_color(color_f(0.24f, 0.90f, 0.98f), color_f(0.99f, 0.86f, 0.24f), pulse);
             draw_panel(bpanel, color_f(0.05f, 0.11f, 0.18f, 0.94f), bborder, 2);
-            draw_text(m_font_18, "КЛЮЁТ! Нажмите «Удочка»" + rod_key_hint,
+            draw_text(m_font_18,
+                      m_world->is_auto_fishing_enabled() ? "КЛЮЁТ! АВТОМАТИЧЕСКАЯ ПОДСЕЧКА" : "КЛЮЁТ! Нажмите «Удочка»" + rod_key_hint,
                       make_rect(bpanel.UpperLeftCorner.X + 8, bpanel.UpperLeftCorner.Y + 6, bpanel.getWidth() - 16, 26),
                       color_f(1.0f, 0.92f, 0.42f), true, true);
             const float bite_frac = clampf(m_world->get_fishing_bite_remaining() / 2.6f, 0.0f, 1.0f);
@@ -2955,7 +3053,7 @@ void GameHUD::render_modal_spellbook(int sw, int sh) {
         const irr::core::recti card(cx, cy, cx + cw, cy + ch);
 
         const bool unlocked = m_world->is_ability_unlocked(ab_id);
-        const bool is_fish_skill = (ab_id == "fishing_rod" || ab_id == "summon_raft");
+        const bool is_fish_skill = (ab_id == "fishing_rod" || ab_id == "auto_fishing" || ab_id == "summon_raft");
         const bool hov = pt_in_rect(m_mouse_x, m_mouse_y, card);
         const irr::video::SColor bd = unlocked ? (hov ? lighten_col(def.color, 0.25f) : def.color) : color_f(0.34f, 0.36f, 0.44f);
         const irr::video::SColor bg = unlocked ? color_f(0.07f, 0.09f, 0.15f, 0.96f) : color_f(0.05f, 0.06f, 0.09f, 0.88f);
@@ -2982,6 +3080,9 @@ void GameHUD::render_modal_spellbook(int sw, int sh) {
         } else if (ab_id == "fishing_rod") {
             badge = m_world->is_fishing_active() ? "В ПРОЦЕССЕ" : "Готово";
             bcol = m_world->is_fishing_active() ? color_f(0.99f, 0.86f, 0.24f) : color_f(0.34f, 0.90f, 0.62f);
+        } else if (ab_id == "auto_fishing") {
+            badge = m_world->is_auto_fishing_enabled() ? "АВТО: ВКЛ" : "АВТО: ВЫКЛ";
+            bcol = m_world->is_auto_fishing_enabled() ? color_f(0.32f, 0.94f, 0.56f) : color_f(0.75f, 0.78f, 0.84f);
         } else if (def.cost != "0") {
             badge = def.cost + " МП";
         } else {
