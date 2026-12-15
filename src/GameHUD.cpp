@@ -1957,9 +1957,9 @@ void GameHUD::render_minion_command_panel(int sw, int sh) {
         {MinionCommandMode::FocusTarget, "ЦЕЛЬ", "Бой по выбранной цели",
          "Выберите противника ЛКМ. Все миньоны сосредоточат атаку на выбранной цели.",
          "attack_target", color_f(0.96f, 0.34f, 0.28f)},
-        {MinionCommandMode::FollowOnly, "ПАССИВ", "Бездействие",
+        {MinionCommandMode::FollowOnly, "СТОЙ", "Бездействие",
          "Миньоны прекращают атаки, не выбирают врагов и только следуют за некромантом.",
-         "follow", color_f(0.70f, 0.76f, 0.86f)}
+         "summon_minion", color_f(0.70f, 0.76f, 0.86f)}
     };
 
     for (int i = 0; i < 4; ++i) {
