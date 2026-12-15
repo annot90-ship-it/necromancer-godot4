@@ -127,6 +127,7 @@ struct EnemyUnit {
     float hit_flash_timer = 0.0f;
     float attack_anim_timer = 0.0f;
     float player_aggro_timer = 0.0f;
+    float player_threat_memory_timer = 0.0f; // Remembers that this enemy recently targeted the Necromancer.
     float ai_timer = 0.0f;
     int cached_target_kind = 0; // 0=none, 1=player, 2=minion
     int cached_target_minion = -1;
@@ -398,6 +399,7 @@ public:
     int get_quest_npc_marker_state() const; // 0=none, 1=available(!), 2=turn-in(?), 3=active-wip
     bool accept_quest(const std::string& quest_id);
     bool turn_in_quest(const std::string& quest_id);
+    bool cancel_quest(const std::string& quest_id);
     static const QuestDef* find_quest_def(const std::string& quest_id);
 
     // Fishing & Raft
