@@ -4298,13 +4298,7 @@ void GameHUD::render_modal_settings(int sw, int sh) {
             {"skeleton_crossbow.arrow", "Арбалетчик · Полёт стрелы"},
             {"skeleton_mage.cast", "Скелет-маг · Магический выстрел"},
             {"mob.all.melee", "Все мобы · Ближний бой (общий)"},
-            {"mob.all.ranged", "Все мобы · Дальний бой (общий)"},
-            {"fishing.cast", "Рыбалка · Заброс"},
-            {"fishing.bite", "Рыбалка · Поклёвка"},
-            {"fishing.hook", "Рыбалка · Подсечка"},
-            {"fishing.reel", "Рыбалка · Вытягивание"},
-            {"fishing.catch", "Рыбалка · Улов"},
-            {"raft.move", "Плот · Движение по воде"}
+            {"mob.all.ranged", "Все мобы · Дальний бой (общий)"}
         };
         const std::vector<std::pair<std::string, std::string>> mobs = {
             {"bunny", "Кролик"}, {"frog", "Лягушка"}, {"birb", "Птица"},
@@ -4326,6 +4320,12 @@ void GameHUD::render_modal_settings(int sw, int sh) {
             entries.push_back({"mob.boss_" + boss.first + ".melee", boss.second + " · Ближняя атака"});
             entries.push_back({"mob.boss_" + boss.first + ".ranged", boss.second + " · Дальняя атака"});
         }
+        entries.push_back({"fishing.cast", "Рыбалка · Заброс"});
+        entries.push_back({"fishing.bite", "Рыбалка · Поклёвка"});
+        entries.push_back({"fishing.hook", "Рыбалка · Подсечка"});
+        entries.push_back({"fishing.reel", "Рыбалка · Вытягивание"});
+        entries.push_back({"fishing.catch", "Рыбалка · Улов"});
+        entries.push_back({"raft.move", "Плот · Движение по воде"});
 
         m_admin_sound_index = clamp_i(m_admin_sound_index, 0, static_cast<int>(entries.size()) - 1);
         const int list_x = body.UpperLeftCorner.X + 10;
