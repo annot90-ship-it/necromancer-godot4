@@ -1424,7 +1424,7 @@ void GameHUD::render() {
     render_world_nameplates(sw, sh);
     render_player_and_target_frames(sw, sh);
     render_minimap(sw, sh);
-    render_minion_command_panel(sw, sh);
+    render_quest_tracker(sw, sh);
     render_buff_bar(sw);
     render_chat_log(sw, sh);
     render_action_bar(sw, sh);
@@ -1929,21 +1929,15 @@ void GameHUD::render_minimap(int sw, int) {
 void GameHUD::render_minion_command_panel(int sw, int sh) {
     if (!m_world || !m_driver) return;
 
-    const int panel_w = 226;
-    const int panel_h = 108;
-    const int x = std::max(8, sw - panel_w - 12);
-    const int y = 266;
-    const irr::core::recti panel(x, y, x + panel_w, y + panel_h);
-    draw_panel(panel, color_f(0.045f, 0.060f, 0.105f, 0.96f), color_f(0.68f, 0.56f, 0.30f), 2);
-    m_blocking_rects.push_back(panel);
-
-    const int army_count = m_world->get_army_count();
-    draw_text(m_font_11, "УПРАВЛЕНИЕ МИНЬОНАМИ",
-              make_rect(x + 8, y + 4, panel_w - 16, 17), color_f(0.99f, 0.86f, 0.44f), true, true);
-    char count_buf[40];
-    snprintf(count_buf, sizeof(count_buf), "Отряд: %d", army_count);
-    draw_text(m_font_11, count_buf,
-              make_rect(x + 8, y + 19, panel_w - 16, 14), color_f(0.72f, 0.82f, 0.92f), true, true);
+    // Three command buttons are aligned directly above the F1-F4 hotbar slots.
+    // F4 is deliberately left as an empty visual slot.
+    const irr::core::recti f1_slot = get_action_slot_rect(18, sw, sh);
+    const int cell_w = 42;
+    const int cell_h = 42;
+    const int gap = 4;
+    const int x = f1_slot.UpperLeftCorner.X;
+    const int y = sh - 174;
+    const MinionCommandMode active_mode = m_world->get_minion_command_mode();
 
     struct ModeButton {
         MinionCommandMode mode;
@@ -1954,43 +1948,34 @@ void GameHUD::render_minion_command_panel(int sw, int sh) {
         irr::video::SColor accent;
     };
     const ModeButton buttons[3] = {
-        {MinionCommandMode::FocusTarget, "БОЙ", "Фокус по цели",
-         "Выберите врага ЛКМ и нажмите: весь отряд атакует только его.",
-         "attack_target", color_f(0.96f, 0.34f, 0.28f)},
-        {MinionCommandMode::AutoAggro, "АВТО", "Автоагрессия",
-         "Каждый миньон самостоятельно выбирает ближайшего противника.",
+        {MinionCommandMode::AutoAggro, "АВТО", "Автобой",
+         "Каждый миньон самостоятельно выбирает ближайшего противника и атакует его.",
          "auto_attack", color_f(0.24f, 0.88f, 0.62f)},
-        {MinionCommandMode::DefendNecromancer, "ЗАЩИТА", "Защита некроманта",
-         "Миньоны атакуют только врагов, которые сейчас выбрали целью некроманта.",
-         "bone_shield", color_f(0.28f, 0.72f, 0.98f)}
+        {MinionCommandMode::DefendNecromancer, "ЗАЩ", "Защита некроманта",
+         "Миньоны атакуют врагов, которые атакуют некроманта, а также тех, кто недавно преследовал его и переключился на миньона.",
+         "bone_shield", color_f(0.28f, 0.72f, 0.98f)},
+        {MinionCommandMode::FocusTarget, "ЦЕЛЬ", "Бой по выбранной цели",
+         "Выберите противника ЛКМ. Все миньоны сосредоточат атаку на выбранной цели.",
+         "attack_target", color_f(0.96f, 0.34f, 0.28f)}
     };
 
-    const MinionCommandMode active_mode = m_world->get_minion_command_mode();
-    const int cell_w = 66;
-    const int cell_h = 62;
-    const int gap = 4;
-    const int start_x = x + 10;
-    const int cell_y = y + 40;
-
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
+        const int bx = x + i * (cell_w + gap);
+        const irr::core::recti cell(bx, y, bx + cell_w, y + cell_h);
+        if (i == 3) {
+            draw_panel(cell, color_f(0.035f, 0.045f, 0.070f, 0.78f), color_f(0.22f, 0.26f, 0.34f), 1);
+            continue;
+        }
         const ModeButton& b = buttons[i];
-        const int bx = start_x + i * (cell_w + gap);
-        const irr::core::recti cell(bx, cell_y, bx + cell_w, cell_y + cell_h);
         const bool active = (active_mode == b.mode);
         const bool hovered = pt_in_rect(m_mouse_x, m_mouse_y, cell);
-        const irr::video::SColor border = active
-            ? b.accent
+        const irr::video::SColor border = active ? b.accent
             : (hovered ? lighten_col(b.accent, 0.28f) : darken_col(b.accent, 0.28f));
-        const irr::video::SColor bg = active
-            ? color_f(0.10f, 0.15f, 0.20f, 0.98f)
-            : color_f(0.035f, 0.050f, 0.085f, 0.96f);
-        draw_panel(cell, bg, border, active ? 2 : 1);
-        draw_icon(get_ability_icon(b.icon, b.accent),
-                  make_rect(bx + 16, cell_y + 3, 34, 34));
-        draw_text(m_font_11, b.label,
-                  make_rect(bx + 2, cell_y + 40, cell_w - 4, 17),
+        draw_panel(cell, active ? color_f(0.10f, 0.15f, 0.20f, 0.98f) : color_f(0.045f, 0.060f, 0.095f, 0.96f),
+                   border, active ? 2 : 1);
+        draw_icon(get_ability_icon(b.icon, b.accent), make_rect(bx + 5, y + 3, 32, 28));
+        draw_text(m_font_11, b.label, make_rect(bx + 1, y + 29, cell_w - 2, 11),
                   active ? lighten_col(b.accent, 0.35f) : color_f(0.90f, 0.92f, 0.96f), true, true);
-
         m_click_zones.push_back(ClickZone{
             cell,
             [this, mode = b.mode]() { if (m_world) m_world->set_minion_command_mode(mode); },
@@ -2004,9 +1989,84 @@ void GameHUD::render_minion_command_panel(int sw, int sh) {
                 m_tooltip.sub = hint;
                 m_tooltip.hint = (mode == MinionCommandMode::FocusTarget)
                     ? "Сначала выберите противника ЛКМ."
-                    : "Режим действует, пока не выберете другой.";
+                    : "Команда действует, пока не выберете другой режим.";
             }
         });
+    }
+}
+
+void GameHUD::render_quest_tracker(int sw, int sh) {
+    if (!m_world || !m_driver) return;
+    const auto& active = m_world->get_active_quests();
+    const int panel_w = 226;
+    const int x = std::max(8, sw - panel_w - 12);
+    const int y = 266;
+    const int visible_count = std::min(3, static_cast<int>(active.size()));
+    const int panel_h = active.empty() ? 76 : (42 + visible_count * 56 + 8);
+    const irr::core::recti panel(x, y, x + panel_w, y + panel_h);
+    draw_panel(panel, color_f(0.045f, 0.060f, 0.105f, 0.96f), color_f(0.68f, 0.56f, 0.30f), 2);
+    m_blocking_rects.push_back(panel);
+
+    draw_text(m_font_11, "АКТИВНЫЕ КВЕСТЫ",
+              make_rect(x + 8, y + 4, panel_w - 16, 18), color_f(0.99f, 0.86f, 0.44f), true, true);
+    draw_text(m_font_11, std::to_string(active.size()) + " заданий",
+              make_rect(x + 8, y + 21, panel_w - 16, 14), color_f(0.72f, 0.82f, 0.92f), true, true);
+
+    if (active.empty()) {
+        draw_text(m_font_11, "Нет активных заданий",
+                  make_rect(x + 8, y + 42, panel_w - 16, 20), color_f(0.76f, 0.82f, 0.90f), true, true);
+        m_click_zones.push_back(ClickZone{
+            panel, [this]() { if (m_world) m_modal = HudModal::QuestLog; }, nullptr,
+            [this]() {
+                m_tooltip = TooltipData{};
+                m_tooltip.visible = true;
+                m_tooltip.title = "Журнал заданий";
+                m_tooltip.sub = "Откройте журнал, чтобы посмотреть задания и принять новые у Хранителя Заветов.";
+            }
+        });
+        return;
+    }
+
+    for (int i = 0; i < visible_count; ++i) {
+        const ActiveQuestState& aq = active[static_cast<size_t>(i)];
+        const QuestDef* def = GameWorld::find_quest_def(aq.quest_id);
+        if (!def) continue;
+        const int ry = y + 40 + i * 56;
+        const irr::core::recti row(x + 7, ry, x + panel_w - 7, ry + 52);
+        draw_panel(row, color_f(0.055f, 0.075f, 0.115f, 0.94f),
+                   aq.ready_to_turn_in ? color_f(0.30f, 0.90f, 0.48f) : color_f(0.30f, 0.42f, 0.56f), 1);
+        draw_text(m_font_11, truncate_utf8_px(m_font_11, def->title, 166),
+                  make_rect(row.UpperLeftCorner.X + 6, row.UpperLeftCorner.Y + 3, 166, 16),
+                  aq.ready_to_turn_in ? color_f(0.40f, 0.98f, 0.56f) : color_f(0.96f, 0.92f, 0.82f));
+        std::string progress_line;
+        for (size_t oi = 0; oi < def->objectives.size(); ++oi) {
+            const auto& obj = def->objectives[oi];
+            const int cur = (oi < aq.progress.size()) ? aq.progress[oi] : 0;
+            if (!progress_line.empty()) progress_line += " · ";
+            progress_line += obj.label + " " + std::to_string(cur) + "/" + std::to_string(obj.required_count);
+        }
+        if (aq.ready_to_turn_in) progress_line = "Все цели выполнены · сдайте квест";
+        draw_text(m_font_11, truncate_utf8_px(m_font_11, progress_line, 196),
+                  make_rect(row.UpperLeftCorner.X + 6, row.UpperLeftCorner.Y + 25, 196, 16),
+                  aq.ready_to_turn_in ? color_f(0.48f, 0.96f, 0.58f) : color_f(0.68f, 0.84f, 0.94f));
+        const irr::core::recti cancel_r(row.LowerRightCorner.X - 22, row.UpperLeftCorner.Y + 2,
+                                        row.LowerRightCorner.X - 4, row.UpperLeftCorner.Y + 20);
+        make_button(cancel_r, "X", color_f(0.94f, 0.30f, 0.28f),
+                    [this, quest_id = aq.quest_id]() { if (m_world) m_world->cancel_quest(quest_id); });
+        m_click_zones.push_back(ClickZone{
+            row, [this]() { if (m_world) m_modal = HudModal::QuestLog; }, nullptr,
+            [this, title = def->title, progress_line]() {
+                m_tooltip = TooltipData{};
+                m_tooltip.visible = true;
+                m_tooltip.title = title;
+                m_tooltip.sub = progress_line;
+                m_tooltip.hint = "ЛКМ — открыть журнал заданий. Кнопка X — отменить задание.";
+            }
+        });
+    }
+    if (static_cast<int>(active.size()) > visible_count) {
+        draw_text(m_font_11, "+" + std::to_string(active.size() - visible_count) + " ещё · открыть журнал [L]",
+                  make_rect(x + 8, y + panel_h - 17, panel_w - 16, 14), color_f(0.72f, 0.82f, 0.92f), true, true);
     }
 }
 
@@ -2249,6 +2309,7 @@ irr::core::recti GameHUD::get_action_slot_rect(int slot_idx, int sw, int sh) con
 }
 
 void GameHUD::render_action_bar(int sw, int sh) {
+    render_minion_command_panel(sw, sh);
     const int slot_w = 42, slot_h = 42, gap_x = 4;
     const int bar_inner_w = ACTION_BAR_COLS * slot_w + (ACTION_BAR_COLS - 1) * gap_x;
     const int total_w = bar_inner_w + 16;
@@ -3220,6 +3281,14 @@ void GameHUD::render_modal_quest_log(int sw, int sh) {
 
     if (!active.empty()) {
         const auto& aq = active[static_cast<size_t>(m_quest_log_index)];
+        make_button(make_rect(right_p.LowerRightCorner.X - 112, right_p.UpperLeftCorner.Y + 6, 98, 24),
+                    "Отменить квест", color_f(0.94f, 0.30f, 0.28f),
+                    [this, quest_id = aq.quest_id]() {
+                        if (!m_world) return;
+                        m_world->cancel_quest(quest_id);
+                        const auto& remaining = m_world->get_active_quests();
+                        m_quest_log_index = remaining.empty() ? 0 : clamp_i(m_quest_log_index, 0, static_cast<int>(remaining.size()) - 1);
+                    });
         const QuestDef* def = GameWorld::find_quest_def(aq.quest_id);
         if (def) {
             draw_text(m_font_18, def->title, make_rect(rx, ry, rw - 130, 26), color_f(0.99f, 0.88f, 0.44f));
