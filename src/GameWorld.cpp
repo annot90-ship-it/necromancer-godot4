@@ -1658,10 +1658,15 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
                         e.attack_cooldown = e.attack_interval;
                         e.attack_anim_timer = 0.45f;
                         play_enemy_clip(e, e.is_ranged ? "attack_ranged" : "attack", 1.15f, true);
-                        if (m_audio &&
-                            !m_audio->play_custom_sound(std::string("mob.") + e.variant_id + (e.is_ranged ? ".ranged" : ".melee")) &&
-                            !m_audio->play_custom_sound(e.is_ranged ? "mob.all.ranged" : "mob.all.melee")) {
-                            m_audio->play_enemy_hit();
+                        if (m_audio) {
+                            const std::string action = e.is_ranged ? ".ranged" : ".melee";
+                            const std::string base_key = "mob." + e.variant_id + action;
+                            const std::string boss_key = "mob.boss_" + e.variant_id + action;
+                            if (!(e.is_boss && m_audio->play_custom_sound(boss_key)) &&
+                                !m_audio->play_custom_sound(base_key) &&
+                                !m_audio->play_custom_sound(e.is_ranged ? "mob.all.ranged" : "mob.all.melee")) {
+                                m_audio->play_enemy_hit();
+                            }
                         }
                         const float eff_dmg = e.damage * std::max(0.30f, 1.0f - e.curse_weaken);
                         if (e.is_ranged) {
@@ -5957,7 +5962,7 @@ void GameWorld::cancel_fishing(bool with_toast) {
 void GameWorld::try_reel_fish() {
     if (m_fishing_phase != FishingPhase::Biting) return;
     const Item fish = LootSystem::make_caught_fish(m_fishing_zone_level);
-    if (m_audio) { m_audio->play_fishing_reel(); m_audio->play_fishing_catch(); }
+    if (m_audio) { m_audio->play_fishing_hook(); m_audio->play_fishing_catch(); }
     spawn_pulse_ring(m_fishing_bobber_pos, color_f(0.45f, 0.94f, 1.0f, 0.85f), 2.8f);
 
     if (add_item_to_inventory(fish)) {
@@ -6161,6 +6166,7 @@ void GameWorld::update_fishing(float delta) {
         m_fishing_phase_timer -= delta;
         if (m_fishing_phase_timer <= 0.0f) {
             const bool repeat_auto_cast = m_auto_fishing_enabled;
+            if (m_audio) m_audio->play_fishing_reel();
             cancel_fishing(false);
             if (repeat_auto_cast) m_auto_fishing_restart_timer = 0.40f;
         }
