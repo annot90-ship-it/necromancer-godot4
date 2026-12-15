@@ -5180,7 +5180,7 @@ bool GameWorld::turn_in_quest(const std::string& quest_id) {
         award_xp(def->reward_xp);
         if (m_audio) m_audio->play_level_up();
         char tbuf[128];
-        std::snprintf(tbuf, sizeof(tbuf), "Квест сдан: %s (+%d оп., +%d зол.)",
+        snprintf(tbuf, sizeof(tbuf), "Квест сдан: %s (+%d оп., +%d зол.)",
                       def->title.c_str(), def->reward_xp, def->reward_gold);
         push_toast(tbuf);
         push_log(std::string("[Квест] Выполнен: ") + def->title, "loot");
@@ -5219,7 +5219,7 @@ void GameWorld::update_quests_on_kill(const EnemyUnit& e) {
                     aq.progress[oi] = std::min(obj.required_count, aq.progress[oi] + 1);
                     updated_this_quest = true;
                     char lbuf[128];
-                    std::snprintf(lbuf, sizeof(lbuf), "[Квест] %s (%d/%d)", obj.label.c_str(), aq.progress[oi], obj.required_count);
+                    snprintf(lbuf, sizeof(lbuf), "[Квест] %s (%d/%d)", obj.label.c_str(), aq.progress[oi], obj.required_count);
                     push_log(lbuf, "loot");
                 }
             }
