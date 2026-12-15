@@ -64,6 +64,7 @@ public:
     void play_fishing_cast();
     void play_water_splash();
     void play_fishing_bite();
+    void play_fishing_hook();
     void play_fishing_reel();
     void play_fishing_catch();
     void play_raft_move();
