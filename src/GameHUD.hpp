@@ -223,13 +223,16 @@ private:
 
     int m_talent_tab = 0; // 0=army, 1=magic, 2=blood
     int m_shop_tab = 0;   // 0=buy, 1=upgrade, 2=sell
-    int m_settings_tab = 0; // 0=gfx, 1=audio, 2=keys, 3=3D models, 4=admin
+    int m_settings_tab = 0; // 0=gfx, 1=audio, 2=keys, 3=3D models, 4=admin, 5=admin sound
     int m_model_setting_index = 0;
     int m_model_scroll_row = 0;
     int m_model_entry_count = 29;
     int m_quest_log_index = 0;
     int m_quest_giver_index = 0;
     irr::core::recti m_model_list_rect;
+    int m_admin_sound_index = 0;
+    int m_admin_sound_scroll_row = 0;
+    irr::core::recti m_admin_sound_list_rect;
     std::string m_selected_talent_id = "minion_ranks";
 
     // Selection in inventory/character window
