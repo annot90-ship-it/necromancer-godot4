@@ -57,6 +57,10 @@ public:
     void play_summon();
     void play_loot();
     void play_level_up();
+    void play_fishing_cast();
+    void play_water_splash();
+    void play_fishing_bite();
+    void play_fishing_catch();
 
 private:
     struct SfxVoice {

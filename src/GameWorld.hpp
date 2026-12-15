@@ -209,10 +209,18 @@ struct CylinderCollider {
 };
 
 struct MinimapBlip {
-    int kind = 0; // 0=ally, 1=enemy, 2=miniboss, 3=boss, 4=quest_npc, 5=quest_target
+    int kind = 0; // 0=ally, 1=enemy, 2=miniboss, 3=boss, 4=quest_npc, 5=quest_target, 6=angler_npc
     std::string tier;
     float x = 0.0f;
     float z = 0.0f;
+};
+
+enum class FishingPhase {
+    Idle = 0,
+    Casting = 1,
+    Waiting = 2,
+    Biting = 3,
+    Reeling = 4
 };
 
 struct ActiveQuestState {
@@ -283,15 +291,10 @@ public:
     // Gameplay triggers from HUD
     void trigger_ability(const std::string& ability_id);
     void command_minions_attack();
-    void set_minion_stance(int stance);
-    int get_minion_stance() const { return m_minion_stance; }
-    bool can_allocate_talent(const std::string& talent_id) const;
     void allocate_talent(const std::string& talent_id);
     void respec_talents();
     void teleport_to_zone(int zone_level);
 
-    void move_item(const std::string& source_type, int source_index, const std::string& source_slot,
-                   const std::string& target_type, int target_index, const std::string& target_slot);
     void equip_or_use_item(int inv_idx);
     void unequip_gear(const std::string& slot_id);
     void unequip_bag(int bag_idx);
@@ -375,24 +378,32 @@ public:
     const std::vector<MinimapBlip>& get_minimap_blips() const { return m_minimap_blips; }
     irr::core::vector3df get_merchant_pos() const { return m_merchant_pos; }
     irr::core::vector3df get_quest_npc_pos() const { return m_quest_npc_pos; }
-    irr::core::vector3df get_fisher_pos() const { return m_fisher_pos; }
-    bool is_raft_active() const { return m_raft_active; }
-    bool is_fishing() const { return m_fishing_cast_active; }
-    bool is_fish_bite_ready() const { return m_fishing_bite_ready; }
+    irr::core::vector3df get_angler_npc_pos() const { return m_angler_npc_pos; }
     bool is_near_quest_npc() const;
+    bool is_near_angler_npc() const;
     bool pop_quest_open_request();
+    bool pop_angler_open_request();
     std::vector<QuestDef> get_available_quests() const;
     const std::vector<ActiveQuestState>& get_active_quests() const { return m_active_quests; }
     bool is_quest_completed(const std::string& quest_id) const;
     int get_quest_npc_marker_state() const; // 0=none, 1=available(!), 2=turn-in(?), 3=active-wip
     bool accept_quest(const std::string& quest_id);
     bool turn_in_quest(const std::string& quest_id);
-    bool abandon_quest(const std::string& quest_id);
-    void set_navigation_target(float x, float z);
-    void clear_navigation_target();
-    bool has_navigation_target() const { return m_navigation_active; }
-    irr::core::vector3df get_navigation_target() const { return m_navigation_target; }
     static const QuestDef* find_quest_def(const std::string& quest_id);
+
+    // Fishing & Raft
+    bool has_learned_fishing() const { return m_learned_fishing; }
+    bool has_learned_raft() const { return m_learned_raft; }
+    int get_fishing_skill_cost() const { return 50; }
+    int get_raft_skill_cost() const { return 150; }
+    bool buy_fishing_skill();
+    bool buy_raft_skill();
+    bool is_on_raft() const { return m_on_raft; }
+    bool is_fishing_active() const { return m_fishing_phase != FishingPhase::Idle; }
+    FishingPhase get_fishing_phase() const { return m_fishing_phase; }
+    bool is_fishing_bite_active() const { return m_fishing_phase == FishingPhase::Biting; }
+    float get_fishing_bite_remaining() const { return m_fishing_bite_remaining; }
+    std::vector<std::string> consume_pending_auto_slots();
 
     std::vector<std::string> consume_pending_toasts();
     const std::deque<ChatLogEntry>& get_chat_log() const { return m_chat_log; }
@@ -421,8 +432,13 @@ private:
     void update_pickups(float delta);
     void update_portals(float delta);
     void update_fishing(float delta);
-    void cast_or_reel_fishing();
-    void summon_or_dismiss_raft();
+    void update_fishing_visuals();
+    void update_fishing_line_geometry(const irr::core::vector3df& rod_tip, const irr::core::vector3df& bobber_pos);
+    void start_fishing();
+    void cancel_fishing(bool with_toast);
+    void try_reel_fish();
+    bool find_fishing_water_target(irr::core::vector3df& out_water_pos, int& out_zone) const;
+    void toggle_raft();
     void create_portal_pair();
     void teleport_to_portal_destination(const irr::core::vector3df& destination, const irr::core::vector3df& exit_offset);
     void refresh_minimap_blips();
@@ -479,6 +495,10 @@ private:
     irr::scene::IMesh* create_cylinder_mesh(float top_r, float bot_r, float height, int segs, irr::video::SColor col, bool unlit);
     irr::scene::IMesh* create_sphere_mesh(float radius, int poly, irr::video::SColor col, bool unlit);
     irr::scene::IMesh* create_box_mesh(const irr::core::vector3df& sz, irr::video::SColor col, bool unlit);
+    irr::scene::IMesh* create_raft_mesh();
+    irr::scene::IMesh* create_fishing_rod_mesh();
+    irr::scene::IMesh* create_fishing_bobber_mesh();
+    void create_fishing_nodes();
 
     static int64_t cell_key(float x, float z, float cell_size);
 
@@ -498,26 +518,13 @@ private:
     irr::scene::IAnimatedMeshSceneNode* m_merchant_node = nullptr;
     irr::core::vector3df m_quest_npc_pos{4.2f, 0.0f, 7.6f};
     irr::scene::IAnimatedMeshSceneNode* m_quest_npc_node = nullptr;
-    irr::core::vector3df m_fisher_pos{10.2f, 0.0f, 5.8f};
-    irr::scene::IAnimatedMeshSceneNode* m_fisher_node = nullptr;
-    irr::scene::ISceneNode* m_raft_root = nullptr;
-    irr::scene::IMeshSceneNode* m_raft_sail = nullptr;
-    irr::scene::IMeshSceneNode* m_fishing_rod_node = nullptr;
-    irr::scene::IMeshSceneNode* m_fishing_line_node = nullptr;
-    irr::scene::IMeshSceneNode* m_fishing_float_node = nullptr;
-    irr::scene::IMeshSceneNode* m_fishing_hook_node = nullptr;
-    irr::core::vector3df m_fishing_target_pos{0.0f, 0.0f, 0.0f};
-    bool m_fishing_unlocked = false;
-    bool m_raft_unlocked = false;
-    bool m_raft_active = false;
-    bool m_fishing_cast_active = false;
-    bool m_fishing_bite_ready = false;
-    float m_fishing_bite_timer = 0.0f;
-    float m_fishing_float_phase = 0.0f;
+    irr::core::vector3df m_angler_npc_pos{-6.8f, 0.0f, 5.2f};
+    irr::scene::IAnimatedMeshSceneNode* m_angler_npc_node = nullptr;
 
     // Cached meshes
     SkinnedModelAsset m_necro_asset;
     SkinnedModelAsset m_quest_npc_asset;
+    SkinnedModelAsset m_angler_npc_asset;
     std::unordered_map<std::string, SkinnedModelAsset> m_minion_assets;
     std::unordered_map<std::string, SkinnedModelAsset> m_monster_assets;
     std::unordered_map<std::string, StaticModelAsset> m_nature_assets;
@@ -619,9 +626,6 @@ private:
     int m_selected_minion_id = -1;
     int m_next_minion_id = 1;
     int m_forced_target_enemy_idx = -1;
-    int m_minion_stance = 0; // 0=auto attack, 1=defend player, 2=follow only
-    bool m_navigation_active = false;
-    irr::core::vector3df m_navigation_target{0, 0, 0};
     int m_known_minions = 1;
     int m_known_tanks = 0;
     int m_known_crossbows = 0;
@@ -641,7 +645,7 @@ private:
     // RPG state
     int m_player_level = 1;
     int m_player_xp = 0;
-    int m_player_xp_next = 586;
+    int m_player_xp_next = 293;
     int m_xp_multiplier = 1;
     float m_admin_ability_damage = 1.0f;
     float m_admin_enemy_damage = 1.0f;
@@ -674,7 +678,32 @@ private:
     std::deque<ChatLogEntry> m_chat_log;
     bool m_shop_open_req = false;
     bool m_quest_open_req = false;
+    bool m_angler_open_req = false;
     bool m_char_equip_anim_req = false;
+
+    // Fishing Trainer, Raft & Fishing State
+    bool m_learned_fishing = false;
+    bool m_learned_raft = false;
+    std::vector<std::string> m_pending_auto_slots;
+    bool m_on_raft = false;
+    irr::scene::IMeshSceneNode* m_raft_node = nullptr;
+    irr::core::vector3df m_raft_pos{0, 0, 0};
+    float m_raft_yaw = 0.0f;
+    float m_raft_wake_timer = 0.0f;
+
+    FishingPhase m_fishing_phase = FishingPhase::Idle;
+    float m_fishing_phase_timer = 0.0f;
+    float m_fishing_wait_duration = 4.0f;
+    float m_fishing_bite_remaining = 0.0f;
+    float m_fishing_splash_timer = 0.0f;
+    int m_fishing_zone_level = 1;
+    irr::core::vector3df m_fishing_bobber_pos{0, 0, 0};
+    irr::core::vector3df m_fishing_cast_start{0, 0, 0};
+    irr::scene::IMeshSceneNode* m_fishing_rod_node = nullptr;
+    irr::scene::IMeshSceneNode* m_fishing_bobber_node = nullptr;
+    irr::scene::SMeshBuffer* m_fishing_line_buf = nullptr;
+    irr::scene::SMesh* m_fishing_line_mesh = nullptr;
+    irr::scene::IMeshSceneNode* m_fishing_line_node = nullptr;
 
     // Temporary paired portals: field portal <-> Sanctuary portal.
     float m_portal_cast_remaining = 0.0f;

@@ -250,6 +250,7 @@ GameWorld::~GameWorld() {
         m_portrait_smgr->drop();
         m_portrait_smgr = nullptr;
     }
+    m_fishing_line_buf = nullptr;
 }
 
 int64_t GameWorld::cell_key(float x, float z, float cell_size) {
@@ -662,34 +663,6 @@ void GameWorld::create_sanctuary() {
     }
     mring->drop();
 
-    // Friendly fisherman uses the existing Fish model.
-    m_fisher_pos.Y = effective_ground_y(m_fisher_pos.X, m_fisher_pos.Z);
-    const SkinnedModelAsset fisher_asset = m_loader.load_skinned_gltf("assets/models/monsters/Fish.gltf", ModelLoader::monster_clips());
-    if (fisher_asset.valid) {
-        m_fisher_node = m_smgr->addAnimatedMeshSceneNode(fisher_asset.mesh);
-        if (m_fisher_node) {
-            const float yaw_deg = std::atan2(-m_fisher_pos.X, -m_fisher_pos.Z) * (180.0f / PI_F) + 180.0f;
-            const float sc = 1.25f / std::max(0.1f, fisher_asset.height);
-            m_fisher_node->setPosition(m_fisher_pos + irr::core::vector3df(0.0f, model_ground_offset(fisher_asset, sc, ModelAdjustment{}), 0.0f));
-            m_fisher_node->setRotation(irr::core::vector3df(0.0f, yaw_deg, 90.0f));
-            m_fisher_node->setScale(irr::core::vector3df(sc, sc, sc));
-            auto it_clip = fisher_asset.clips.find("idle");
-            if (it_clip != fisher_asset.clips.end()) {
-                const irr::f32 fr = it_clip->second.start_frame;
-                m_fisher_node->setFrameLoop(static_cast<irr::s32>(fr), static_cast<irr::s32>(fr));
-                m_fisher_node->setAnimationSpeed(0.0f);
-                m_fisher_node->setLoopMode(false);
-                m_fisher_node->setCurrentFrame(fr);
-            }
-        }
-    }
-    irr::scene::IMesh* fring = create_torus_mesh(0.72f, 0.84f, 16, 5, color_f(0.20f, 0.72f, 0.98f, 0.90f), true);
-    if (auto* frn = m_smgr->addMeshSceneNode(fring)) {
-        frn->setPosition(irr::core::vector3df(m_fisher_pos.X, m_fisher_pos.Y + 0.055f, m_fisher_pos.Z));
-        frn->setScale(irr::core::vector3df(1.0f, 0.18f, 1.0f));
-    }
-    fring->drop();
-
     // Quest Giver NPC ("quest_npc") next to Morgain inside Sanctuary
     m_quest_npc_asset = m_loader.load_skinned_gltf("assets/models/monsters/Monkroose.gltf", ModelLoader::monster_clips());
     m_quest_npc_pos.Y = effective_ground_y(m_quest_npc_pos.X, m_quest_npc_pos.Z);
@@ -719,6 +692,36 @@ void GameWorld::create_sanctuary() {
         qrn->setScale(irr::core::vector3df(1.0f, 0.18f, 1.0f));
     }
     qring->drop();
+
+    // Old Angler Trainer NPC ("angler_npc") inside Sanctuary: stands strictly upright on stone floor
+    m_angler_npc_asset = m_loader.load_skinned_gltf("assets/models/monsters/Tribal.gltf", ModelLoader::monster_clips());
+    m_angler_npc_pos.Y = effective_ground_y(m_angler_npc_pos.X, m_angler_npc_pos.Z);
+    if (m_angler_npc_asset.valid) {
+        m_angler_npc_node = m_smgr->addAnimatedMeshSceneNode(m_angler_npc_asset.mesh);
+        if (m_angler_npc_node) {
+            const float yaw_deg = std::atan2(-m_angler_npc_pos.X, -m_angler_npc_pos.Z) * (180.0f / PI_F) + 180.0f;
+            const ModelAdjustment aadj = get_model_adjustment("angler_npc");
+            const float sc = (1.86f / std::max(0.1f, m_angler_npc_asset.height)) * aadj.scale;
+            const float gy = model_ground_offset(m_angler_npc_asset, sc, aadj) + aadj.ground_offset;
+            m_angler_npc_node->setPosition(irr::core::vector3df(m_angler_npc_pos.X, m_angler_npc_pos.Y + gy, m_angler_npc_pos.Z));
+            m_angler_npc_node->setRotation(compose_model_rotation(yaw_deg, m_angler_npc_asset, aadj));
+            m_angler_npc_node->setScale(irr::core::vector3df(sc, sc, sc));
+            auto it_clip = m_angler_npc_asset.clips.find("idle");
+            if (it_clip != m_angler_npc_asset.clips.end()) {
+                const irr::f32 f = it_clip->second.start_frame;
+                m_angler_npc_node->setFrameLoop(static_cast<irr::s32>(f), static_cast<irr::s32>(f));
+                m_angler_npc_node->setAnimationSpeed(0.0f);
+                m_angler_npc_node->setLoopMode(false);
+                m_angler_npc_node->setCurrentFrame(f);
+            }
+        }
+    }
+    irr::scene::IMesh* aring = create_torus_mesh(0.72f, 0.84f, 16, 5, color_f(0.20f, 0.68f, 0.96f, 0.88f), true);
+    if (auto* arn = m_smgr->addMeshSceneNode(aring)) {
+        arn->setPosition(irr::core::vector3df(m_angler_npc_pos.X, m_angler_npc_pos.Y + 0.055f, m_angler_npc_pos.Z));
+        arn->setScale(irr::core::vector3df(1.0f, 0.18f, 1.0f));
+    }
+    aring->drop();
 }
 
 void GameWorld::create_zone_boundary_rings() {
@@ -1112,6 +1115,7 @@ void GameWorld::create_player() {
         m_camera->setNearValue(0.35f);
         m_camera->setFarValue(m_render_distance);
     }
+    create_fishing_nodes();
     update_camera(0.016f);
 }
 
@@ -1354,8 +1358,7 @@ void GameWorld::spawn_all_zone_encounters() {
         const int lvl_offset = std::max(0, mob_lvl - spec.min_mob_level);
         const float lvl_stat_mult = 1.0f + static_cast<float>(lvl_offset) * 0.08f;
         e.xp_reward = std::max(1, static_cast<int>(std::lround(static_cast<float>(td.xp) * (1.0f + static_cast<float>(mob_lvl - 1) * 0.10f) * 0.70f * 0.60f)));
-        const float boss_hp_mult = (e.zone_level == 7 && (e.is_boss || e.is_miniboss)) ? 20.0f : 1.0f;
-        e.base_max_hp = std::round(spec.base_hp * td.hp_mult * lvl_stat_mult * boss_hp_mult);
+        e.base_max_hp = std::round(spec.base_hp * td.hp_mult * lvl_stat_mult);
         e.max_hp = std::max(1.0f, std::round(e.base_max_hp * m_admin_enemy_hp));
         e.hp = e.max_hp;
         e.base_damage = std::max(1.0f, std::round(spec.damage * td.dmg_mult * (1.0f + static_cast<float>(lvl_offset) * 0.06f) * 0.5f));
@@ -1389,8 +1392,7 @@ void GameWorld::spawn_all_zone_encounters() {
         const float span = spec.max_radius - spec.min_radius;
         const float zone_area = PI_F * (spec.max_radius * spec.max_radius - spec.min_radius * spec.min_radius);
         // One roaming group per roughly 48 x 48 game-meter cell; each group has five mobs.
-        const int base_pack_count = static_cast<int>(std::lround(zone_area / (48.0f * 48.0f)));
-        const int pack_count = std::max(8, base_pack_count - spec.miniboss_count * 3);
+        const int pack_count = std::max(8, static_cast<int>(std::lround(zone_area / (48.0f * 48.0f))));
         const int target_mob_count = pack_count * 5;
         int pack_total = 0;
 
@@ -1445,9 +1447,8 @@ void GameWorld::spawn_all_zone_encounters() {
         }
 
         const float mb_r = spec.min_radius + span * 0.90f;
-        const int zone_miniboss_count = spec.miniboss_count * 4;
-        for (int j = 0; j < zone_miniboss_count; ++j) {
-            const float ma = (static_cast<float>(j) / static_cast<float>(zone_miniboss_count)) * TAU_F + 0.25f;
+        for (int j = 0; j < spec.miniboss_count; ++j) {
+            const float ma = (static_cast<float>(j) / static_cast<float>(spec.miniboss_count)) * TAU_F + 0.25f;
             const auto dry = find_dry_spawn_xz(std::cos(ma) * mb_r, std::sin(ma) * mb_r, spec.min_radius, spec.max_radius);
             const int mob_lvl = compute_mob_level_for_zone(spec, "miniboss", 1.0f);
             spawn_enemy(spec, spec.boss_variant, "miniboss", spec.level, mob_lvl, dry.X, dry.Y, false, 0.0f);
@@ -1459,40 +1460,12 @@ void GameWorld::spawn_all_zone_encounters() {
     static const char* kBossVariants[6] = {"mushroom_king", "orc_skull", "demon", "yeti", "blue_demon", "orc"};
     const ZoneSpec& z6_spec = zone_specs.back();
 
-    // Four times as many main bosses and minibosses, distributed around the full zone-7 ring.
-    constexpr int ZONE7_BOSS_COUNT = 24;
-    for (int i = 0; i < ZONE7_BOSS_COUNT; ++i) {
-        const float boss_angle = (static_cast<float>(i) / static_cast<float>(ZONE7_BOSS_COUNT)) * TAU_F;
-        const float mini_angle = boss_angle + (TAU_F / (2.0f * static_cast<float>(ZONE7_BOSS_COUNT)));
-        const std::string boss_variant = kBossVariants[i % 6];
-        const std::string mini_variant = kBossVariants[(i + 1) % 6];
-        const int boss_level = (i % 2 == 0) ? 31 : 32;
-        const auto boss_dry = find_dry_spawn_xz(
-            std::cos(boss_angle) * boss_mid_r, std::sin(boss_angle) * boss_mid_r,
-            BOSS_ZONE_MIN_RADIUS, BOSS_ZONE_MAX_RADIUS);
-        spawn_enemy(z6_spec, boss_variant, "boss", 7, boss_level,
-                    boss_dry.X, boss_dry.Y, false, 0.0f);
-
-        const auto mini_dry = find_dry_spawn_xz(
-            std::cos(mini_angle) * boss_mid_r, std::sin(mini_angle) * boss_mid_r,
-            BOSS_ZONE_MIN_RADIUS, BOSS_ZONE_MAX_RADIUS);
-        spawn_enemy(z6_spec, mini_variant, "miniboss", 7, 31,
-                    mini_dry.X, mini_dry.Y, false, 0.0f);
-
-        const int escort_count = 2 + (i % 3);
-        for (int k = 0; k < escort_count; ++k) {
-            const float escort_angle = mini_angle + (static_cast<float>(k) / static_cast<float>(escort_count)) * TAU_F;
-            const float escort_radius = 10.0f + static_cast<float>(k % 2) * 4.0f;
-            const auto escort_dry = find_dry_spawn_xz(
-                mini_dry.X + std::cos(escort_angle) * escort_radius,
-                mini_dry.Y + std::sin(escort_angle) * escort_radius,
-                BOSS_ZONE_MIN_RADIUS, BOSS_ZONE_MAX_RADIUS);
-            const std::string& escort_variant =
-                z6_spec.normal_variants[static_cast<size_t>(i * 4 + k) % z6_spec.normal_variants.size()];
-            const std::string escort_tier = (k == escort_count - 1) ? "elite" : "heavy";
-            spawn_enemy(z6_spec, escort_variant, escort_tier, 7, 30 + (k % 2),
-                        escort_dry.X, escort_dry.Y, false, 0.0f);
-        }
+    for (int i = 0; i < 6; ++i) {
+        const std::string v_id = kBossVariants[i];
+        const float a = (static_cast<float>(i) / 6.0f) * TAU_F;
+        const float r = boss_mid_r + ((i % 2 == 0) ? 34.0f : -34.0f);
+        const int b_lvl = (i % 2 == 0) ? 31 : 32;
+        spawn_enemy(z6_spec, v_id, "boss", 7, b_lvl, std::cos(a) * r, std::sin(a) * r, false, 0.0f);
     }
     for (int p = 0; p < 6; ++p) {
         const std::string v_id = kBossVariants[(p + 2) % 6];
@@ -1505,7 +1478,6 @@ void GameWorld::spawn_all_zone_encounters() {
 
 void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_down, bool ui_blocks_world) {
     m_elapsed_sec += static_cast<double>(delta);
-    update_fishing(delta);
 
     // Keep the sanctuary's boundary and dais markings stationary.
     // Water surface texture animation remains enabled below for lakes/ocean.
@@ -1518,27 +1490,10 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
         tm.setTextureTranslate(tr.X, tr.Y);
     }
     update_player(delta, keys, key_down, ui_blocks_world);
-    if (m_raft_active && m_raft_root) {
-        const float water = WorldData::get_water_level_at(m_player_pos.X, m_player_pos.Z);
-        const float surface_y = water > -500.0f ? water : m_player_pos.Y;
-        m_raft_root->setPosition(irr::core::vector3df(m_player_pos.X, surface_y - 0.025f, m_player_pos.Z));
-        m_raft_root->setRotation(irr::core::vector3df(0.0f, m_model_yaw * (180.0f / PI_F), 0.0f));
-        m_player_pos.Y = surface_y + 0.075f;
-        m_player_vel.Y = 0.0f;
-        m_is_swimming = false;
-        m_on_floor = true;
-        if (m_player_root) m_player_root->setPosition(m_player_pos);
-    }
-    if (m_navigation_active) {
-        const float dx = m_navigation_target.X - m_player_pos.X;
-        const float dz = m_navigation_target.Z - m_player_pos.Z;
-        if (dx * dx + dz * dz <= 3.5f * 3.5f) {
-            m_navigation_active = false;
-            push_toast("Вы прибыли к отмеченной точке.");
-        }
-    }
     update_portals(delta);
     update_camera(delta);
+    update_fishing(delta);
+    update_fishing_visuals();
     update_minions(delta);
 
     m_cull_timer += delta;
@@ -1574,11 +1529,7 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
                         e.anim_node->setPosition(irr::core::vector3df(0.0f, lerpf(e.model_base_y, 0.22f, fall), 0.0f));
                     }
                 }
-                if (e.death_elapsed >= 3.0f) {
-                    if (e.root) e.root->setVisible(false);
-                    if (m_selected_enemy_idx == idx) m_selected_enemy_idx = -1;
-                    if (m_forced_target_enemy_idx == idx) m_forced_target_enemy_idx = -1;
-                }
+                if (e.death_elapsed >= 3.0f && e.root) e.root->setVisible(false);
                 continue;
             }
             if (e.is_culled) continue;
@@ -1701,11 +1652,7 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
                         e.attack_cooldown = e.attack_interval;
                         e.attack_anim_timer = 0.45f;
                         play_enemy_clip(e, e.is_ranged ? "attack_ranged" : "attack", 1.15f, true);
-                        const int enemy_level_gap = e.mob_level - m_player_level;
-                        const float level_damage_mult = (enemy_level_gap > 0)
-                            ? (1.0f + static_cast<float>(std::min(enemy_level_gap, 10)) * 0.15f)
-                            : std::max(0.45f, 1.0f - static_cast<float>(-enemy_level_gap) * 0.10f);
-                        const float eff_dmg = e.damage * level_damage_mult * std::max(0.30f, 1.0f - e.curse_weaken);
+                        const float eff_dmg = e.damage * std::max(0.30f, 1.0f - e.curse_weaken);
                         if (e.is_ranged) {
                             spawn_enemy_orb(e.pos + irr::core::vector3df(0, 1.3f, 0),
                                             target_pos + irr::core::vector3df(0, 1.0f, 0),
@@ -1883,11 +1830,22 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
     const float terrain_y = WorldData::get_terrain_height(m_player_pos.X, m_player_pos.Z);
     const float water_y = WorldData::get_water_level_at(m_player_pos.X, m_player_pos.Z);
     const float water_depth = (water_y > -500.0f) ? (water_y - terrain_y) : 0.0f;
-    const bool in_shallow = (water_y > -500.0f && water_depth > 0.10f && m_player_pos.Y <= water_y + 0.25f);
-    m_is_swimming = (water_y > -500.0f && water_depth > 0.90f && m_player_pos.Y <= water_y + 0.15f);
+    const bool in_shallow = (!m_on_raft && water_y > -500.0f && water_depth > 0.10f && m_player_pos.Y <= water_y + 0.25f);
+    m_is_swimming = (!m_on_raft && water_y > -500.0f && water_depth > 0.90f && m_player_pos.Y <= water_y + 0.15f);
 
     const bool jump_held = !ui_blocks_world && key_down[keys.jump] && m_portal_cast_remaining <= 0.0f;
-    if (m_is_swimming) {
+    if (m_on_raft) {
+        if (jump_held) {
+            m_on_raft = false;
+            if (m_raft_node) m_raft_node->setVisible(false);
+            m_player_vel.Y = JUMP_VELOCITY * 0.9f;
+            m_on_floor = false;
+            cancel_fishing(false);
+        } else {
+            m_player_vel.Y = 0.0f;
+            m_on_floor = true;
+        }
+    } else if (m_is_swimming) {
         if (jump_held) {
             m_player_vel.Y = JUMP_VELOCITY * 0.85f;
             m_is_swimming = false;
@@ -1935,8 +1893,10 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
         ? ((m_bone_shield_rank >= 3) ? 1.26f : ((m_bone_shield_rank >= 2) ? 1.22f : 1.18f))
         : 1.0f;
     const float water_mult = m_is_swimming ? 0.70f : (in_shallow ? 0.84f : 1.0f);
-    const float target_speed = (is_sprinting ? RUN_SPEED : WALK_SPEED) * shield_boost * water_mult;
-    const bool grounded_or_swim = m_on_floor || m_is_swimming;
+    const float target_speed = m_on_raft
+        ? (is_sprinting ? 13.4f : 10.2f)
+        : ((is_sprinting ? RUN_SPEED : WALK_SPEED) * shield_boost * water_mult);
+    const bool grounded_or_swim = m_on_floor || m_is_swimming || m_on_raft;
 
     if (direction.getLengthSQ() > 0.0f) {
         if (grounded_or_swim) {
@@ -1974,9 +1934,36 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
     }
 
     const float next_ground_y = effective_ground_y(nx, nz);
+    const float next_water_y = WorldData::get_water_level_at(nx, nz);
+    const float next_water_depth = (next_water_y > -500.0f) ? (next_water_y - next_ground_y) : 0.0f;
     m_player_pos.X = nx;
     m_player_pos.Z = nz;
-    if (m_is_swimming) {
+    if (m_on_raft) {
+        if (next_water_y < -500.0f || next_water_depth < 0.06f) {
+            m_on_raft = false;
+            if (m_raft_node) m_raft_node->setVisible(false);
+            m_player_pos.Y = next_ground_y;
+            m_player_vel.Y = 0.0f;
+            m_on_floor = true;
+            cancel_fishing(false);
+            push_toast("Вы сошли с плота на берег");
+        } else {
+            const float bob = std::sin(static_cast<float>(m_elapsed_sec) * 2.8f) * 0.045f;
+            const float pitch_w = std::sin(static_cast<float>(m_elapsed_sec) * 2.2f) * 2.1f;
+            const float roll_w = std::cos(static_cast<float>(m_elapsed_sec) * 1.9f) * 1.8f;
+            m_raft_pos.set(nx, next_water_y + 0.06f + bob, nz);
+            m_raft_yaw = lerp_angle(m_raft_yaw, m_model_yaw, std::min(1.0f, delta * 9.0f));
+            m_player_pos.Y = next_water_y + 0.21f + bob;
+            m_player_vel.Y = 0.0f;
+            m_on_floor = true;
+            m_is_swimming = false;
+            if (m_raft_node) {
+                m_raft_node->setVisible(true);
+                m_raft_node->setPosition(m_raft_pos);
+                m_raft_node->setRotation(irr::core::vector3df(pitch_w, m_raft_yaw * (180.0f / PI_F), roll_w));
+            }
+        }
+    } else if (m_is_swimming) {
         m_player_pos.Y += m_player_vel.Y * delta;
         if (m_player_pos.Y < next_ground_y) m_player_pos.Y = next_ground_y;
         m_on_floor = false;
@@ -1991,17 +1978,32 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
             m_on_floor = true;
         }
     }
+    if (!m_on_raft && m_raft_node && m_raft_node->isVisible()) {
+        m_raft_node->setVisible(false);
+    }
 
     if (m_player_root) m_player_root->setPosition(m_player_pos);
     if (m_player_visual) m_player_visual->setRotation(irr::core::vector3df(0.0f, m_model_yaw * (180.0f / PI_F) + 180.0f, 0.0f));
 
     const float horiz_spd = std::sqrt(m_player_vel.X * m_player_vel.X + m_player_vel.Z * m_player_vel.Z);
-    const bool airborne_now = (!m_on_floor && !m_is_swimming);
+    const bool airborne_now = (!m_on_floor && !m_is_swimming && !m_on_raft);
     if (m_was_airborne && !airborne_now) m_landing_squash = 0.16f;
     m_was_airborne = airborne_now;
     m_landing_squash = std::max(0.0f, m_landing_squash - delta);
 
-    if ((m_is_swimming || in_shallow) && horiz_spd > 0.6f) {
+    if (m_fishing_phase != FishingPhase::Idle && (horiz_spd > 0.35f || airborne_now || m_is_swimming || m_portal_cast_remaining > 0.0f)) {
+        cancel_fishing(true);
+    }
+
+    if (m_on_raft && horiz_spd > 0.7f) {
+        m_raft_wake_timer -= delta;
+        if (m_raft_wake_timer <= 0.0f) {
+            m_raft_wake_timer = 0.28f;
+            const float wake_x = m_player_pos.X - std::sin(m_raft_yaw) * 1.15f;
+            const float wake_z = m_player_pos.Z - std::cos(m_raft_yaw) * 1.15f;
+            spawn_pulse_ring(irr::core::vector3df(wake_x, next_water_y + 0.04f, wake_z), color_f(0.68f, 0.94f, 1.0f, 0.62f), 2.5f);
+        }
+    } else if ((m_is_swimming || in_shallow) && horiz_spd > 0.6f) {
         m_water_ripple_timer -= delta;
         if (m_water_ripple_timer <= 0.0f) {
             m_water_ripple_timer = m_is_swimming ? 0.34f : 0.42f;
@@ -2016,7 +2018,8 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
     }
 
     // Automatic staff melee / necrotic bolt combat when auto-attack is enabled (or low mana)
-    if (m_auto_attack_enabled && !in_safe && m_staff_swing_cd <= 0.0f && m_action_lock_timer <= 0.0f && m_portal_cast_remaining <= 0.0f) {
+    if (m_auto_attack_enabled && !in_safe && m_fishing_phase == FishingPhase::Idle &&
+        m_staff_swing_cd <= 0.0f && m_action_lock_timer <= 0.0f && m_portal_cast_remaining <= 0.0f) {
         float frenzy_mult = 1.0f;
         if (m_blood_frenzy_timer > 0.0f) {
             frenzy_mult += (m_blood_frenzy_rank >= 3) ? 0.45f : ((m_blood_frenzy_rank == 2) ? 0.35f : 0.25f);
@@ -2080,7 +2083,11 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
         float target_pitch = 0.0f;
         float target_y_off = 0.0f;
         irr::core::vector3df target_sm(1, 1, 1);
-        if (m_is_swimming) {
+        if (m_on_raft) {
+            target_pitch = 0.0f;
+            target_y_off = 0.0f;
+            target_sm.set(1, 1, 1);
+        } else if (m_is_swimming) {
             target_pitch = (horiz_spd > 0.4f) ? 14.0f : 4.5f;
             target_y_off = std::sin(static_cast<float>(m_elapsed_sec) * 6.0f) * 0.06f;
         } else if (airborne_now) {
@@ -2095,8 +2102,12 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
         m_player_anim->setPosition(irr::core::vector3df(0.0f, m_player_base_y + target_y_off, 0.0f));
         m_player_anim->setScale(target_sm * m_player_base_scale);
 
-        if (m_action_lock_timer <= 0.0f) {
-            if (airborne_now) {
+        if (m_fishing_phase != FishingPhase::Idle) {
+            play_player_clip("idle", 0.85f);
+        } else if (m_action_lock_timer <= 0.0f) {
+            if (m_on_raft) {
+                play_player_clip("idle", 0.90f);
+            } else if (airborne_now) {
                 play_player_clip((horiz_spd > 1.4f) ? "run" : "idle", (horiz_spd > 1.4f) ? 0.50f : 0.65f);
             } else if (m_is_swimming) {
                 play_player_clip((horiz_spd > 0.4f) ? "run" : "idle", (horiz_spd > 0.4f) ? 0.85f : 0.75f);
@@ -2110,7 +2121,7 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
         }
         const bool missing_idle = m_necro_asset.clips.count("idle") == 0;
         const bool missing_walk = m_necro_asset.clips.count("walk") == 0 && m_necro_asset.clips.count("run") == 0;
-        if (missing_idle || (horiz_spd > 0.35f && missing_walk)) {
+        if (!m_on_raft && (missing_idle || (horiz_spd > 0.35f && missing_walk))) {
             m_player_anim_phase = std::fmod(m_player_anim_phase + delta * (horiz_spd > 0.35f ? 7.0f : 1.8f), TAU_F);
             const float bob = horiz_spd > 0.35f ? std::fabs(std::sin(m_player_anim_phase)) * 0.025f : std::sin(m_player_anim_phase) * 0.012f;
             m_player_anim->setPosition(irr::core::vector3df(0.0f, m_player_base_y + target_y_off + bob, 0.0f));
@@ -2183,7 +2194,7 @@ void GameWorld::handle_world_left_click(int screen_x, int screen_y) {
     );
 
     float best_t = 65.0f;
-    int hit_kind = 0; // 1=merchant, 2=pickup, 3=enemy, 4=minion, 5=quest_npc
+    int hit_kind = 0; // 1=merchant, 2=pickup, 3=enemy, 4=minion, 5=quest_npc, 6=angler_npc
     int hit_idx = -1;
 
     // 1. Quartermaster Morgain NPC
@@ -2195,18 +2206,21 @@ void GameWorld::handle_world_left_click(int screen_x, int screen_y) {
         }
     }
 
-    // 1b. Fisher NPC
-    {
-        const float t = ray_sphere_t(ray, m_fisher_pos + irr::core::vector3df(0.0f, 1.0f, 0.0f), 1.35f);
-        if (t >= 0.0f && t < best_t) { best_t = t; hit_kind = 6; }
-    }
-
-    // 1c. Quest Giver NPC
+    // 1b. Quest Giver NPC
     {
         const float t = ray_sphere_t(ray, m_quest_npc_pos + irr::core::vector3df(0.0f, 1.15f, 0.0f), 1.40f);
         if (t >= 0.0f && t < best_t) {
             best_t = t;
             hit_kind = 5;
+        }
+    }
+
+    // 1c. Old Angler Trainer NPC
+    {
+        const float t = ray_sphere_t(ray, m_angler_npc_pos + irr::core::vector3df(0.0f, 1.15f, 0.0f), 1.45f);
+        if (t >= 0.0f && t < best_t) {
+            best_t = t;
+            hit_kind = 6;
         }
     }
 
@@ -2252,26 +2266,17 @@ void GameWorld::handle_world_left_click(int screen_x, int screen_y) {
 
     if (hit_kind == 1) {
         m_shop_open_req = true;
-    } else if (hit_kind == 6) {
-        if (m_player_pos.getDistanceFromSQ(m_fisher_pos) > 100.0f) {
-            push_toast("Подойдите ближе к Рыбаку!");
-        } else if (!m_fishing_unlocked) {
-            if (m_player_gold < 50) push_toast("Рыбак обучит рыбалке и вызову плота за 50 золота.");
-            else {
-                m_player_gold -= 50;
-                m_fishing_unlocked = true;
-                m_raft_unlocked = true;
-                push_toast("Изучены «Вызов плота» и «Рыбалка»! Удочка выдана.");
-                push_log("[Умения] Рыбак обучил вас рыбалке и вызову плота.", "system");
-            }
-        } else {
-            push_toast("Рыбалка изучена. Умения доступны в книге [K].");
-        }
     } else if (hit_kind == 5) {
         if (!is_near_quest_npc()) {
             push_toast("Подойдите ближе к Хранителю Заветов!");
         } else {
             m_quest_open_req = true;
+        }
+    } else if (hit_kind == 6) {
+        if (!is_near_angler_npc()) {
+            push_toast("Подойдите ближе к Старому Рыболову!");
+        } else {
+            m_angler_open_req = true;
         }
     } else if (hit_kind == 2 && hit_idx >= 0) {
         if (m_pickups[static_cast<size_t>(hit_idx)].pos.getDistanceFromSQ(m_player_pos) > 256.0f) {
@@ -2338,26 +2343,8 @@ void GameWorld::select_minion(int minion_id) {
     m_selected_minion_id = (m_selected_minion_id == minion_id) ? -1 : minion_id;
 }
 
-void GameWorld::set_minion_stance(int stance) {
-    m_minion_stance = clampi(stance, 0, 2);
-    m_forced_target_enemy_idx = -1;
-    for (auto& u : m_minions) {
-        u.cached_target_idx = -1;
-        u.pending_target_idx = -1;
-        u.windup_timer = 0.0f;
-        u.ai_timer = 0.0f;
-    }
-    const char* labels[3] = {"Миньоны атакуют всех врагов", "Миньоны защищают хозяина", "Миньоны следуют за вами без атаки"};
-    push_toast(labels[m_minion_stance]);
-    if (m_audio) m_audio->play_ui_click();
-}
-
 void GameWorld::command_minions_attack() {
     if (m_dead) return;
-    if (m_minion_stance == 2) {
-        push_toast("Армия в режиме следования — сначала выберите боевой режим.");
-        return;
-    }
     if (m_minions.empty()) {
         push_toast("Нет призванных миньонов!");
         return;
@@ -2385,17 +2372,6 @@ void GameWorld::command_minions_attack() {
 }
 
 void GameWorld::update_minions(float delta) {
-    if (m_raft_active) {
-        for (auto& u : m_minions) {
-            if (u.root) u.root->setVisible(false);
-            if (u.ring_node) u.ring_node->setVisible(false);
-        }
-        return;
-    }
-    for (auto& u : m_minions) {
-        if (u.root) u.root->setVisible(true);
-        if (u.ring_node) u.ring_node->setVisible(true);
-    }
     const float p_yaw = m_model_yaw;
     const float pr_sq = m_player_pos.X * m_player_pos.X + m_player_pos.Z * m_player_pos.Z;
     const bool in_safe = (pr_sq <= SAFE_ZONE_RADIUS * SAFE_ZONE_RADIUS);
@@ -2433,42 +2409,24 @@ void GameWorld::update_minions(float delta) {
         u.clip_hold_timer = std::max(0.0f, u.clip_hold_timer - delta);
         u.ai_timer -= delta;
 
-        if (m_minion_stance == 2 || in_safe) {
-            u.cached_target_idx = -1;
-        } else if (m_forced_target_enemy_idx >= 0) {
+        if (m_forced_target_enemy_idx >= 0) {
             u.cached_target_idx = m_forced_target_enemy_idx;
+        } else if (in_safe) {
+            u.cached_target_idx = -1;
         } else {
             if (u.cached_target_idx >= 0) {
-                if (u.cached_target_idx >= static_cast<int>(m_enemies.size())) {
+                if (u.cached_target_idx >= static_cast<int>(m_enemies.size()) ||
+                    m_enemies[static_cast<size_t>(u.cached_target_idx)].dead ||
+                    m_enemies[static_cast<size_t>(u.cached_target_idx)].is_culled ||
+                    m_enemies[static_cast<size_t>(u.cached_target_idx)].pos.getDistanceFromSQ(m_player_pos) > combat_leash_sq) {
                     u.cached_target_idx = -1;
-                } else {
-                    const EnemyUnit& current = m_enemies[static_cast<size_t>(u.cached_target_idx)];
-                    if (current.dead || current.is_culled ||
-                        current.pos.getDistanceFromSQ(m_player_pos) > combat_leash_sq ||
-                        (m_minion_stance == 1 && current.cached_target_kind != 1)) {
-                        u.cached_target_idx = -1;
-                    }
                 }
             }
             if (u.cached_target_idx < 0 && u.ai_timer <= 0.0f) {
                 u.ai_timer = 0.22f;
-                if (m_minion_stance == 0) {
-                    u.cached_target_idx = nearest_enemy_within(u.pos, search_lim);
-                    if (u.cached_target_idx < 0) {
-                        u.cached_target_idx = nearest_enemy_within(m_player_pos, search_lim);
-                    }
-                } else {
-                    float best_d_sq = search_lim * search_lim;
-                    for (int enemy_idx : m_active_enemy_indices) {
-                        if (enemy_idx < 0 || enemy_idx >= static_cast<int>(m_enemies.size())) continue;
-                        const EnemyUnit& candidate = m_enemies[static_cast<size_t>(enemy_idx)];
-                        if (candidate.dead || candidate.is_culled || candidate.cached_target_kind != 1) continue;
-                        const float d_sq = u.pos.getDistanceFromSQ(candidate.pos);
-                        if (d_sq < best_d_sq) {
-                            best_d_sq = d_sq;
-                            u.cached_target_idx = enemy_idx;
-                        }
-                    }
+                u.cached_target_idx = nearest_enemy_within(u.pos, search_lim);
+                if (u.cached_target_idx < 0) {
+                    u.cached_target_idx = nearest_enemy_within(m_player_pos, search_lim);
                 }
             }
         }
@@ -2683,15 +2641,7 @@ void GameWorld::update_minions(float delta) {
                 }
             }
         }
-        const float minion_ground_y = effective_ground_y(u.pos.X, u.pos.Z);
-        const float minion_water_y = WorldData::get_water_level_at(u.pos.X, u.pos.Z);
-        const float minion_water_depth = (minion_water_y > -500.0f) ? (minion_water_y - minion_ground_y) : 0.0f;
-        const bool minion_swimming = minion_water_depth > 0.55f && u.pos.Y <= minion_water_y + 0.25f;
-        if (minion_swimming) {
-            u.pos.Y = minion_water_y - 0.62f + std::sin(static_cast<float>(m_elapsed_sec) * 3.2f + static_cast<float>(u.id)) * 0.055f;
-        } else {
-            u.pos.Y = minion_ground_y;
-        }
+        u.pos.Y = effective_ground_y(u.pos.X, u.pos.Z);
 
         const auto anim_asset = m_minion_assets.find(u.unit_type);
         const SkinnedModelAsset dummy_asset;
@@ -2704,9 +2654,8 @@ void GameWorld::update_minions(float delta) {
         }
 
         const float hspd = std::hypot(u.vel.X, u.vel.Z);
-        std::string requested_clip = minion_swimming ? "swim" : "idle";
+        std::string requested_clip = "idle";
         float clip_speed_scale = 1.0f;
-        if (minion_swimming && u_asset.clips.count("swim") == 0) requested_clip = "idle";
         if (u.action_lock_timer > 0.0f) {
             requested_clip = (u.unit_type == "mage" || u.unit_type == "crossbow") ? "attack_ranged" : "attack";
         } else if (hspd > 0.35f) {
@@ -3068,6 +3017,7 @@ void GameWorld::refresh_minimap_blips() {
         }
     }
     m_minimap_blips.push_back({4, "quest_npc", m_quest_npc_pos.X, m_quest_npc_pos.Z});
+    m_minimap_blips.push_back({6, "angler_npc", m_angler_npc_pos.X, m_angler_npc_pos.Z});
     for (const auto& aq : m_active_quests) {
         if (aq.ready_to_turn_in) continue;
         if (const QuestDef* def = find_quest_def(aq.quest_id)) {
@@ -3274,16 +3224,16 @@ void GameWorld::cast_curse_weakness() {
         }
     }
     spawn_pulse_ring(center, color_f(0.72f, 0.28f, 0.92f), 10.5f);
-    const float weaken = (m_curse_weakness_rank >= 2) ? 0.20f : 0.15f;
-    const float vuln = (m_curse_weakness_rank >= 2) ? 0.15f : 0.10f;
+    const float weaken = (m_curse_weakness_rank >= 2) ? 0.35f : 0.25f;
+    const float vuln = (m_curse_weakness_rank >= 2) ? 0.32f : 0.22f;
     int affected = 0;
     for (int idx : m_active_enemy_indices) {
         EnemyUnit& e = m_enemies[static_cast<size_t>(idx)];
         if (!e.dead && e.pos.getDistanceFromSQ(center) <= 10.5f * 10.5f) {
-            e.curse_timer = 5.0f;
+            e.curse_timer = 10.0f;
             e.curse_weaken = weaken;
             e.curse_vuln = vuln;
-            e.slow_timer = std::max(e.slow_timer, 2.0f);
+            e.slow_timer = std::max(e.slow_timer, 3.5f);
             e.player_aggro_timer = std::max(e.player_aggro_timer, 12.0f);
             ++affected;
         }
@@ -3427,8 +3377,6 @@ void GameWorld::toggle_auto_attack() {
 }
 
 bool GameWorld::is_ability_unlocked(const std::string& id) const {
-    if (id == "raft_call") return m_raft_unlocked;
-    if (id == "fishing_cast") return m_fishing_unlocked;
     if (id == "bone_shield") return m_bone_shield_rank > 0;
     if (id == "curse_weakness") return m_curse_weakness_rank > 0;
     if (id == "corpse_explosion") return m_corpse_explosion_rank > 0;
@@ -3437,6 +3385,8 @@ bool GameWorld::is_ability_unlocked(const std::string& id) const {
     if (id == "summon_tank") return compute_squad_caps().tank > 0;
     if (id == "summon_mage") return compute_squad_caps().mage > 0;
     if (id == "summon_crossbow") return compute_squad_caps().crossbow > 0;
+    if (id == "fishing_rod") return m_learned_fishing;
+    if (id == "summon_raft") return m_learned_raft;
     return true;
 }
 
@@ -3486,6 +3436,9 @@ void GameWorld::damage_player(float amount, int attacker_enemy_idx) {
     }
 
     if (m_hp <= 0.0f) {
+        cancel_fishing(false);
+        m_on_raft = false;
+        if (m_raft_node) m_raft_node->setVisible(false);
         m_dead = true;
         m_respawn_timer = 2.5f;
         play_player_clip("death", 1.0f, true);
@@ -3516,24 +3469,9 @@ void GameWorld::damage_enemy(int enemy_idx, float amount, int source_kind, bool 
     if (enemy_idx < 0 || enemy_idx >= static_cast<int>(m_enemies.size())) return;
     EnemyUnit& e = m_enemies[static_cast<size_t>(enemy_idx)];
     if (e.dead) return;
-    const int level_diff = e.mob_level - m_player_level;
-    bool extreme_level_hit = false;
-    float level_damage_mult = 1.0f;
-    if (level_diff >= 7) {
-        if (randf01() >= 0.01f) return;
-        amount = 1.0f;
-        extreme_level_hit = true;
-    } else if (level_diff > 0) {
-        static const float hit_chance_by_level[] = {1.0f, 0.75f, 0.60f, 0.40f, 0.20f, 0.10f, 0.10f};
-        static const float damage_mult_by_level[] = {1.0f, 0.75f, 0.60f, 0.40f, 0.20f, 0.10f, 0.10f};
-        if (randf01() >= hit_chance_by_level[std::min(level_diff, 6)]) return;
-        level_damage_mult = damage_mult_by_level[std::min(level_diff, 6)];
-    } else if (level_diff < 0) {
-        level_damage_mult = std::min(2.0f, 1.0f + static_cast<float>(-level_diff) * 0.12f);
-    }
-    const float curse_army_bonus = (e.curse_timer > 0.0f && source_kind == 1) ? 0.10f : 0.0f;
+    const float curse_army_bonus = (e.curse_timer > 0.0f && source_kind == 1) ? 0.20f : 0.0f;
     const float curse_mult = (e.curse_timer > 0.0f) ? (1.0f + e.curse_vuln + curse_army_bonus) : 1.0f;
-    const float applied = extreme_level_hit ? 1.0f : std::max(1.0f, amount * level_damage_mult * curse_mult);
+    const float applied = std::max(1.0f, amount * curse_mult);
     e.hp = std::max(0.0f, e.hp - applied);
     e.hit_flash_timer = 0.22f;
     e.player_aggro_timer = std::max(e.player_aggro_timer, (source_kind == 0) ? 14.0f : 12.0f);
@@ -3604,7 +3542,7 @@ void GameWorld::award_xp(int amount) {
         m_player_xp -= m_player_xp_next;
         m_player_level += 1;
         m_talent_points += 1;
-        m_player_xp_next = static_cast<int>(std::lround(static_cast<float>(m_player_xp_next) * 1.42f + 175.5f));
+        m_player_xp_next = static_cast<int>(std::lround(static_cast<float>(m_player_xp_next) * 1.42f + 87.75f));
         leveled = true;
     }
     if (m_player_level >= MAX_PLAYER_LEVEL) {
@@ -3623,9 +3561,30 @@ void GameWorld::award_xp(int amount) {
 }
 
 void GameWorld::trigger_ability(const std::string& ability_id) {
-    if (ability_id == "raft_call") summon_or_dismiss_raft();
-    else if (ability_id == "fishing_cast") cast_or_reel_fishing();
-    else if (ability_id == "summon_minion") summon_unit_type("minion", true);
+    if (ability_id == "fishing_rod") {
+        if (!m_learned_fishing) {
+            push_toast("Изучите умение «Рыбалка» у Старого Рыболова в Святилище!");
+            return;
+        }
+        if (m_fishing_phase == FishingPhase::Biting) {
+            try_reel_fish();
+        } else if (m_fishing_phase == FishingPhase::Casting || m_fishing_phase == FishingPhase::Waiting) {
+            cancel_fishing(true);
+        } else if (m_fishing_phase == FishingPhase::Idle) {
+            start_fishing();
+        }
+        return;
+    }
+    if (ability_id == "summon_raft") {
+        toggle_raft();
+        return;
+    }
+
+    if (m_fishing_phase != FishingPhase::Idle && ability_id != "auto_attack") {
+        cancel_fishing(false);
+    }
+
+    if (ability_id == "summon_minion") summon_unit_type("minion", true);
     else if (ability_id == "summon_tank") summon_unit_type("tank", true);
     else if (ability_id == "summon_mage") summon_unit_type("mage", true);
     else if (ability_id == "summon_crossbow") summon_unit_type("crossbow", true);
@@ -3668,9 +3627,8 @@ SquadCaps GameWorld::compute_squad_caps() const {
     const int legion_bonus = (get_talent_rank("legion") > 0) ? 2 : 0;
     const int triad_bonus = m_syn_triad ? 1 : 0;
     const int non_minion = c.tank + c.crossbow + c.mage;
-    const int total_army_cap = MAX_ARMY + std::max(0, gear.max_minions);
-    c.minion = std::min(base_minions + legion_bonus + triad_bonus + gear.max_minions, std::max(0, total_army_cap - non_minion));
-    c.total = std::min(total_army_cap, non_minion + c.minion);
+    c.minion = std::min(base_minions + legion_bonus + triad_bonus + gear.max_minions, std::max(0, MAX_ARMY - non_minion));
+    c.total = std::min(MAX_ARMY, non_minion + c.minion);
     return c;
 }
 
@@ -3801,7 +3759,7 @@ void GameWorld::summon_squad() {
                                    m_syn_army_magic, m_grave_resilience_rank, unholy_rank, vamp_rank, true);
             updated.push_back(u);
             ++cnt;
-        } else if (cnt < known_limit(sl.kind) && static_cast<int>(updated.size()) < caps.total) {
+        } else if (cnt < known_limit(sl.kind) && static_cast<int>(updated.size()) < MAX_ARMY) {
             MinionUnit u;
             u.id = m_next_minion_id++;
             u.unit_type = sl.kind;
@@ -3879,7 +3837,7 @@ void GameWorld::summon_unit_type(const std::string& kind, bool consume_mana) {
     for (const auto& u : m_minions) {
         if (u.unit_type == kind) ++existing_count;
     }
-    if (existing_count >= cap_for_kind || static_cast<int>(m_minions.size()) >= caps.total) {
+    if (existing_count >= cap_for_kind || static_cast<int>(m_minions.size()) >= MAX_ARMY) {
         push_toast("Достигнут лимит этого типа миньонов!");
         return;
     }
@@ -3971,30 +3929,17 @@ int GameWorld::get_talent_rank(const std::string& id) const {
     return (it != m_talent_ranks.end()) ? it->second : 0;
 }
 
-bool GameWorld::can_allocate_talent(const std::string& talent_id) const {
-    if (m_talent_points <= 0) return false;
+void GameWorld::allocate_talent(const std::string& talent_id) {
+    if (m_talent_points <= 0) return;
     const auto& defs = WorldData::get_talent_defs();
     const TalentDef* found = nullptr;
     for (const auto& td : defs) {
         if (td.id == talent_id) { found = &td; break; }
     }
-    if (!found) return false;
+    if (!found) return;
     const int cur = get_talent_rank(talent_id);
-    if (cur >= found->max_rank || m_player_level < found->min_level) return false;
-    if (!found->req_id.empty() && get_talent_rank(found->req_id) < found->req_rank) return false;
-    const bool increases_army = talent_id == "minion_ranks" || talent_id == "tank_ranks" ||
-        talent_id == "mage_ranks" || talent_id == "crossbow_ranks" || talent_id == "legion";
-    if (increases_army) {
-        const GearBonuses gear = LootSystem::compute_gear_bonuses(m_equipped_gear);
-        const int total_army_cap = MAX_ARMY + std::max(0, gear.max_minions);
-        if (compute_squad_caps().total >= total_army_cap) return false;
-    }
-    return true;
-}
-
-void GameWorld::allocate_talent(const std::string& talent_id) {
-    if (!can_allocate_talent(talent_id)) return;
-    const int cur = get_talent_rank(talent_id);
+    if (cur >= found->max_rank || m_player_level < found->min_level) return;
+    if (!found->req_id.empty() && get_talent_rank(found->req_id) < found->req_rank) return;
 
     m_talent_ranks[talent_id] = cur + 1;
     m_talent_points -= 1;
@@ -4247,6 +4192,11 @@ void GameWorld::create_portal_pair() {
 }
 
 void GameWorld::teleport_to_portal_destination(const irr::core::vector3df& destination, const irr::core::vector3df& exit_offset) {
+    cancel_fishing(false);
+    if (m_on_raft) {
+        m_on_raft = false;
+        if (m_raft_node) m_raft_node->setVisible(false);
+    }
     const float tx = destination.X + exit_offset.X;
     const float tz = destination.Z + exit_offset.Z;
     m_player_pos.set(tx, effective_ground_y(tx, tz), tz);
@@ -4266,6 +4216,11 @@ void GameWorld::teleport_to_portal_destination(const irr::core::vector3df& desti
 
 void GameWorld::teleport_to_zone(int zone_level) {
     if (m_dead) return;
+    cancel_fishing(false);
+    if (m_on_raft) {
+        m_on_raft = false;
+        if (m_raft_node) m_raft_node->setVisible(false);
+    }
     float target_r = 0.0f;
     if (zone_level >= 1 && zone_level <= 6) {
         const auto& specs = WorldData::get_zone_specs();
@@ -4283,7 +4238,7 @@ void GameWorld::teleport_to_zone(int zone_level) {
         const float sx = m_player_pos.X + std::sin(m_model_yaw) * u.form_local_z + std::cos(m_model_yaw) * u.form_local_x;
         const float sz = m_player_pos.Z + std::cos(m_model_yaw) * u.form_local_z - std::sin(m_model_yaw) * u.form_local_x;
         u.pos.set(sx, effective_ground_y(sx, sz), sz);
-        u.vel.set(0, 0, 0);
+        u.vel.set(0.0f, 0.0f, 0.0f);
         if (u.root) u.root->setPosition(u.pos);
     }
     update_enemies_and_culling(0.0f);
@@ -4437,67 +4392,6 @@ void GameWorld::collect_nearby_loot() {
     if (!any) push_toast("Рядом нет трофеев для сбора");
 }
 
-void GameWorld::move_item(const std::string& source_type, int source_index, const std::string& source_slot,
-                         const std::string& target_type, int target_index, const std::string& target_slot) {
-    auto slot_compatible = [](const std::string& item_slot, const std::string& slot) {
-        if (item_slot == slot) return true;
-        const bool item_ring = item_slot == "ring1" || item_slot == "ring2";
-        const bool target_ring = slot == "ring1" || slot == "ring2";
-        return item_ring && target_ring;
-    };
-    if (source_type == "inv" && target_type == "inv") {
-        if (source_index < 0 || target_index < 0 || source_index >= static_cast<int>(m_inventory.size()) ||
-            target_index >= static_cast<int>(m_inventory.size()) || source_index == target_index ||
-            !m_inventory[static_cast<size_t>(source_index)].valid) return;
-        std::swap(m_inventory[static_cast<size_t>(source_index)], m_inventory[static_cast<size_t>(target_index)]);
-        if (m_audio) m_audio->play_ui_click();
-        return;
-    }
-    bool gear_changed = false;
-    if (source_type == "inv" && target_type == "equip") {
-        if (source_index < 0 || source_index >= static_cast<int>(m_inventory.size())) return;
-        Item& incoming = m_inventory[static_cast<size_t>(source_index)];
-        auto eq_it = m_equipped_gear.find(target_slot);
-        if (!incoming.valid || incoming.kind != "equipment" || incoming.item_level > m_player_level ||
-            eq_it == m_equipped_gear.end() || !slot_compatible(incoming.slot, target_slot)) return;
-        Item previous = eq_it->second;
-        Item equipped = incoming;
-        equipped.slot = target_slot;
-        if (previous.valid) previous.slot = target_slot;
-        eq_it->second = equipped;
-        incoming = previous;
-        gear_changed = true;
-    } else if (source_type == "equip" && target_type == "inv") {
-        auto eq_it = m_equipped_gear.find(source_slot);
-        if (eq_it == m_equipped_gear.end() || !eq_it->second.valid ||
-            target_index < 0 || target_index >= static_cast<int>(m_inventory.size())) return;
-        Item& destination = m_inventory[static_cast<size_t>(target_index)];
-        if (destination.valid && (destination.kind != "equipment" || destination.item_level > m_player_level ||
-            !slot_compatible(destination.slot, source_slot))) return;
-        std::swap(eq_it->second, destination);
-        if (eq_it->second.valid) eq_it->second.slot = source_slot;
-        if (destination.valid) destination.slot = source_slot;
-        gear_changed = true;
-    } else if (source_type == "equip" && target_type == "equip") {
-        if (source_slot == target_slot) return;
-        auto from_it = m_equipped_gear.find(source_slot);
-        auto to_it = m_equipped_gear.find(target_slot);
-        if (from_it == m_equipped_gear.end() || to_it == m_equipped_gear.end() || !from_it->second.valid ||
-            !slot_compatible(from_it->second.slot, target_slot) ||
-            (to_it->second.valid && !slot_compatible(to_it->second.slot, source_slot))) return;
-        std::swap(from_it->second, to_it->second);
-        if (from_it->second.valid) from_it->second.slot = source_slot;
-        if (to_it->second.valid) to_it->second.slot = target_slot;
-        gear_changed = true;
-    }
-    if (gear_changed) {
-        if (m_audio) m_audio->play_ui_click();
-        m_char_equip_anim_req = true;
-        apply_player_stats(false);
-        reconcile_squad_caps();
-    }
-}
-
 void GameWorld::equip_or_use_item(int inv_idx) {
     if (inv_idx < 0 || inv_idx >= static_cast<int>(m_inventory.size())) return;
     Item& item = m_inventory[static_cast<size_t>(inv_idx)];
@@ -4558,25 +4452,19 @@ void GameWorld::equip_or_use_item(int inv_idx) {
         return;
     }
 
+    if (item.kind == "fish") {
+        push_toast("Улов можно выгодно продать Интенданту Моргрейну!");
+        return;
+    }
+
     if (item.item_level > m_player_level) {
         push_toast("Нельзя надеть предмет выше вашего уровня!");
         return;
     }
-    std::string target_slot = item.slot;
-    if (target_slot == "ring1" || target_slot == "ring2") {
-        const std::string other_slot = (target_slot == "ring1") ? "ring2" : "ring1";
-        auto preferred = m_equipped_gear.find(target_slot);
-        auto other = m_equipped_gear.find(other_slot);
-        if (preferred != m_equipped_gear.end() && preferred->second.valid &&
-            other != m_equipped_gear.end() && !other->second.valid) target_slot = other_slot;
-    }
-    auto it_eq = m_equipped_gear.find(target_slot);
+    auto it_eq = m_equipped_gear.find(item.slot);
     if (it_eq == m_equipped_gear.end()) return;
     Item prev = it_eq->second;
-    Item equipped = item;
-    equipped.slot = target_slot;
-    if (prev.valid) prev.slot = target_slot;
-    it_eq->second = equipped;
+    it_eq->second = item;
     m_inventory[static_cast<size_t>(inv_idx)] = prev;
     if (m_audio) m_audio->play_ui_click();
     m_char_equip_anim_req = true;
@@ -4843,6 +4731,17 @@ void GameWorld::set_model_adjustment(const std::string& model_id, const ModelAdj
         return;
     }
 
+    if (model_id == "angler_npc") {
+        if (!m_angler_npc_asset.valid || !m_angler_npc_node) return;
+        const float yaw_deg = std::atan2(-m_angler_npc_pos.X, -m_angler_npc_pos.Z) * (180.0f / PI_F) + 180.0f;
+        const float sc = (1.86f / std::max(0.1f, m_angler_npc_asset.height)) * adj.scale;
+        const float gy = model_ground_offset(m_angler_npc_asset, sc, adj) + adj.ground_offset;
+        m_angler_npc_node->setScale(irr::core::vector3df(sc));
+        m_angler_npc_node->setPosition(irr::core::vector3df(m_angler_npc_pos.X, m_angler_npc_pos.Y + gy, m_angler_npc_pos.Z));
+        m_angler_npc_node->setRotation(compose_model_rotation(yaw_deg, m_angler_npc_asset, adj));
+        return;
+    }
+
     if (model_id.rfind("skeleton_", 0) == 0) {
         const std::string kind = model_id.substr(9);
         auto asset_it = m_minion_assets.find(kind);
@@ -4995,6 +4894,30 @@ bool GameWorld::replace_model_file(const std::string& model_id, const std::strin
             }
         }
         if (old_mesh) old_mesh->drop();
+    } else if (asset_id == "angler_npc") {
+        SkinnedModelAsset fresh = load_asset(color_f(0.46f, 0.72f, 0.88f), ModelLoader::monster_clips());
+        if (!fresh.valid) return false;
+        irr::scene::ISkinnedMesh* old_mesh = m_angler_npc_asset.mesh;
+        m_angler_npc_asset = fresh;
+        const ModelAdjustment aadj = get_model_adjustment("angler_npc");
+        if (m_angler_npc_node) {
+            m_angler_npc_node->setMesh(fresh.mesh);
+            const float yaw_deg = std::atan2(-m_angler_npc_pos.X, -m_angler_npc_pos.Z) * (180.0f / PI_F) + 180.0f;
+            const float sc = (1.86f / std::max(0.1f, fresh.height)) * aadj.scale;
+            const float gy = model_ground_offset(fresh, sc, aadj) + aadj.ground_offset;
+            m_angler_npc_node->setScale(irr::core::vector3df(sc));
+            m_angler_npc_node->setPosition(irr::core::vector3df(m_angler_npc_pos.X, m_angler_npc_pos.Y + gy, m_angler_npc_pos.Z));
+            m_angler_npc_node->setRotation(compose_model_rotation(yaw_deg, fresh, aadj));
+            auto it_clip = fresh.clips.find("idle");
+            if (it_clip != fresh.clips.end()) {
+                const irr::f32 f = it_clip->second.start_frame;
+                m_angler_npc_node->setFrameLoop(static_cast<irr::s32>(f), static_cast<irr::s32>(f));
+                m_angler_npc_node->setAnimationSpeed(0.0f);
+                m_angler_npc_node->setLoopMode(false);
+                m_angler_npc_node->setCurrentFrame(f);
+            }
+        }
+        if (old_mesh) old_mesh->drop();
     } else {
         const auto defs = WorldData::get_monster_defs();
         auto def_it = defs.find(asset_id);
@@ -5077,9 +5000,7 @@ float GameWorld::get_ability_max_cooldown(const std::string& id) const {
 
 const EnemyUnit* GameWorld::get_selected_target() const {
     if (m_selected_enemy_idx >= 0 && m_selected_enemy_idx < static_cast<int>(m_enemies.size())) {
-        const EnemyUnit& selected = m_enemies[static_cast<size_t>(m_selected_enemy_idx)];
-        if (selected.dead && selected.death_elapsed >= 3.0f) return nullptr;
-        return &selected;
+        return &m_enemies[static_cast<size_t>(m_selected_enemy_idx)];
     }
     return nullptr;
 }
@@ -5100,6 +5021,68 @@ bool GameWorld::pop_quest_open_request() {
     const bool r = m_quest_open_req;
     m_quest_open_req = false;
     return r;
+}
+
+bool GameWorld::pop_angler_open_request() {
+    const bool r = m_angler_open_req;
+    m_angler_open_req = false;
+    return r;
+}
+
+bool GameWorld::is_near_angler_npc() const {
+    return m_player_pos.getDistanceFromSQ(m_angler_npc_pos) <= (9.5f * 9.5f);
+}
+
+bool GameWorld::buy_fishing_skill() {
+    if (!is_near_angler_npc()) {
+        push_toast("Подойдите ближе к Старому Рыболову!");
+        return false;
+    }
+    if (m_learned_fishing) {
+        push_toast("Умение «Рыбалка» уже изучено!");
+        return false;
+    }
+    const int cost = get_fishing_skill_cost();
+    if (m_player_gold < cost) {
+        push_toast("Недостаточно золота (" + std::to_string(cost) + " зол.)!");
+        return false;
+    }
+    m_player_gold -= cost;
+    m_learned_fishing = true;
+    m_pending_auto_slots.push_back("fishing_rod");
+    if (m_audio) m_audio->play_level_up();
+    push_toast("Изучено умение: Рыбалка (Удочка)!");
+    push_log("[Обучение] Изучено умение «Рыбалка» (" + std::to_string(cost) + " зол.).", "system");
+    return true;
+}
+
+bool GameWorld::buy_raft_skill() {
+    if (!is_near_angler_npc()) {
+        push_toast("Подойдите ближе к Старому Рыболову!");
+        return false;
+    }
+    if (m_learned_raft) {
+        push_toast("Умение «Плот» уже изучено!");
+        return false;
+    }
+    const int cost = get_raft_skill_cost();
+    if (m_player_gold < cost) {
+        push_toast("Недостаточно золота (" + std::to_string(cost) + " зол.)!");
+        return false;
+    }
+    m_player_gold -= cost;
+    m_learned_raft = true;
+    m_pending_auto_slots.push_back("summon_raft");
+    if (m_audio) m_audio->play_level_up();
+    push_toast("Изучено умение: Плот!");
+    push_log("[Обучение] Изучено умение «Плот» (" + std::to_string(cost) + " зол.).", "system");
+    return true;
+}
+
+std::vector<std::string> GameWorld::consume_pending_auto_slots() {
+    auto out = std::move(m_pending_auto_slots);
+    m_pending_auto_slots.clear();
+    return out;
 }
 
 bool GameWorld::pop_char_equip_anim_trigger() {
@@ -5173,40 +5156,6 @@ bool GameWorld::accept_quest(const std::string& quest_id) {
     return true;
 }
 
-bool GameWorld::abandon_quest(const std::string& quest_id) {
-    for (size_t i = 0; i < m_active_quests.size(); ++i) {
-        if (m_active_quests[i].quest_id != quest_id) continue;
-        const QuestDef* def = find_quest_def(quest_id);
-        const std::string title = def ? def->title : quest_id;
-        m_active_quests.erase(m_active_quests.begin() + static_cast<std::ptrdiff_t>(i));
-        push_toast("Задание отменено: " + title);
-        push_log("[Квест] Отменено: " + title, "system");
-        refresh_minimap_blips();
-        if (m_audio) m_audio->play_ui_click();
-        return true;
-    }
-    return false;
-}
-
-void GameWorld::set_navigation_target(float x, float z) {
-    const float radial = std::hypot(x, z);
-    if (radial > ISLAND_SHORE_RADIUS) {
-        const float k = ISLAND_SHORE_RADIUS / std::max(0.001f, radial);
-        x *= k; z *= k;
-    }
-    m_navigation_target.set(x, WorldData::get_terrain_height(x, z), z);
-    m_navigation_active = true;
-    push_toast("Маршрут отмечен. Нажмите X на мини-карте, чтобы отменить.");
-    if (m_audio) m_audio->play_ui_click();
-}
-
-void GameWorld::clear_navigation_target() {
-    if (!m_navigation_active) return;
-    m_navigation_active = false;
-    push_toast("Маршрут отменён.");
-    if (m_audio) m_audio->play_ui_click();
-}
-
 bool GameWorld::turn_in_quest(const std::string& quest_id) {
     if (!is_near_quest_npc()) {
         push_toast("Сдать квест можно только лично у Хранителя Заветов!");
@@ -5231,7 +5180,7 @@ bool GameWorld::turn_in_quest(const std::string& quest_id) {
         award_xp(def->reward_xp);
         if (m_audio) m_audio->play_level_up();
         char tbuf[128];
-        snprintf(tbuf, sizeof(tbuf), "Квест сдан: %s (+%d оп., +%d зол.)",
+        std::snprintf(tbuf, sizeof(tbuf), "Квест сдан: %s (+%d оп., +%d зол.)",
                       def->title.c_str(), def->reward_xp, def->reward_gold);
         push_toast(tbuf);
         push_log(std::string("[Квест] Выполнен: ") + def->title, "loot");
@@ -5270,7 +5219,7 @@ void GameWorld::update_quests_on_kill(const EnemyUnit& e) {
                     aq.progress[oi] = std::min(obj.required_count, aq.progress[oi] + 1);
                     updated_this_quest = true;
                     char lbuf[128];
-                    snprintf(lbuf, sizeof(lbuf), "[Квест] %s (%d/%d)", obj.label.c_str(), aq.progress[oi], obj.required_count);
+                    std::snprintf(lbuf, sizeof(lbuf), "[Квест] %s (%d/%d)", obj.label.c_str(), aq.progress[oi], obj.required_count);
                     push_log(lbuf, "loot");
                 }
             }
@@ -5532,187 +5481,606 @@ irr::scene::IMesh* GameWorld::create_box_mesh(const irr::core::vector3df& sz, ir
     return bm;
 }
 
+namespace {
 
+void append_mesh_with_offset(irr::scene::SMeshBuffer* dst,
+                             irr::scene::IMesh* src,
+                             const irr::core::vector3df& offset,
+                             const irr::core::vector3df& rot_deg) {
+    if (!dst || !src) return;
+    irr::core::matrix4 mat;
+    mat.setRotationDegrees(rot_deg);
+    mat.setTranslation(offset);
+    irr::core::matrix4 nmat;
+    nmat.setRotationDegrees(rot_deg);
 
-
-void GameWorld::summon_or_dismiss_raft() {
-    if (!m_raft_unlocked) {
-        push_toast("Изучите вызов плота у Рыбака в Святилище.");
-        return;
-    }
-    if (m_raft_active) {
-        m_raft_active = false;
-        if (m_raft_root) { m_raft_root->remove(); m_raft_root = nullptr; m_raft_sail = nullptr; }
-        if (m_fishing_rod_node) m_fishing_rod_node->setVisible(false);
-        if (m_fishing_line_node) m_fishing_line_node->setVisible(false);
-        if (m_fishing_float_node) m_fishing_float_node->setVisible(false);
-        if (m_fishing_hook_node) m_fishing_hook_node->setVisible(false);
-        for (auto& u : m_minions) {
-            if (u.root) u.root->setVisible(true);
-            if (u.ring_node) u.ring_node->setVisible(true);
+    for (irr::u32 b = 0; b < src->getMeshBufferCount(); ++b) {
+        irr::scene::IMeshBuffer* sb = src->getMeshBuffer(b);
+        if (!sb) continue;
+        const irr::u16 base_v = static_cast<irr::u16>(dst->Vertices.size());
+        const irr::u32 vcnt = sb->getVertexCount();
+        const irr::video::S3DVertex* verts = static_cast<const irr::video::S3DVertex*>(sb->getVertices());
+        for (irr::u32 i = 0; i < vcnt; ++i) {
+            irr::video::S3DVertex v = verts[i];
+            mat.transformVect(v.Pos);
+            nmat.rotateVect(v.Normal);
+            v.Normal.normalize();
+            dst->Vertices.push_back(v);
         }
-        push_toast("Плот убран. Армия вернулась.");
-        return;
+        const irr::u32 icnt = sb->getIndexCount();
+        const irr::u16* idx = sb->getIndices();
+        for (irr::u32 i = 0; i < icnt; ++i) {
+            dst->Indices.push_back(static_cast<irr::u16>(base_v + idx[i]));
+        }
     }
-    const float water = WorldData::get_water_level_at(m_player_pos.X, m_player_pos.Z);
-    if (water < -500.0f) {
-        push_toast("Для вызова плота подойдите к воде.");
-        return;
-    }
-    if (!m_smgr) return;
-    m_raft_root = m_smgr->addEmptySceneNode();
-    if (!m_raft_root) return;
-    irr::scene::IMesh* hull = create_box_mesh(irr::core::vector3df(2.08f, 0.176f, 3.2f), color_f(0.36f, 0.20f, 0.10f), false);
-    auto* hn = m_smgr->addMeshSceneNode(hull, m_raft_root); hull->drop();
-    if (hn) hn->setPosition(irr::core::vector3df(0.0f, -0.025f, 0.0f));
-    m_raft_sail = nullptr;
-    m_raft_root->setPosition(irr::core::vector3df(m_player_pos.X, water - 0.025f, m_player_pos.Z));
-    if (m_player_root) {
-        m_player_pos.Y = water + 0.075f;
-        m_player_vel.Y = 0.0f;
-        m_player_root->setPosition(m_player_pos);
-    }
-    m_raft_active = true;
-    m_fishing_cast_active = false;
-    m_fishing_bite_ready = false;
-    push_toast("Плот спущен на воду. Миньоны временно отозваны.");
 }
 
-void GameWorld::cast_or_reel_fishing() {
-    if (!m_fishing_unlocked) { push_toast("Изучите рыбалку у Рыбака в Святилище."); return; }
-    if (m_fishing_bite_ready) {
-        const int roll = randi_range(0, 99);
-        const int value = (roll < 58) ? randi_range(3, 12) : ((roll < 88) ? randi_range(13, 35) : randi_range(36, 100));
-        static const char* fish_names[] = {"Озерная плотва", "Болотный карась", "Серебряный лещ", "Синяя форель", "Золотой карп"};
-        const int fish_idx = (roll < 58) ? randi_range(0, 1) : ((roll < 88) ? randi_range(1, 3) : 4);
-        Item fish;
-        fish.uid = "caught_fish_" + std::to_string(static_cast<int>(m_elapsed_sec * 1000.0));
-        fish.kind = "consumable";
-        fish.icon_key = "fish";
-        fish.effect_id = "fish_trophy";
-        fish.name = fish_names[fish_idx];
-        fish.base_name = fish.name;
-        fish.slot = "consumable";
-        fish.rarity = (roll < 58) ? "poor" : ((roll < 88) ? "uncommon" : "rare");
-        fish.item_level = std::max(1, m_player_level);
-        fish.gold_value = value;
-        fish.buy_price = value * 2;
-        fish.count = 1;
-        fish.desc = "Пойманная рыба. Стоимость при продаже: " + std::to_string(value) + " золота.";
-        fish.valid = true;
-        m_fishing_cast_active = false;
-        m_fishing_bite_ready = false;
-        if (m_fishing_rod_node) m_fishing_rod_node->setVisible(false);
-        if (m_fishing_line_node) m_fishing_line_node->setVisible(false);
-        if (m_fishing_float_node) m_fishing_float_node->setVisible(false);
-        if (m_fishing_hook_node) m_fishing_hook_node->setVisible(false);
-        if (add_item_to_inventory(fish)) {
-            push_toast("Поймано: " + fish.name + " (цена " + std::to_string(value) + " зол.).");
-            push_log("[Рыбалка] В сумку добавлена рыба: " + fish.name + ".", "loot");
-        } else {
-            spawn_loot_pickup(m_player_pos + irr::core::vector3df(0.8f, 0.0f, 0.8f), 0, {fish});
-            push_toast("Сумки заполнены: рыба выпала рядом с вами.");
-        }
-        if (m_audio) m_audio->play_loot();
-        return;
-    }
-    if (m_fishing_cast_active) { push_toast("Пока нет поклёвки. Дождитесь движения поплавка."); return; }
-    bool valid_spot = false;
-    if (m_raft_active) {
-        const irr::core::vector3df forward(std::sin(m_model_yaw), 0.0f, std::cos(m_model_yaw));
-        m_fishing_target_pos = m_player_pos + forward * 3.2f;
-        const float water = WorldData::get_water_level_at(m_fishing_target_pos.X, m_fishing_target_pos.Z);
-        if (water > -500.0f) {
-            m_fishing_target_pos.Y = water;
-            valid_spot = true;
-        }
-    } else {
-        float best_d2 = 1.0e9f;
-        for (int i = 0; i < 96; ++i) {
-            const float a = static_cast<float>(i) * (TAU_F / 96.0f);
-            const float radius = 3.5f + static_cast<float>(i % 3) * 0.75f;
-            const float x = m_player_pos.X + std::cos(a) * radius;
-            const float z = m_player_pos.Z + std::sin(a) * radius;
-            const float water = WorldData::get_water_level_at(x, z);
-            if (water <= -500.0f) continue;
-            const float dx = x - m_player_pos.X;
-            const float dz = z - m_player_pos.Z;
-            const float d2 = dx * dx + dz * dz;
-            if (d2 < best_d2) {
-                best_d2 = d2;
-                m_fishing_target_pos.set(x, water, z);
-                valid_spot = true;
-            }
-        }
-    }
-    if (!valid_spot) { push_toast("Подойдите к берегу или вызовите плот на воде."); return; }
+void rotate_bone_around_world_axis(irr::scene::IBoneSceneNode* bone,
+                                   const irr::core::vector3df& world_axis,
+                                   float angle_deg) {
+    if (!bone || !bone->getParent()) return;
+    irr::core::matrix4 parent_abs = bone->getParent()->getAbsoluteTransformation();
+    irr::core::matrix4 parent_inv;
+    if (!parent_abs.getInverse(parent_inv)) return;
+    irr::core::vector3df local_axis;
+    parent_inv.rotateVect(local_axis, world_axis);
+    if (local_axis.getLengthSQ() < 0.00001f) return;
+    local_axis.normalize();
 
+    irr::core::matrix4 d_rot;
+    d_rot.setRotationAxisRadians(angle_deg * (PI_F / 180.0f), local_axis);
+    irr::core::matrix4 cur_local;
+    cur_local.setRotationDegrees(bone->getRotation());
+    const irr::core::matrix4 combined = d_rot * cur_local;
+    bone->setRotation(combined.getRotationDegrees());
+}
+
+} // namespace
+
+irr::scene::IMesh* GameWorld::create_raft_mesh() {
+    auto* buf = new irr::scene::SMeshBuffer();
+    // 5 longitudinal timber logs along Z (rotated from Y cylinder by +90 X)
+    const float log_x[5] = {-0.72f, -0.36f, 0.0f, 0.36f, 0.72f};
+    const irr::video::SColor log_cols[5] = {
+        color_f(0.45f, 0.28f, 0.14f),
+        color_f(0.52f, 0.34f, 0.18f),
+        color_f(0.49f, 0.31f, 0.16f),
+        color_f(0.54f, 0.35f, 0.19f),
+        color_f(0.44f, 0.27f, 0.14f)
+    };
+    for (int i = 0; i < 5; ++i) {
+        irr::scene::IMesh* lm = create_cylinder_mesh(0.155f, 0.16f, 2.55f, 10, log_cols[i], false);
+        append_mesh_with_offset(buf, lm, irr::core::vector3df(log_x[i], 0.0f, 0.0f), irr::core::vector3df(90.0f, 0.0f, 0.0f));
+        lm->drop();
+    }
+    // Two transverse crossbeams binding the logs together
+    const float beam_z[2] = {-0.82f, 0.82f};
+    irr::scene::IMesh* bm = create_box_mesh(irr::core::vector3df(1.86f, 0.11f, 0.16f), color_f(0.36f, 0.22f, 0.10f), false);
+    for (int i = 0; i < 2; ++i) {
+        append_mesh_with_offset(buf, bm, irr::core::vector3df(0.0f, 0.11f, beam_z[i]), irr::core::vector3df(0, 0, 0));
+    }
+    bm->drop();
+    // Hemp rope lashings at corners
+    irr::scene::IMesh* rm = create_box_mesh(irr::core::vector3df(0.14f, 0.14f, 0.22f), color_f(0.76f, 0.66f, 0.42f), false);
+    for (int zi = 0; zi < 2; ++zi) {
+        append_mesh_with_offset(buf, rm, irr::core::vector3df(-0.72f, 0.12f, beam_z[zi]), irr::core::vector3df(0, 0, 0));
+        append_mesh_with_offset(buf, rm, irr::core::vector3df(0.72f, 0.12f, beam_z[zi]), irr::core::vector3df(0, 0, 0));
+    }
+    rm->drop();
+    // Bow lantern post + warm glowing amber lantern
+    irr::scene::IMesh* post_m = create_cylinder_mesh(0.04f, 0.05f, 0.68f, 8, color_f(0.40f, 0.25f, 0.12f), false);
+    append_mesh_with_offset(buf, post_m, irr::core::vector3df(-0.56f, 0.42f, 1.05f), irr::core::vector3df(0, 0, 0));
+    post_m->drop();
+    irr::scene::IMesh* lant_m = create_sphere_mesh(0.09f, 8, color_f(0.98f, 0.80f, 0.30f), true);
+    append_mesh_with_offset(buf, lant_m, irr::core::vector3df(-0.56f, 0.78f, 1.05f), irr::core::vector3df(0, 0, 0));
+    lant_m->drop();
+
+    buf->recalculateBoundingBox();
+    buf->Material.Lighting = true;
+    buf->Material.BackfaceCulling = true;
+    buf->Material.ColorMaterial = irr::video::ECM_DIFFUSE_AND_AMBIENT;
+    auto* mesh = new irr::scene::SMesh();
+    mesh->addMeshBuffer(buf);
+    mesh->recalculateBoundingBox();
+    mesh->setHardwareMappingHint(irr::scene::EHM_STATIC);
+    buf->drop();
+    return mesh;
+}
+
+irr::scene::IMesh* GameWorld::create_fishing_rod_mesh() {
+    auto* buf = new irr::scene::SMeshBuffer();
+    // Cork handle at origin extending +Z
+    irr::scene::IMesh* handle_m = create_cylinder_mesh(0.036f, 0.032f, 0.36f, 8, color_f(0.62f, 0.42f, 0.24f), false);
+    append_mesh_with_offset(buf, handle_m, irr::core::vector3df(0.0f, 0.0f, 0.18f), irr::core::vector3df(90.0f, 0.0f, 0.0f));
+    handle_m->drop();
+    // Reel spool under handle
+    irr::scene::IMesh* reel_m = create_cylinder_mesh(0.048f, 0.048f, 0.08f, 10, color_f(0.74f, 0.78f, 0.84f), false);
+    append_mesh_with_offset(buf, reel_m, irr::core::vector3df(0.0f, -0.055f, 0.28f), irr::core::vector3df(0.0f, 0.0f, 90.0f));
+    reel_m->drop();
+    // Lower bamboo/oak shaft (z = 0.36 -> 1.24)
+    irr::scene::IMesh* lower_m = create_cylinder_mesh(0.020f, 0.030f, 0.88f, 8, color_f(0.46f, 0.30f, 0.15f), false);
+    append_mesh_with_offset(buf, lower_m, irr::core::vector3df(0.0f, 0.0f, 0.80f), irr::core::vector3df(90.0f, 0.0f, 0.0f));
+    lower_m->drop();
+    // Upper flexible rod blank (z = 1.24 -> 2.10)
+    irr::scene::IMesh* upper_m = create_cylinder_mesh(0.008f, 0.020f, 0.86f, 8, color_f(0.76f, 0.62f, 0.34f), false);
+    append_mesh_with_offset(buf, upper_m, irr::core::vector3df(0.0f, 0.0f, 1.67f), irr::core::vector3df(90.0f, 0.0f, 0.0f));
+    upper_m->drop();
+    // Glowing silver tip eyelet at z = 2.10
+    irr::scene::IMesh* tip_m = create_sphere_mesh(0.024f, 6, color_f(0.88f, 0.96f, 1.0f), true);
+    append_mesh_with_offset(buf, tip_m, irr::core::vector3df(0.0f, 0.0f, 2.10f), irr::core::vector3df(0, 0, 0));
+    tip_m->drop();
+
+    buf->recalculateBoundingBox();
+    buf->Material.Lighting = true;
+    buf->Material.BackfaceCulling = true;
+    buf->Material.ColorMaterial = irr::video::ECM_DIFFUSE_AND_AMBIENT;
+    auto* mesh = new irr::scene::SMesh();
+    mesh->addMeshBuffer(buf);
+    mesh->recalculateBoundingBox();
+    mesh->setHardwareMappingHint(irr::scene::EHM_STATIC);
+    buf->drop();
+    return mesh;
+}
+
+irr::scene::IMesh* GameWorld::create_fishing_bobber_mesh() {
+    auto* buf = new irr::scene::SMeshBuffer();
+    // Red-orange upper float + white lower bulb
+    irr::scene::IMesh* top_m = create_sphere_mesh(0.115f, 8, color_f(0.95f, 0.24f, 0.16f), true);
+    append_mesh_with_offset(buf, top_m, irr::core::vector3df(0.0f, 0.06f, 0.0f), irr::core::vector3df(0, 0, 0));
+    top_m->drop();
+    irr::scene::IMesh* bot_m = create_sphere_mesh(0.105f, 8, color_f(0.95f, 0.96f, 0.98f), true);
+    append_mesh_with_offset(buf, bot_m, irr::core::vector3df(0.0f, -0.02f, 0.0f), irr::core::vector3df(0, 0, 0));
+    bot_m->drop();
+    // Antenna peg on top
+    irr::scene::IMesh* ant_m = create_cylinder_mesh(0.015f, 0.018f, 0.18f, 6, color_f(0.98f, 0.88f, 0.24f), true);
+    append_mesh_with_offset(buf, ant_m, irr::core::vector3df(0.0f, 0.17f, 0.0f), irr::core::vector3df(0, 0, 0));
+    ant_m->drop();
+    // Submerged line leader & curved metallic hook below the float
+    irr::scene::IMesh* shank_m = create_cylinder_mesh(0.008f, 0.008f, 0.28f, 6, color_f(0.84f, 0.88f, 0.94f), true);
+    append_mesh_with_offset(buf, shank_m, irr::core::vector3df(0.0f, -0.22f, 0.0f), irr::core::vector3df(0, 0, 0));
+    shank_m->drop();
+    irr::scene::IMesh* hook_bend_m = create_cylinder_mesh(0.012f, 0.012f, 0.09f, 6, color_f(0.86f, 0.90f, 0.96f), true);
+    append_mesh_with_offset(buf, hook_bend_m, irr::core::vector3df(0.035f, -0.35f, 0.0f), irr::core::vector3df(0.0f, 0.0f, -60.0f));
+    append_mesh_with_offset(buf, hook_bend_m, irr::core::vector3df(0.070f, -0.32f, 0.0f), irr::core::vector3df(0.0f, 0.0f, 20.0f));
+    hook_bend_m->drop();
+
+    buf->recalculateBoundingBox();
+    buf->Material.Lighting = false;
+    buf->Material.BackfaceCulling = false;
+    buf->Material.ColorMaterial = irr::video::ECM_DIFFUSE_AND_AMBIENT;
+    auto* mesh = new irr::scene::SMesh();
+    mesh->addMeshBuffer(buf);
+    mesh->recalculateBoundingBox();
+    mesh->setHardwareMappingHint(irr::scene::EHM_STATIC);
+    buf->drop();
+    return mesh;
+}
+
+void GameWorld::create_fishing_nodes() {
+    if (!m_smgr) return;
+    if (!m_raft_node) {
+        irr::scene::IMesh* rm = create_raft_mesh();
+        m_raft_node = m_smgr->addMeshSceneNode(rm);
+        rm->drop();
+        if (m_raft_node) {
+            m_raft_node->setVisible(false);
+            m_raft_node->setAutomaticCulling(irr::scene::EAC_OFF);
+        }
+    }
     if (!m_fishing_rod_node) {
-        irr::scene::IMesh* rod_mesh = create_cylinder_mesh(0.025f, 0.035f, 1.35f, 7, color_f(0.30f, 0.18f, 0.09f), false);
-        m_fishing_rod_node = m_smgr->addMeshSceneNode(rod_mesh, m_player_visual);
-        rod_mesh->drop();
+        irr::scene::IMesh* rdm = create_fishing_rod_mesh();
+        m_fishing_rod_node = m_smgr->addMeshSceneNode(rdm);
+        rdm->drop();
         if (m_fishing_rod_node) {
-            m_fishing_rod_node->setPosition(irr::core::vector3df(0.34f, 0.96f, -0.24f));
-            m_fishing_rod_node->setRotation(irr::core::vector3df(18.0f, 0.0f, -48.0f));
+            m_fishing_rod_node->setVisible(false);
+            m_fishing_rod_node->setAutomaticCulling(irr::scene::EAC_OFF);
+        }
+    }
+    if (!m_fishing_bobber_node) {
+        irr::scene::IMesh* bbm = create_fishing_bobber_mesh();
+        m_fishing_bobber_node = m_smgr->addMeshSceneNode(bbm);
+        bbm->drop();
+        if (m_fishing_bobber_node) {
+            m_fishing_bobber_node->setVisible(false);
+            m_fishing_bobber_node->setAutomaticCulling(irr::scene::EAC_OFF);
         }
     }
     if (!m_fishing_line_node) {
-        irr::scene::IMesh* line_mesh = create_cylinder_mesh(0.009f, 0.012f, 1.0f, 5, color_f(0.78f, 0.80f, 0.75f), false);
-        m_fishing_line_node = m_smgr->addMeshSceneNode(line_mesh);
-        line_mesh->drop();
+        m_fishing_line_buf = new irr::scene::SMeshBuffer();
+        const int segs = 16;
+        const irr::video::SColor line_col(230, 226, 240, 255);
+        for (int i = 0; i <= segs; ++i) {
+            m_fishing_line_buf->Vertices.push_back(irr::video::S3DVertex(0, 0, 0, 0, 1, 0, line_col, 0, 0));
+            m_fishing_line_buf->Vertices.push_back(irr::video::S3DVertex(0, 0, 0, 0, 1, 0, line_col, 1, 0));
+        }
+        for (int i = 0; i < segs; ++i) {
+            const irr::u16 i0 = static_cast<irr::u16>(i * 2);
+            const irr::u16 i1 = static_cast<irr::u16>(i * 2 + 1);
+            const irr::u16 i2 = static_cast<irr::u16>(i * 2 + 2);
+            const irr::u16 i3 = static_cast<irr::u16>(i * 2 + 3);
+            m_fishing_line_buf->Indices.push_back(i0);
+            m_fishing_line_buf->Indices.push_back(i2);
+            m_fishing_line_buf->Indices.push_back(i1);
+            m_fishing_line_buf->Indices.push_back(i1);
+            m_fishing_line_buf->Indices.push_back(i2);
+            m_fishing_line_buf->Indices.push_back(i3);
+        }
+        m_fishing_line_buf->recalculateBoundingBox();
+        m_fishing_line_buf->Material.Lighting = false;
+        m_fishing_line_buf->Material.BackfaceCulling = false;
+        m_fishing_line_buf->Material.FogEnable = true;
+        m_fishing_line_buf->Material.ColorMaterial = irr::video::ECM_DIFFUSE_AND_AMBIENT;
+        m_fishing_line_buf->Material.MaterialType = irr::video::EMT_TRANSPARENT_VERTEX_ALPHA;
+
+        m_fishing_line_mesh = new irr::scene::SMesh();
+        m_fishing_line_mesh->addMeshBuffer(m_fishing_line_buf);
+        m_fishing_line_mesh->recalculateBoundingBox();
+        m_fishing_line_mesh->setHardwareMappingHint(irr::scene::EHM_DYNAMIC);
+        m_fishing_line_buf->drop();
+
+        m_fishing_line_node = m_smgr->addMeshSceneNode(m_fishing_line_mesh);
+        m_fishing_line_mesh->drop();
+        if (m_fishing_line_node) {
+            m_fishing_line_node->setVisible(false);
+            m_fishing_line_node->setAutomaticCulling(irr::scene::EAC_OFF);
+        }
     }
-    if (!m_fishing_float_node) {
-        irr::scene::IMesh* float_mesh = create_sphere_mesh(0.105f, 10, color_f(0.92f, 0.24f, 0.16f), false);
-        m_fishing_float_node = m_smgr->addMeshSceneNode(float_mesh);
-        float_mesh->drop();
-    }
-    if (!m_fishing_hook_node) {
-        irr::scene::IMesh* hook_mesh = create_sphere_mesh(0.035f, 8, color_f(0.72f, 0.76f, 0.82f), false);
-        m_fishing_hook_node = m_smgr->addMeshSceneNode(hook_mesh);
-        hook_mesh->drop();
-    }
-    if (m_fishing_rod_node) m_fishing_rod_node->setVisible(true);
-    if (m_fishing_line_node) m_fishing_line_node->setVisible(true);
-    if (m_fishing_float_node) m_fishing_float_node->setVisible(true);
-    if (m_fishing_hook_node) m_fishing_hook_node->setVisible(true);
-    m_fishing_cast_active = true;
-    m_fishing_bite_ready = false;
-    m_fishing_bite_timer = randf_range(1.0f, 3.0f);
-    m_fishing_float_phase = 0.0f;
-    push_toast("Удочка заброшена. Дождитесь поклёвки и нажмите умение повторно.");
 }
 
-void GameWorld::update_fishing(float delta) {
-    if (!m_fishing_cast_active) return;
-    m_fishing_float_phase += delta * (m_fishing_bite_ready ? 13.0f : 3.0f);
-    if (!m_fishing_bite_ready) {
-        m_fishing_bite_timer -= delta;
-        if (m_fishing_bite_timer <= 0.0f) {
-            m_fishing_bite_ready = true;
-            push_toast("ПОКЛЁВКА! Нажмите «Рыбалка», чтобы подсечь!");
-            if (m_audio) m_audio->play_ui_click();
+bool GameWorld::find_fishing_water_target(irr::core::vector3df& out_water_pos, int& out_zone) const {
+    const float offsets_deg[9] = {0.0f, 18.0f, -18.0f, 38.0f, -38.0f, 68.0f, -68.0f, 110.0f, -110.0f};
+    for (int oi = 0; oi < 9; ++oi) {
+        const float yaw = m_model_yaw + offsets_deg[oi] * (PI_F / 180.0f);
+        const float dx = std::sin(yaw);
+        const float dz = std::cos(yaw);
+        for (float d = 4.2f; d <= 14.5f; d += 0.85f) {
+            const float tx = m_player_pos.X + dx * d;
+            const float tz = m_player_pos.Z + dz * d;
+            const float wy = WorldData::get_water_level_at(tx, tz);
+            if (wy > -500.0f) {
+                const float ty = WorldData::get_terrain_height(tx, tz);
+                if (wy - ty > 0.14f) {
+                    out_water_pos.set(tx, wy, tz);
+                    const int z = WorldData::get_zone_info_by_radius(std::hypot(tx, tz)).level;
+                    out_zone = clampi((z <= 0) ? 1 : z, 1, 7);
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+void GameWorld::start_fishing() {
+    if (m_dead || !m_learned_fishing) return;
+    if (m_is_swimming && !m_on_raft) {
+        push_toast("Для рыбалки выйдите на берег или встаньте на плот!");
+        return;
+    }
+    if (m_portal_cast_remaining > 0.0f) {
+        push_toast("Завершите создание порталов перед рыбалкой!");
+        return;
+    }
+    irr::core::vector3df target_water;
+    int zone_lvl = 1;
+    if (!find_fishing_water_target(target_water, zone_lvl)) {
+        push_toast("Подойдите к озеру или морю, чтобы забросить удочку!");
+        return;
+    }
+
+    m_model_yaw = std::atan2(target_water.X - m_player_pos.X, target_water.Z - m_player_pos.Z);
+    if (m_player_visual) m_player_visual->setRotation(irr::core::vector3df(0.0f, m_model_yaw * (180.0f / PI_F) + 180.0f, 0.0f));
+    m_player_vel.X = 0.0f;
+    m_player_vel.Z = 0.0f;
+
+    m_fishing_zone_level = zone_lvl;
+    m_fishing_bobber_pos = target_water;
+    m_fishing_cast_start = m_player_pos + irr::core::vector3df(std::sin(m_model_yaw) * 1.1f, 2.2f, std::cos(m_model_yaw) * 1.1f);
+    m_fishing_phase = FishingPhase::Casting;
+    m_fishing_phase_timer = 0.42f;
+    m_fishing_wait_duration = randf_range(2.6f, 6.2f);
+    m_fishing_bite_remaining = 0.0f;
+    m_fishing_splash_timer = 0.0f;
+
+    if (m_player_anim) {
+        m_player_anim->setJointMode(irr::scene::EJUOR_CONTROL);
+    }
+    if (m_audio) m_audio->play_fishing_cast();
+    push_toast("Заброс удочки... Ждите поклёвки!");
+}
+
+void GameWorld::cancel_fishing(bool with_toast) {
+    if (m_fishing_phase == FishingPhase::Idle) return;
+    m_fishing_phase = FishingPhase::Idle;
+    m_fishing_phase_timer = 0.0f;
+    m_fishing_bite_remaining = 0.0f;
+    if (m_player_anim) {
+        if (auto* staff = m_player_anim->getJointNode("Cleric_Staff")) {
+            staff->setScale(irr::core::vector3df(1.0f, 1.0f, 1.0f));
+        }
+        m_player_anim->setJointMode(irr::scene::EJUOR_NONE);
+    }
+    if (m_fishing_rod_node) m_fishing_rod_node->setVisible(false);
+    if (m_fishing_bobber_node) m_fishing_bobber_node->setVisible(false);
+    if (m_fishing_line_node) m_fishing_line_node->setVisible(false);
+    if (with_toast) push_toast("Рыбалка прервана");
+}
+
+void GameWorld::try_reel_fish() {
+    if (m_fishing_phase != FishingPhase::Biting) return;
+    const Item fish = LootSystem::make_caught_fish(m_fishing_zone_level);
+    if (m_audio) m_audio->play_fishing_catch();
+    spawn_pulse_ring(m_fishing_bobber_pos, color_f(0.45f, 0.94f, 1.0f, 0.85f), 2.8f);
+
+    if (add_item_to_inventory(fish)) {
+        push_toast("Улов: " + fish.name + " (" + std::to_string(fish.gold_value) + " зол.)!");
+        push_log("[Рыбалка] Поймана рыба: " + fish.name + " (цена " + std::to_string(fish.gold_value) + " зол.)", "loot");
+    } else {
+        spawn_loot_pickup(m_player_pos + irr::core::vector3df(0.6f, 0.0f, 0.6f), 0, {fish});
+        push_toast("Улов: " + fish.name + " (сумки полны — упало рядом)!");
+    }
+    award_xp(15 + m_fishing_zone_level * 10);
+
+    m_fishing_phase = FishingPhase::Reeling;
+    m_fishing_phase_timer = 0.42f;
+    m_fishing_bite_remaining = 0.0f;
+}
+
+void GameWorld::toggle_raft() {
+    if (m_dead) return;
+    if (!m_learned_raft) {
+        push_toast("Изучите умение «Плот» у Старого Рыболова в Святилище!");
+        return;
+    }
+    if (m_portal_cast_remaining > 0.0f) return;
+
+    if (m_on_raft) {
+        m_on_raft = false;
+        if (m_raft_node) m_raft_node->setVisible(false);
+        cancel_fishing(false);
+        if (m_audio) m_audio->play_water_splash();
+        push_toast("Плот убран");
+        return;
+    }
+
+    const float cur_wy = WorldData::get_water_level_at(m_player_pos.X, m_player_pos.Z);
+    const float cur_ty = WorldData::get_terrain_height(m_player_pos.X, m_player_pos.Z);
+    float mount_x = m_player_pos.X;
+    float mount_z = m_player_pos.Z;
+    float mount_wy = cur_wy;
+    bool found_water = (cur_wy > -500.0f && (cur_wy - cur_ty) > 0.08f);
+
+    if (!found_water) {
+        const float dists[4] = {2.4f, 4.2f, 5.8f, 7.2f};
+        for (int di = 0; di < 4 && !found_water; ++di) {
+            for (int ai = 0; ai < 9; ++ai) {
+                const float ang = m_model_yaw + static_cast<float>((ai % 2 == 0) ? ai / 2 : -(ai + 1) / 2) * (PI_F / 4.0f);
+                const float tx = m_player_pos.X + std::sin(ang) * dists[di];
+                const float tz = m_player_pos.Z + std::cos(ang) * dists[di];
+                const float wy = WorldData::get_water_level_at(tx, tz);
+                if (wy > -500.0f && (wy - WorldData::get_terrain_height(tx, tz)) > 0.14f) {
+                    mount_x = tx;
+                    mount_z = tz;
+                    mount_wy = wy;
+                    found_water = true;
+                    break;
+                }
+            }
         }
     }
 
-    const float water = WorldData::get_water_level_at(m_fishing_target_pos.X, m_fishing_target_pos.Z);
-    const float surface = water > -500.0f ? water : m_fishing_target_pos.Y;
-    const float bob = std::sin(m_fishing_float_phase) * (m_fishing_bite_ready ? 0.13f : 0.035f);
-    const irr::core::vector3df float_pos(m_fishing_target_pos.X, surface + 0.055f + bob - (m_fishing_bite_ready ? 0.18f : 0.0f), m_fishing_target_pos.Z);
-    if (m_fishing_float_node) m_fishing_float_node->setPosition(float_pos);
-    if (m_fishing_hook_node) m_fishing_hook_node->setPosition(float_pos + irr::core::vector3df(0.0f, -0.22f, 0.0f));
+    if (!found_water) {
+        push_toast("Подойдите ближе к воде, чтобы спустить плот!");
+        return;
+    }
 
-    if (m_fishing_line_node && m_fishing_rod_node) {
-        irr::core::vector3df rod_tip(0.0f, 0.0f, 0.0f);
-        irr::core::matrix4 rod_transform = m_fishing_rod_node->getAbsoluteTransformation();
-        rod_transform.transformVect(rod_tip, irr::core::vector3df(0.0f, 0.675f, 0.0f));
-        const irr::core::vector3df line_vec = float_pos - rod_tip;
-        const float line_len = std::max(0.05f, line_vec.getLength());
-        const irr::core::vector3df line_dir = line_vec / line_len;
-        m_fishing_line_node->setPosition((rod_tip + float_pos) * 0.5f);
-        const float pitch = std::atan2(-line_dir.Z, line_dir.Y) * (180.0f / PI_F);
-        const float roll = std::atan2(line_dir.X, line_dir.Y) * (180.0f / PI_F);
-        m_fishing_line_node->setRotation(irr::core::vector3df(pitch, 0.0f, roll));
-        m_fishing_line_node->setScale(irr::core::vector3df(1.0f, line_len, 1.0f));
+    cancel_fishing(false);
+    m_on_raft = true;
+    m_raft_yaw = m_model_yaw;
+    m_raft_pos.set(mount_x, mount_wy + 0.06f, mount_z);
+    m_player_pos.set(mount_x, mount_wy + 0.21f, mount_z);
+    m_player_vel.set(0.0f, 0.0f, 0.0f);
+    m_on_floor = true;
+    m_is_swimming = false;
+    if (m_player_root) m_player_root->setPosition(m_player_pos);
+    if (m_raft_node) {
+        m_raft_node->setPosition(m_raft_pos);
+        m_raft_node->setRotation(irr::core::vector3df(0.0f, m_raft_yaw * (180.0f / PI_F), 0.0f));
+        m_raft_node->setVisible(true);
+    }
+    if (m_audio) m_audio->play_water_splash();
+    spawn_pulse_ring(irr::core::vector3df(mount_x, mount_wy + 0.05f, mount_z), color_f(0.55f, 0.90f, 1.0f, 0.72f), 2.8f);
+    push_toast("Плот спущен на воду!");
+}
+
+void GameWorld::update_fishing(float delta) {
+    if (m_fishing_phase == FishingPhase::Idle) return;
+
+    if (m_fishing_phase == FishingPhase::Casting) {
+        m_fishing_phase_timer -= delta;
+        if (m_fishing_phase_timer <= 0.0f) {
+            m_fishing_phase = FishingPhase::Waiting;
+            m_fishing_phase_timer = m_fishing_wait_duration;
+            if (m_audio) m_audio->play_water_splash();
+            spawn_pulse_ring(m_fishing_bobber_pos, color_f(0.62f, 0.92f, 1.0f, 0.65f), 2.1f);
+        }
+    } else if (m_fishing_phase == FishingPhase::Waiting) {
+        m_fishing_phase_timer -= delta;
+        if (m_fishing_phase_timer <= 0.0f) {
+            m_fishing_phase = FishingPhase::Biting;
+            m_fishing_bite_remaining = 3.2f;
+            m_fishing_splash_timer = 0.0f;
+            if (m_audio) m_audio->play_fishing_bite();
+            spawn_pulse_ring(m_fishing_bobber_pos, color_f(0.98f, 0.84f, 0.24f, 0.88f), 2.5f);
+            push_toast("КЛЮЁТ! Нажмите кнопку Удочки!");
+        }
+    } else if (m_fishing_phase == FishingPhase::Biting) {
+        m_fishing_bite_remaining -= delta;
+        m_fishing_splash_timer -= delta;
+        if (m_fishing_splash_timer <= 0.0f) {
+            m_fishing_splash_timer = 0.42f;
+            spawn_pulse_ring(m_fishing_bobber_pos, color_f(0.75f, 0.95f, 1.0f, 0.72f), 1.8f);
+        }
+        if (m_fishing_bite_remaining <= 0.0f) {
+            push_toast("Рыба сорвалась...");
+            cancel_fishing(false);
+        }
+    } else if (m_fishing_phase == FishingPhase::Reeling) {
+        m_fishing_phase_timer -= delta;
+        if (m_fishing_phase_timer <= 0.0f) {
+            cancel_fishing(false);
+        }
     }
 }
+
+void GameWorld::update_fishing_line_geometry(const irr::core::vector3df& rod_tip, const irr::core::vector3df& bobber_top) {
+    if (!m_fishing_line_buf || !m_fishing_line_mesh || !m_fishing_line_node) return;
+    const int segs = 16;
+    const irr::core::vector3df cam_pos = m_camera ? m_camera->getAbsolutePosition() : (m_player_pos + irr::core::vector3df(0.0f, 6.0f, -8.0f));
+    irr::core::vector3df line_dir = bobber_top - rod_tip;
+    if (line_dir.getLengthSQ() < 0.0001f) line_dir.set(0.0f, -1.0f, 0.0f);
+    line_dir.normalize();
+
+    const irr::core::vector3df mid = (rod_tip + bobber_top) * 0.5f;
+    irr::core::vector3df to_cam = cam_pos - mid;
+    if (to_cam.getLengthSQ() < 0.0001f) to_cam.set(0.0f, 0.0f, -1.0f);
+    to_cam.normalize();
+
+    irr::core::vector3df side = line_dir.crossProduct(to_cam);
+    if (side.getLengthSQ() < 0.0001f) side.set(1.0f, 0.0f, 0.0f);
+    side.normalize();
+    const irr::core::vector3df half_w = side * 0.011f;
+
+    const float dist = rod_tip.getDistanceFrom(bobber_top);
+    const float sag = (m_fishing_phase == FishingPhase::Waiting)
+        ? clampf(dist * 0.11f, 0.20f, 0.95f)
+        : ((m_fishing_phase == FishingPhase::Biting) ? clampf(dist * 0.045f, 0.08f, 0.45f) : 0.06f);
+
+    for (int i = 0; i <= segs; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(segs);
+        irr::core::vector3df p = rod_tip + (bobber_top - rod_tip) * t;
+        p.Y -= std::sin(t * PI_F) * sag;
+        m_fishing_line_buf->Vertices[static_cast<irr::u32>(i * 2 + 0)].Pos = p - half_w;
+        m_fishing_line_buf->Vertices[static_cast<irr::u32>(i * 2 + 1)].Pos = p + half_w;
+    }
+    m_fishing_line_buf->recalculateBoundingBox();
+    m_fishing_line_buf->setDirty(irr::scene::EBT_VERTEX);
+    m_fishing_line_mesh->recalculateBoundingBox();
+}
+
+void GameWorld::update_fishing_visuals() {
+    if (m_fishing_phase == FishingPhase::Idle || !m_player_anim) {
+        if (m_fishing_rod_node && m_fishing_rod_node->isVisible()) m_fishing_rod_node->setVisible(false);
+        if (m_fishing_bobber_node && m_fishing_bobber_node->isVisible()) m_fishing_bobber_node->setVisible(false);
+        if (m_fishing_line_node && m_fishing_line_node->isVisible()) m_fishing_line_node->setVisible(false);
+        return;
+    }
+
+    m_player_anim->setJointMode(irr::scene::EJUOR_CONTROL);
+    m_player_anim->animateJoints(false);
+    if (auto* staff = m_player_anim->getJointNode("Cleric_Staff")) {
+        staff->setScale(irr::core::vector3df(0.0001f, 0.0001f, 0.0001f));
+    }
+
+    if (m_player_root) m_player_root->updateAbsolutePosition();
+    if (m_player_visual) m_player_visual->updateAbsolutePosition();
+    m_player_anim->updateAbsolutePosition();
+    if (auto* root_j = m_player_anim->getJointNode("Root")) {
+        root_j->updateAbsolutePositionOfAllChildren();
+    }
+
+    const float t_elapsed = static_cast<float>(m_elapsed_sec);
+    float arm_swing_deg = 0.0f;
+    float rod_pitch_deg = 36.0f;
+    if (m_fishing_phase == FishingPhase::Casting) {
+        const float k = clampf(1.0f - m_fishing_phase_timer / 0.42f, 0.0f, 1.0f);
+        arm_swing_deg = lerpf(-22.0f, 24.0f, k);
+        rod_pitch_deg = lerpf(66.0f, 24.0f, k);
+    } else if (m_fishing_phase == FishingPhase::Waiting) {
+        arm_swing_deg = std::sin(t_elapsed * 2.1f) * 2.0f;
+        rod_pitch_deg = 36.0f + std::sin(t_elapsed * 2.1f) * 1.6f;
+    } else if (m_fishing_phase == FishingPhase::Biting) {
+        const float tug = std::fabs(std::sin(t_elapsed * 16.0f));
+        arm_swing_deg = 10.0f * tug;
+        rod_pitch_deg = 33.0f - 11.0f * tug;
+    } else if (m_fishing_phase == FishingPhase::Reeling) {
+        const float k = clampf(1.0f - m_fishing_phase_timer / 0.42f, 0.0f, 1.0f);
+        arm_swing_deg = lerpf(6.0f, -24.0f, k);
+        rod_pitch_deg = lerpf(34.0f, 64.0f, k);
+    }
+
+    const irr::core::vector3df player_right(std::cos(m_model_yaw), 0.0f, -std::sin(m_model_yaw));
+    auto* upper = m_player_anim->getJointNode("UpperArm.R");
+    auto* lower = m_player_anim->getJointNode("LowerArm.R");
+    auto* fist = m_player_anim->getJointNode("Fist.R");
+    auto* weapon = m_player_anim->getJointNode("Weapon.R");
+
+    if (upper) {
+        rotate_bone_around_world_axis(upper, player_right, -34.0f + arm_swing_deg * 0.45f);
+        upper->updateAbsolutePositionOfAllChildren();
+    }
+    if (lower) {
+        rotate_bone_around_world_axis(lower, player_right, -48.0f + arm_swing_deg * 0.55f);
+        lower->updateAbsolutePositionOfAllChildren();
+    }
+    if (fist) {
+        rotate_bone_around_world_axis(fist, player_right, -12.0f + arm_swing_deg * 0.20f);
+        fist->updateAbsolutePositionOfAllChildren();
+    }
+
+    irr::core::vector3df hand_pos = m_player_pos + irr::core::vector3df(std::cos(m_model_yaw) * 0.42f, 1.18f, -std::sin(m_model_yaw) * 0.42f);
+    if (weapon) hand_pos = weapon->getAbsolutePosition();
+    else if (fist) hand_pos = fist->getAbsolutePosition();
+
+    const float dx = m_fishing_bobber_pos.X - hand_pos.X;
+    const float dz = m_fishing_bobber_pos.Z - hand_pos.Z;
+    const float yaw_rad = std::atan2(dx, dz);
+    const float yaw_deg = yaw_rad * (180.0f / PI_F);
+    const float pitch_rad = rod_pitch_deg * (PI_F / 180.0f);
+
+    if (m_fishing_rod_node) {
+        m_fishing_rod_node->setPosition(hand_pos);
+        m_fishing_rod_node->setRotation(irr::core::vector3df(-rod_pitch_deg, yaw_deg, 0.0f));
+        m_fishing_rod_node->setVisible(true);
+    }
+
+    const irr::core::vector3df rod_dir(
+        std::cos(pitch_rad) * std::sin(yaw_rad),
+        std::sin(pitch_rad),
+        std::cos(pitch_rad) * std::cos(yaw_rad)
+    );
+    const irr::core::vector3df rod_tip = hand_pos + rod_dir * 2.10f;
+
+    irr::core::vector3df cur_bobber = m_fishing_bobber_pos;
+    if (m_fishing_phase == FishingPhase::Casting) {
+        const float k = clampf(1.0f - m_fishing_phase_timer / 0.42f, 0.0f, 1.0f);
+        cur_bobber = rod_tip + (m_fishing_bobber_pos - rod_tip) * k;
+        cur_bobber.Y += std::sin(k * PI_F) * 1.45f;
+    } else if (m_fishing_phase == FishingPhase::Waiting) {
+        cur_bobber.Y += std::sin(t_elapsed * 3.4f) * 0.032f;
+    } else if (m_fishing_phase == FishingPhase::Biting) {
+        cur_bobber.Y -= 0.05f + std::fabs(std::sin(t_elapsed * 18.0f)) * 0.14f;
+        cur_bobber.X += std::sin(t_elapsed * 23.0f) * 0.06f;
+        cur_bobber.Z += std::cos(t_elapsed * 19.0f) * 0.06f;
+    } else if (m_fishing_phase == FishingPhase::Reeling) {
+        const float k = clampf(1.0f - m_fishing_phase_timer / 0.42f, 0.0f, 1.0f);
+        cur_bobber = m_fishing_bobber_pos + (rod_tip + irr::core::vector3df(0.0f, -0.45f, 0.0f) - m_fishing_bobber_pos) * k;
+    }
+
+    if (m_fishing_bobber_node) {
+        m_fishing_bobber_node->setPosition(cur_bobber);
+        m_fishing_bobber_node->setRotation(irr::core::vector3df(
+            (m_fishing_phase == FishingPhase::Biting) ? std::sin(t_elapsed * 16.0f) * 16.0f : 0.0f,
+            yaw_deg,
+            0.0f
+        ));
+        m_fishing_bobber_node->setVisible(true);
+    }
+
+    if (m_fishing_line_node) {
+        update_fishing_line_geometry(rod_tip, cur_bobber + irr::core::vector3df(0.0f, 0.16f, 0.0f));
+        m_fishing_line_node->setVisible(true);
+    }
+}
+
 } // namespace necro

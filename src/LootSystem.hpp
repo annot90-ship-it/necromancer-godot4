@@ -57,6 +57,7 @@ public:
     static int roll_gold_for_kill(int zone_level, const std::string& tier);
     static std::vector<Item> roll_drops_for_kill(int zone_level, const std::string& tier, int mob_level = -1);
     static Item make_quest_reward_item(int zone_level, const std::string& rarity, int item_level);
+    static Item make_caught_fish(int zone_level);
     static std::vector<Item> generate_merchant_stock(int player_level);
 
     static int get_upgrade_cost(const Item& item);

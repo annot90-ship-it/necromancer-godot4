@@ -466,17 +466,17 @@ const std::unordered_map<std::string, ActionAbilityDef>& GameHUD::action_defs() 
         {"auto_attack", {"auto_attack", "Авто", "Автоатака посохом", "0", "", color_f(0.92f, 0.74f, 0.34f),
             "Включает или отключает автоматическую атаку посохом: вблизи — удар, на дистанции — заряд."}},
         {"curse_weakness", {"curse_weakness", "Прокл.", "Проклятие немощи", "20", "curse_weakness", color_f(0.60f, 0.92f, 0.32f),
-            "Ослабляет врагов в радиусе 10.5 м на 5 сек.: их атаки слабее на 15%/20%, входящий урон +10%/+15% (+10% от армии)."}},
+            "Ослабляет врагов в радиусе 10.5 м на 10 сек.: их атаки слабее на 25%/35%, входящий урон +22%/+32% (+20% от армии)."}},
         {"corpse_explosion", {"corpse_explosion", "Труп", "Взрыв трупа", "24", "corpse_explosion", color_f(0.96f, 0.40f, 0.24f),
             "Подрывает до 3 ближайших павших врагов в 14 м: наносит тяжёлый тёмный АоЕ-урон."}},
         {"death_grip", {"death_grip", "Хватка", "Хватка смерти", "18", "death_grip", color_f(0.42f, 0.82f, 0.98f),
             "Притягивает врага к армии, обездвиживает на 2.5–4 сек. и направляет миньонов в атаку."}},
         {"blood_frenzy", {"blood_frenzy", "Ярость", "Кровавая ярость", "24", "blood_frenzy", color_f(0.96f, 0.24f, 0.32f),
             "На 10 сек. ускоряет атаки героя и армии на 25–45% и даёт 15% вампиризма всей нежити."}},
-        {"raft_call", {"raft_call", "Плот", "Вызов плота", "0", "", color_f(0.28f, 0.72f, 0.96f),
-            "Вызывает или убирает деревянный плот с парусом. Призванные миньоны временно отзываются до схода с плота."}},
-        {"fishing_cast", {"fishing_cast", "Удочка", "Рыбалка", "0", "", color_f(0.36f, 0.86f, 0.96f),
-            "Забросьте удочку с берега или с плота. Дождитесь поклёвки через 1–3 секунды и нажмите умение повторно, чтобы подсечь."}}
+        {"fishing_rod", {"fishing_rod", "Удочка", "Рыбалка (Удочка)", "0", "", color_f(0.22f, 0.82f, 0.96f),
+            "Забрасывает поплавок в воду у берега или с плота. При поклёвке нажмите снова, чтобы вытащить рыбу! (Обучение у Старого Рыболова)"}},
+        {"summon_raft", {"summon_raft", "Плот", "Брёвенчатый плот", "0", "", color_f(0.30f, 0.72f, 0.94f),
+            "Призывает или убирает брёвенчатый плот на воде для быстрого плавания и рыбалки с глубины. (Обучение у Старого Рыболова)"}}
     };
     return defs;
 }
@@ -487,7 +487,7 @@ const std::vector<std::string>& GameHUD::spellbook_order() {
         "auto_attack", "attack_target", "recall_sanctuary", "summon_squad",
         "summon_minion", "summon_tank", "summon_mage", "summon_crossbow",
         "curse_weakness", "corpse_explosion", "death_grip", "blood_frenzy",
-        "raft_call", "fishing_cast"
+        "fishing_rod", "summon_raft"
     };
     return order;
 }
@@ -540,7 +540,6 @@ void GameHUD::build_static_textures() {
     get_endcap_texture(false);
     get_endcap_texture(true);
     get_minimap_bezel_texture();
-    get_island_map_texture();
     get_talent_backdrop_texture();
 }
 
@@ -610,71 +609,27 @@ irr::video::ITexture* GameHUD::get_endcap_texture(bool right_side) {
     return tex;
 }
 
-irr::video::ITexture* GameHUD::get_island_map_texture() {
-    const std::string key = "island_world_map_terrain_v1";
-    auto it = m_tex_cache.find(key);
-    if (it != m_tex_cache.end()) return it->second;
-
-    // Bake the real procedural island terrain once: biome colors, shoreline,
-    // roads/trails and lakes all come from WorldData, not hand-placed artwork.
-    constexpr int map_px = 512;
-    CartoonCanvas cv(map_px, map_px, color_f(0.06f, 0.25f, 0.36f));
-    for (int py = 0; py < map_px; ++py) {
-        for (int px = 0; px < map_px; ++px) {
-            const float wx = (static_cast<float>(px) / static_cast<float>(map_px - 1) * 2.0f - 1.0f) * ISLAND_SHORE_RADIUS;
-            const float wz = (static_cast<float>(py) / static_cast<float>(map_px - 1) * 2.0f - 1.0f) * ISLAND_SHORE_RADIUS;
-            const float radius = std::sqrt(wx * wx + wz * wz);
-            if (radius > ISLAND_SHORE_RADIUS) continue;
-            const float height = WorldData::get_height_at(wx, wz);
-            const irr::core::vector3df normal = WorldData::get_terrain_normal_at(wx, wz);
-            const float slope = clampf(1.0f - normal.Y, 0.0f, 1.0f);
-            irr::video::SColor terrain = WorldData::get_biome_color(radius, wx, wz, height, slope);
-            // Fine cartographic grain, subtle enough not to obscure paths or markers.
-            const float grain = (std::sin(wx * 0.021f + wz * 0.017f) +
-                                 std::cos(wx * 0.013f - wz * 0.019f)) * 0.018f;
-            auto shade = [&](irr::u32 c) {
-                return static_cast<irr::u32>(clampi(static_cast<int>(std::lround(static_cast<float>(c) * (1.0f + grain))), 0, 255));
-            };
-            terrain = irr::video::SColor(255, shade(terrain.getRed()), shade(terrain.getGreen()), shade(terrain.getBlue()));
-            cv.set_px(px, py, terrain);
-        }
-    }
-    irr::video::ITexture* tex = cv.upload(m_driver, key);
-    m_tex_cache[key] = tex;
-    return tex;
-}
-
 irr::video::ITexture* GameHUD::get_minimap_bezel_texture() {
-    const std::string key = "minimap_bezel_wow_gothic_v3";
+    const std::string key = "minimap_bezel_v2";
     auto it = m_tex_cache.find(key);
     if (it != m_tex_cache.end()) return it->second;
 
     const int sz = 256;
     CartoonCanvas cv(sz, sz, irr::video::SColor(0, 0, 0, 0));
     const float cx = 128.0f, cy = 128.0f;
-    // Layered bronze-and-iron Warcraft-era compass housing. The centre remains transparent.
-    cv.fill_ring_aa(cx, cy, 123.0f, 9.0f, color_f(0.035f, 0.045f, 0.065f));
-    cv.fill_ring_aa(cx, cy, 121.0f, 6.5f, color_f(0.30f, 0.22f, 0.12f));
-    cv.fill_ring_aa(cx, cy, 118.0f, 4.0f, color_f(0.78f, 0.57f, 0.25f));
-    cv.fill_ring_aa(cx, cy, 113.0f, 2.0f, color_f(0.98f, 0.84f, 0.48f));
-    cv.fill_ring_aa(cx, cy, 108.0f, 1.4f, color_f(0.16f, 0.22f, 0.30f));
-    for (int k = 0; k < 64; ++k) {
-        const float a = static_cast<float>(k) * TAU_F / 64.0f;
-        const float r0 = (k % 4 == 0) ? 105.0f : 109.0f;
-        const float r1 = 114.0f;
-        const float x0 = cx + std::cos(a) * r0, y0 = cy + std::sin(a) * r0;
-        const float x1 = cx + std::cos(a) * r1, y1 = cy + std::sin(a) * r1;
-        cv.ink_capsule(x0, y0, x1, y1, (k % 4 == 0) ? 1.5f : 0.7f,
-                       (k % 4 == 0) ? color_f(0.95f, 0.76f, 0.36f) : color_f(0.42f, 0.34f, 0.23f), 0.5f);
+    // Outer ink casing + thick cartoon golden-bronze ring + inner ink rim (center stays transparent!)
+    cv.fill_ring_aa(cx, cy, 118.5f, 7.5f, irr::video::SColor(255, 14, 16, 26));
+    cv.fill_ring_aa(cx, cy, 118.5f, 4.8f, color_f(0.86f, 0.67f, 0.26f));
+    cv.fill_ring_aa(cx, cy, 119.5f, 1.8f, color_f(0.98f, 0.86f, 0.48f));
+    // 4 diagonal rivet gems
+    for (int k = 0; k < 4; ++k) {
+        const float a = (0.25f + static_cast<float>(k) * 0.5f) * PI_F;
+        const float rx = cx + std::cos(a) * 118.5f;
+        const float ry = cy + std::sin(a) * 118.5f;
+        cv.ink_circle(rx, ry, 5.2f, color_f(0.24f, 0.84f, 0.96f), 2.0f);
+        cv.fill_circle_aa(rx - 1.5f, ry - 1.5f, 1.6f, color_f(0.92f, 0.99f, 1.0f));
     }
-    for (int k = 0; k < 8; ++k) {
-        const float a = static_cast<float>(k) * TAU_F / 8.0f - PI_F * 0.5f;
-        const float x = cx + std::cos(a) * 119.0f, y = cy + std::sin(a) * 119.0f;
-        cv.ink_star(x, y, (k % 2 == 0) ? 8.0f : 5.0f, 2.6f, 4, a,
-                    (k % 2 == 0) ? color_f(0.86f, 0.69f, 0.32f) : color_f(0.30f, 0.68f, 0.82f), 1.4f);
-    }
-    cv.ink_star(cx, 8.0f, 7.0f, 2.4f, 4, -PI_F * 0.5f, color_f(0.96f, 0.80f, 0.38f), 1.5f);
-    cv.ink_star(cx, 248.0f, 7.0f, 2.4f, 4, PI_F * 0.5f, color_f(0.96f, 0.80f, 0.38f), 1.5f);
+
     irr::video::ITexture* tex = cv.upload(m_driver, key);
     m_tex_cache[key] = tex;
     return tex;
@@ -829,6 +784,17 @@ irr::video::ITexture* GameHUD::get_item_icon(const std::string& icon_key, irr::v
         } else {
             cv.ink_circle(32.0f, 32.0f, 6.5f, accent, 1.8f);
         }
+    } else if (icon_key == "fish" || icon_key.rfind("fish_", 0) == 0) {
+        // Stylized cartoon caught fish icon tinted by rarity accent
+        cv.fill_capsule_aa(12.0f, 47.0f, 52.0f, 47.0f, 1.8f, color_f(0.18f, 0.62f, 0.86f, 0.65f));
+        cv.ink_tri(21.0f, 32.0f, 10.0f, 20.0f, 10.0f, 44.0f, darken_col(accent, 0.16f), 2.0f);
+        cv.ink_tri(30.0f, 22.0f, 36.0f, 13.0f, 41.0f, 24.0f, darken_col(accent, 0.10f), 1.8f);
+        cv.ink_circle(30.0f, 32.0f, 11.5f, accent, 2.2f);
+        cv.ink_circle(39.0f, 32.0f, 10.5f, lighten_col(accent, 0.18f), 2.2f);
+        cv.fill_circle_aa(35.0f, 30.0f, 7.5f, accent);
+        cv.fill_capsule_aa(28.0f, 27.0f, 41.0f, 27.0f, 2.2f, irr::video::SColor(95, 255, 255, 255));
+        cv.ink_circle(43.5f, 29.5f, 3.0f, color_f(0.96f, 0.98f, 1.0f), 1.4f);
+        cv.fill_circle_aa(44.2f, 29.5f, 1.4f, irr::video::SColor(255, 16, 18, 28));
     } else {
         cv.ink_circle(32.0f, 32.0f, 12.0f, accent, 2.2f);
     }
@@ -969,6 +935,27 @@ irr::video::ITexture* GameHUD::get_ability_icon(const std::string& ability_id, i
         cv.ink_tri(20.0f, 34.0f, 32.0f, 13.0f, 44.0f, 34.0f, accent, 2.0f);
         cv.fill_circle_aa(32.0f, 36.0f, 7.0f, color_f(1.0f, 0.42f, 0.44f));
         cv.fill_capsule_aa(22.0f, 44.0f, 42.0f, 24.0f, 2.0f, color_f(1.0f, 0.86f, 0.72f));
+    } else if (ability_id == "fishing_rod") {
+        // Curved fishing rod, silver line, water ripples, red/white bobber & hook
+        cv.fill_capsule_aa(12.0f, 50.0f, 52.0f, 50.0f, 2.2f, color_f(0.16f, 0.64f, 0.90f, 0.78f));
+        cv.fill_capsule_aa(20.0f, 45.0f, 50.0f, 45.0f, 1.5f, color_f(0.46f, 0.88f, 0.98f, 0.65f));
+        cv.ink_capsule(11.0f, 51.0f, 20.0f, 42.0f, 3.2f, color_f(0.38f, 0.24f, 0.14f), 1.8f);
+        cv.ink_capsule(19.0f, 43.0f, 44.0f, 14.0f, 2.2f, color_f(0.78f, 0.56f, 0.30f), 1.8f);
+        cv.fill_capsule_aa(44.0f, 14.0f, 44.0f, 34.0f, 1.0f, color_f(0.88f, 0.96f, 1.0f));
+        cv.ink_circle(44.0f, 37.0f, 5.5f, color_f(0.96f, 0.24f, 0.22f), 1.8f);
+        cv.fill_circle_aa(44.0f, 39.0f, 3.8f, color_f(0.96f, 0.97f, 0.99f));
+        cv.fill_capsule_aa(44.0f, 42.0f, 44.0f, 49.0f, 1.0f, color_f(0.82f, 0.88f, 0.96f));
+        cv.ink_capsule(44.0f, 49.0f, 39.0f, 48.0f, 1.3f, color_f(0.82f, 0.88f, 0.96f), 1.0f);
+    } else if (ability_id == "summon_raft") {
+        // Bound timber log raft floating on water with glowing bow lantern
+        cv.fill_capsule_aa(10.0f, 49.0f, 54.0f, 49.0f, 2.6f, color_f(0.14f, 0.58f, 0.88f, 0.80f));
+        for (float ry : {23.0f, 30.0f, 37.0f, 44.0f}) {
+            cv.ink_capsule(14.0f, ry, 50.0f, ry, 2.8f, color_f(0.62f, 0.42f, 0.24f), 1.8f);
+        }
+        cv.ink_rounded_rect(19.0f, 20.0f, 5.0f, 27.0f, 2.0f, color_f(0.86f, 0.68f, 0.32f), 1.4f);
+        cv.ink_rounded_rect(40.0f, 20.0f, 5.0f, 27.0f, 2.0f, color_f(0.86f, 0.68f, 0.32f), 1.4f);
+        cv.ink_circle(47.0f, 18.0f, 4.8f, color_f(0.99f, 0.78f, 0.26f), 1.6f);
+        cv.fill_circle_aa(47.0f, 18.0f, 2.3f, color_f(1.0f, 0.96f, 0.74f));
     } else {
         cv.ink_circle(32.0f, 32.0f, 14.0f, accent, 2.2f);
     }
@@ -1379,8 +1366,32 @@ void GameHUD::update(float delta) {
             m_modal = HudModal::QuestGiver;
             m_quest_giver_index = 0;
         }
+        if (m_world->pop_angler_open_request()) {
+            release_mouse_look();
+            m_modal = HudModal::FishingTrainer;
+        }
         if (m_modal == HudModal::QuestGiver && !m_world->is_near_quest_npc()) {
             m_modal = HudModal::None;
+        }
+        if (m_modal == HudModal::FishingTrainer && !m_world->is_near_angler_npc()) {
+            m_modal = HudModal::None;
+        }
+        for (const std::string& ab_id : m_world->consume_pending_auto_slots()) {
+            bool already = false;
+            for (const auto& existing : m_slot_abilities) {
+                if (existing == ab_id) {
+                    already = true;
+                    break;
+                }
+            }
+            if (!already) {
+                for (auto& slot : m_slot_abilities) {
+                    if (slot.empty()) {
+                        slot = ab_id;
+                        break;
+                    }
+                }
+            }
         }
         if (m_world->pop_char_equip_anim_trigger()) {
             // Handled automatically by GameWorld::m_rtt_approve_timer
@@ -1402,11 +1413,9 @@ void GameHUD::render() {
     render_world_nameplates(sw, sh);
     render_player_and_target_frames(sw, sh);
     render_minimap(sw, sh);
-    render_quest_tracker(sw, sh);
     render_buff_bar(sw);
     render_chat_log(sw, sh);
     render_action_bar(sw, sh);
-    render_minion_command_panel(sw, sh);
     render_micro_menu(sw, sh);
     render_toast(sw, sh);
 
@@ -1416,18 +1425,13 @@ void GameHUD::render() {
         case HudModal::Spellbook:  render_modal_spellbook(sw, sh); break;
         case HudModal::QuestLog:   render_modal_quest_log(sw, sh); break;
         case HudModal::QuestGiver: render_modal_quest_giver(sw, sh); break;
-        case HudModal::WorldMap:   render_modal_world_map(sw, sh); break;
-        case HudModal::Shop:       render_modal_shop(sw, sh); break;
-        case HudModal::Settings:   render_modal_settings(sw, sh); break;
+        case HudModal::WorldMap:       render_modal_world_map(sw, sh); break;
+        case HudModal::Shop:           render_modal_shop(sw, sh); break;
+        case HudModal::FishingTrainer: render_modal_fishing_trainer(sw, sh); break;
+        case HudModal::Settings:       render_modal_settings(sw, sh); break;
         case HudModal::None: break;
     }
 
-    for (auto it = m_click_zones.rbegin(); it != m_click_zones.rend(); ++it) {
-        if (pt_in_rect(m_mouse_x, m_mouse_y, it->rect) && it->on_hover) {
-            it->on_hover();
-            break;
-        }
-    }
     render_tooltip(sw, sh);
     render_drag_preview();
 }
@@ -1461,28 +1465,6 @@ void GameHUD::render_world_nameplates(int sw, int sh) {
         }
     }
 
-    if (m_world->has_navigation_target()) {
-        const irr::core::vector3df nav = m_world->get_navigation_target();
-        const irr::core::vector3df arrow_world = ppos + irr::core::vector3df(0.0f, 2.85f, 0.0f);
-        const irr::core::position2di arrow_sp = coll->getScreenCoordinatesFrom3DPosition(arrow_world, cam);
-        const irr::core::vector3df to_nav(nav.X - ppos.X, 0.0f, nav.Z - ppos.Z);
-        irr::core::vector3df cam_right = cam->getUpVector().crossProduct(cam_fwd);
-        cam_right.Y = 0.0f;
-        if (cam_right.getLengthSQ() > 0.001f) cam_right.normalize();
-        const float sx = to_nav.dotProduct(cam_right), sy = -to_nav.dotProduct(cam_fwd);
-        const float len = std::max(0.001f, std::hypot(sx, sy));
-        const float dx = sx / len, dy = sy / len, px = -dy, py = dx;
-        const irr::core::position2di center(arrow_sp.X, arrow_sp.Y - 8);
-        const irr::core::position2di tip(center.X + static_cast<int>(std::lround(dx * 12.0f)), center.Y + static_cast<int>(std::lround(dy * 12.0f)));
-        const irr::core::position2di left(center.X - static_cast<int>(std::lround(dx * 6.0f)) + static_cast<int>(std::lround(px * 6.0f)),
-                                          center.Y - static_cast<int>(std::lround(dy * 6.0f)) + static_cast<int>(std::lround(py * 6.0f)));
-        const irr::core::position2di right_pt(center.X - static_cast<int>(std::lround(dx * 6.0f)) - static_cast<int>(std::lround(px * 6.0f)),
-                                              center.Y - static_cast<int>(std::lround(dy * 6.0f)) - static_cast<int>(std::lround(py * 6.0f)));
-        m_driver->draw2DLine(tip, left, color_f(0.20f, 0.98f, 0.72f));
-        m_driver->draw2DLine(tip, right_pt, color_f(0.20f, 0.98f, 0.72f));
-        m_driver->draw2DLine(left, right_pt, color_f(0.20f, 0.98f, 0.72f));
-    }
-
     // Quartermaster Morgain NPC nameplate
     {
         const irr::core::vector3df mpos = m_world->get_merchant_pos();
@@ -1494,21 +1476,6 @@ void GameHUD::render_world_nameplates(int sw, int sh) {
                 if (sp.X > -120 && sp.X < sw + 120 && sp.Y > 10 && sp.Y < sh - 20) {
                     draw_text(m_font_14, "Интендант Моргрейн", make_rect(sp.X - 120, sp.Y - 30, 240, 16), color_f(0.99f, 0.86f, 0.36f), true, true, true);
                     draw_text(m_font_11, "<Торговец и Заточка · ЛКМ>", make_rect(sp.X - 120, sp.Y - 14, 240, 14), color_f(0.28f, 0.88f, 0.98f), true, true, true);
-                }
-            }
-        }
-    }
-
-    // Fisher NPC nameplate
-    {
-        const irr::core::vector3df fpos = m_world->get_fisher_pos();
-        if ((fpos - ppos).getLengthSQ() < 30.0f * 30.0f) {
-            const irr::core::vector3df np_pos = fpos + irr::core::vector3df(0.0f, 2.0f, 0.0f);
-            if ((np_pos - cam_pos).dotProduct(cam_fwd) > 0.4f) {
-                const irr::core::position2di sp = coll->getScreenCoordinatesFrom3DPosition(np_pos, cam);
-                if (sp.X > -120 && sp.X < sw + 120 && sp.Y > 10 && sp.Y < sh - 20) {
-                    draw_text(m_font_14, "Рыбак", make_rect(sp.X - 90, sp.Y - 30, 180, 16), color_f(0.38f, 0.82f, 0.98f), true, true, true);
-                    draw_text(m_font_11, "<Обучение рыбалке и плоту · ЛКМ>", make_rect(sp.X - 130, sp.Y - 14, 260, 14), color_f(0.82f, 0.90f, 0.96f), true, true, true);
                 }
             }
         }
@@ -1540,6 +1507,31 @@ void GameHUD::render_world_nameplates(int sw, int sh) {
                     }
                     draw_text(m_font_14, "Хранитель Заветов", make_rect(sp.X - 120, sp.Y - 30, 240, 16), color_f(0.28f, 0.94f, 0.86f), true, true, true);
                     draw_text(m_font_11, "<Наставник квестов · ЛКМ>", make_rect(sp.X - 120, sp.Y - 14, 240, 14), color_f(0.99f, 0.86f, 0.42f), true, true, true);
+                }
+            }
+        }
+    }
+
+    // Angler Trainer NPC nameplate + floating icon badge
+    {
+        const irr::core::vector3df apos = m_world->get_angler_npc_pos();
+        const float d_sq = (apos - ppos).getLengthSQ();
+        if (d_sq < 32.0f * 32.0f) {
+            const irr::core::vector3df np_pos = apos + irr::core::vector3df(0.0f, 2.55f, 0.0f);
+            if ((np_pos - cam_pos).dotProduct(cam_fwd) > 0.4f) {
+                const irr::core::position2di sp = coll->getScreenCoordinatesFrom3DPosition(np_pos, cam);
+                if (sp.X > -140 && sp.X < sw + 140 && sp.Y > 24 && sp.Y < sh - 20) {
+                    const float bob = std::sin(m_ui_time * 3.1f + 0.8f) * 3.0f;
+                    const int my = sp.Y - 56 + static_cast<int>(std::lround(bob));
+                    const bool both_learned = m_world->has_learned_fishing() && m_world->has_learned_raft();
+                    if (!both_learned) {
+                        draw_circle_filled(sp.X, my + 12, 13, color_f(0.08f, 0.26f, 0.42f, 0.95f));
+                        draw_circle_outline(sp.X, my + 12, 13, color_f(0.32f, 0.86f, 0.98f), 20);
+                        draw_icon(get_ability_icon("fishing_rod", color_f(0.22f, 0.82f, 0.96f)),
+                                  make_rect(sp.X - 9, my + 3, 18, 18));
+                    }
+                    draw_text(m_font_14, "Старый Рыболов", make_rect(sp.X - 120, sp.Y - 30, 240, 16), color_f(0.38f, 0.88f, 0.99f), true, true, true);
+                    draw_text(m_font_11, "<Рыбалка и Плот · ЛКМ>", make_rect(sp.X - 120, sp.Y - 14, 240, 14), color_f(0.99f, 0.86f, 0.42f), true, true, true);
                 }
             }
         }
@@ -1863,7 +1855,6 @@ void GameHUD::render_minimap(int sw, int) {
     const int radar_x = x0 + (panel_w - radar_sz) / 2;
     const int radar_y = 40;
     const irr::core::recti radar_box(radar_x, radar_y, radar_x + radar_sz, radar_y + radar_sz);
-    m_minimap_radar_rect = radar_box;
     const int rcx = radar_x + radar_sz / 2;
     const int rcy = radar_y + radar_sz / 2;
     const int rrad = radar_sz / 2;
@@ -1907,15 +1898,9 @@ void GameHUD::render_minimap(int sw, int) {
     make_button(make_rect(x0 + 68, zy, 120, 22), "Карта [" + key_short(m_keybinds.map_win) + "]", color_f(0.18f, 0.83f, 0.75f), [this]() {
         toggle_modal(HudModal::WorldMap);
     });
-    if (m_world->has_navigation_target()) {
-        make_button(make_rect(x0 + 192, zy, 30, 22), "X", color_f(0.90f, 0.32f, 0.24f),
-                    [this]() { m_world->clear_navigation_target(); }, m_font_11, false,
-                    color_f(0.16f, 0.07f, 0.08f, 0.96f));
-    } else {
-        make_button(make_rect(x0 + 192, zy, 30, 22), "*", color_f(0.68f, 0.76f, 0.88f), [this]() {
-            toggle_modal(HudModal::Settings);
-        });
-    }
+    make_button(make_rect(x0 + 192, zy, 30, 22), "*", color_f(0.68f, 0.76f, 0.88f), [this]() {
+        toggle_modal(HudModal::Settings);
+    });
     m_blocking_rects.push_back(make_rect(x0, zy, panel_w, 24));
 
     // Compact telemetry readout
@@ -1949,86 +1934,14 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
     float oy = static_cast<float>(cy);
     if (is_world_map) {
         scale_px = (static_cast<float>(std::min(w, h)) * 0.46f * m_world_map_zoom) / ISLAND_SHORE_RADIUS;
-        ox = static_cast<float>(cx) + m_world_map_pan.X;
-        oy = static_cast<float>(cy) + m_world_map_pan.Y;
+        ox += m_world_map_pan.X;
+        oy += m_world_map_pan.Y;
     } else {
         const float view_r = 190.0f / std::max(0.4f, zoom_factor);
         scale_px = (static_cast<float>(std::min(w, h)) * 0.5f) / view_r;
         ox = static_cast<float>(cx) - ppos.X * scale_px;
         oy = static_cast<float>(cy) - ppos.Z * scale_px;
     }
-
-    auto draw_map_line = [&](irr::core::position2di a, irr::core::position2di b, irr::video::SColor col) {
-        if (!is_world_map) {
-            m_driver->draw2DLine(a, b, col);
-            return;
-        }
-        float x0 = static_cast<float>(a.X), y0 = static_cast<float>(a.Y);
-        float x1 = static_cast<float>(b.X), y1 = static_cast<float>(b.Y);
-        const float dx = x1 - x0, dy = y1 - y0;
-        float t0 = 0.0f, t1 = 1.0f;
-        const float p[4] = {-dx, dx, -dy, dy};
-        const float q[4] = {
-            x0 - static_cast<float>(box.UpperLeftCorner.X),
-            static_cast<float>(box.LowerRightCorner.X - 1) - x0,
-            y0 - static_cast<float>(box.UpperLeftCorner.Y),
-            static_cast<float>(box.LowerRightCorner.Y - 1) - y0
-        };
-        for (int edge = 0; edge < 4; ++edge) {
-            if (std::fabs(p[edge]) < 0.0001f) {
-                if (q[edge] < 0.0f) return;
-            } else {
-                const float t = q[edge] / p[edge];
-                if (p[edge] < 0.0f) t0 = std::max(t0, t);
-                else t1 = std::min(t1, t);
-                if (t0 > t1) return;
-            }
-        }
-        const irr::core::position2di ca(
-            static_cast<int>(std::lround(x0 + t0 * dx)),
-            static_cast<int>(std::lround(y0 + t0 * dy)));
-        const irr::core::position2di cb(
-            static_cast<int>(std::lround(x0 + t1 * dx)),
-            static_cast<int>(std::lround(y0 + t1 * dy)));
-        m_driver->draw2DLine(ca, cb, col);
-    };
-    if (m_world->has_navigation_target()) {
-        const irr::core::vector3df nav = m_world->get_navigation_target();
-        const int nx = static_cast<int>(std::lround(ox + nav.X * scale_px));
-        const int ny = static_cast<int>(std::lround(oy + nav.Z * scale_px));
-        if (is_world_map) {
-            const irr::core::position2di player_screen(
-                static_cast<int>(std::lround(ox + ppos.X * scale_px)),
-                static_cast<int>(std::lround(oy + ppos.Z * scale_px)));
-            draw_map_line(player_screen, irr::core::position2di(nx, ny), color_f(0.20f, 0.96f, 0.72f, 0.96f));
-            draw_circle_filled(nx, ny, 7, color_f(0.20f, 0.96f, 0.72f), &box);
-        } else {
-            float dx = static_cast<float>(nx - cx), dy = static_cast<float>(ny - cy);
-            const float len = std::hypot(dx, dy), max_len = static_cast<float>(radar_rad - 8);
-            if (len > max_len && len > 0.001f) { dx *= max_len / len; dy *= max_len / len; }
-            const irr::core::position2di end(cx + static_cast<int>(std::lround(dx)), cy + static_cast<int>(std::lround(dy)));
-            m_driver->draw2DLine(irr::core::position2di(cx, cy), end, color_f(0.20f, 0.96f, 0.72f));
-            draw_circle_filled(end.X, end.Y, 4, color_f(0.20f, 0.96f, 0.72f), &box);
-        }
-    }
-
-    auto draw_map_outline = [&](int cx0, int cy0, int radius, irr::video::SColor col, int segments) {
-        if (!is_world_map) {
-            draw_circle_outline(cx0, cy0, radius, col, segments);
-            return;
-        }
-        if (radius <= 0) return;
-        irr::core::position2di prev(
-            cx0 + radius, cy0);
-        for (int i = 1; i <= segments; ++i) {
-            const float a = static_cast<float>(i) * TAU_F / static_cast<float>(segments);
-            irr::core::position2di next(
-                cx0 + static_cast<int>(std::lround(std::cos(a) * radius)),
-                cy0 + static_cast<int>(std::lround(std::sin(a) * radius)));
-            draw_map_line(prev, next, col);
-            prev = next;
-        }
-    };
 
     auto draw_radar_circle = [&](int dcx, int dcy, int drad, irr::video::SColor col) {
         if (drad <= 0) return;
@@ -2053,47 +1966,31 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
         }
     };
 
+    struct Layer { float r; irr::video::SColor c; };
+    const Layer layers[] = {
+        {2916.0f, color_f(0.43f, 0.37f, 0.28f)},
+        {2668.0f, color_f(0.15f, 0.21f, 0.29f)},
+        {2188.0f, color_f(0.28f, 0.32f, 0.40f)},
+        {1708.0f, color_f(0.41f, 0.45f, 0.52f)},
+        {1228.0f, color_f(0.19f, 0.29f, 0.20f)},
+        {748.0f,  color_f(0.13f, 0.24f, 0.15f)},
+        {268.0f,  color_f(0.22f, 0.37f, 0.17f)},
+        {22.0f,   color_f(0.13f, 0.18f, 0.26f)}
+    };
     const int iox = static_cast<int>(std::lround(ox));
     const int ioy = static_cast<int>(std::lround(oy));
-    if (is_world_map) {
-        const int island_d = std::max(1, static_cast<int>(std::lround(ISLAND_SHORE_RADIUS * 2.0f * scale_px)));
-        const irr::core::recti island_dst(iox - island_d / 2, ioy - island_d / 2,
-                                          iox - island_d / 2 + island_d, ioy - island_d / 2 + island_d);
-        draw_icon(get_island_map_texture(), island_dst, irr::video::SColor(255, 255, 255, 255), &box, true);
-    } else {
-        struct Layer { float r; irr::video::SColor c; };
-        const Layer layers[] = {
-            {2916.0f, color_f(0.43f, 0.37f, 0.28f)},
-            {2668.0f, color_f(0.15f, 0.21f, 0.29f)},
-            {2188.0f, color_f(0.28f, 0.32f, 0.40f)},
-            {1708.0f, color_f(0.41f, 0.45f, 0.52f)},
-            {1228.0f, color_f(0.19f, 0.29f, 0.20f)},
-            {748.0f,  color_f(0.13f, 0.24f, 0.15f)},
-            {268.0f,  color_f(0.22f, 0.37f, 0.17f)},
-            {22.0f,   color_f(0.13f, 0.18f, 0.26f)}
-        };
-        for (const auto& l : layers) {
-            draw_radar_circle(iox, ioy, static_cast<int>(std::lround(l.r * scale_px)), l.c);
-        }
-        for (const auto& lk : WorldData::get_lakes()) {
-            const float r_avg = (lk.rx + lk.rz) * 0.5f * scale_px;
-            const int lx = static_cast<int>(std::lround(ox + lk.cx * scale_px));
-            const int ly = static_cast<int>(std::lround(oy + lk.cz * scale_px));
-            if (std::hypot(static_cast<float>(lx - cx), static_cast<float>(ly - cy)) <= static_cast<float>(radar_rad) + r_avg) {
-                const irr::video::SColor wcol = lk.swamp ? color_f(0.10f, 0.42f, 0.38f) : color_f(0.12f, 0.58f, 0.72f);
-                draw_radar_circle(lx, ly, std::max(2, static_cast<int>(std::lround(r_avg))), wcol);
-            }
-        }
+    for (const auto& l : layers) {
+        draw_radar_circle(iox, ioy, static_cast<int>(std::lround(l.r * scale_px)), l.c);
     }
 
-    if (is_world_map) {
-        const int island_x = static_cast<int>(std::lround(ox));
-        const int island_y = static_cast<int>(std::lround(oy));
-        // Fine coastline outline; region boundaries and paths are baked from terrain data.
-        const int shore_radius = static_cast<int>(std::lround(ISLAND_SHORE_RADIUS * scale_px));
-        draw_map_outline(island_x, island_y, shore_radius, color_f(0.96f, 0.78f, 0.40f, 0.90f), 128);
-        draw_text(m_font_11, "N", make_rect(box.UpperLeftCorner.X + w / 2 - 7, box.UpperLeftCorner.Y + 7, 14, 16),
-                  color_f(0.96f, 0.84f, 0.42f), true, true);
+    for (const auto& lk : WorldData::get_lakes()) {
+        const float r_avg = (lk.rx + lk.rz) * 0.5f * scale_px;
+        const int lx = static_cast<int>(std::lround(ox + lk.cx * scale_px));
+        const int ly = static_cast<int>(std::lround(oy + lk.cz * scale_px));
+        if (is_world_map || std::hypot(static_cast<float>(lx - cx), static_cast<float>(ly - cy)) <= static_cast<float>(radar_rad) + r_avg) {
+            const irr::video::SColor wcol = lk.swamp ? color_f(0.10f, 0.42f, 0.38f) : color_f(0.12f, 0.58f, 0.72f);
+            draw_radar_circle(lx, ly, std::max(2, static_cast<int>(std::lround(r_avg))), wcol);
+        }
     }
 
     if (!is_world_map) {
@@ -2132,6 +2029,9 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
         } else if (b.kind == 5) {
             col = color_f(0.99f, 0.86f, 0.22f);
             br = is_world_map ? 6 : 5;
+        } else if (b.kind == 6) {
+            col = color_f(0.34f, 0.86f, 0.99f);
+            br = is_world_map ? 5 : 4;
         } else if (b.kind == 3) {
             col = color_f(0.99f, 0.78f, 0.16f);
             br = 4;
@@ -2143,12 +2043,12 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
         } else if (b.tier == "heavy") {
             col = color_f(0.24f, 0.76f, 0.98f);
         }
-        if (b.kind == 0 || b.kind == 3 || b.kind == 2 || b.kind == 4 || b.kind == 5 || !is_world_map) {
+        if (b.kind == 0 || b.kind == 3 || b.kind == 2 || b.kind == 4 || b.kind == 5 || b.kind == 6 || !is_world_map) {
             draw_circle_filled(bx, by, br + 1, color_f(0.03f, 0.04f, 0.06f, 0.85f), &box);
         }
         draw_circle_filled(bx, by, br, col, &box);
         if (b.kind == 5) {
-            draw_map_outline(bx, by, br + 3, color_f(0.99f, 0.88f, 0.30f, 0.85f), 16);
+            draw_circle_outline(bx, by, br + 3, color_f(0.99f, 0.88f, 0.30f, 0.85f), 16);
         }
     }
 
@@ -2169,9 +2069,9 @@ void GameHUD::render_radar_contents(const irr::core::recti& box, bool is_world_m
     const irr::video::SColor pcol = color_f(0.99f, 0.94f, 0.46f);
     draw_circle_filled(px_s, py_s, 4, color_f(0.04f, 0.05f, 0.08f, 0.9f), &box);
     draw_circle_filled(px_s, py_s, 3, pcol, &box);
-    draw_map_line(tip, lp, pcol);
-    draw_map_line(tip, rp, pcol);
-    draw_map_line(lp, rp, pcol);
+    m_driver->draw2DLine(tip, lp, pcol);
+    m_driver->draw2DLine(tip, rp, pcol);
+    m_driver->draw2DLine(lp, rp, pcol);
 
     if (!is_world_map) {
         draw_circle_outline(cx, cy, radar_rad - 1, color_f(0.18f, 0.83f, 0.75f, 0.35f), 48);
@@ -2243,8 +2143,7 @@ void GameHUD::render_chat_log(int, int sh) {
 irr::core::recti GameHUD::get_action_slot_rect(int slot_idx, int sw, int sh) const {
     const int slot_w = 42, slot_h = 42, gap_x = 4;
     const int bar_inner_w = ACTION_BAR_COLS * slot_w + (ACTION_BAR_COLS - 1) * gap_x;
-    const int command_w = 4 * slot_w + 3 * gap_x;
-    const int total_w = bar_inner_w + command_w + 24;
+    const int total_w = bar_inner_w + 16;
     const int bar_x = sw / 2 - total_w / 2;
     const int col = slot_idx % ACTION_BAR_COLS;
     const int row = slot_idx / ACTION_BAR_COLS; // 0 = lower row, 1 = upper row
@@ -2304,17 +2203,25 @@ void GameHUD::render_action_bar(int sw, int sh) {
         }
 
         const ActionAbilityDef& def = it->second;
+        const bool fishing_bite = (ab_id == "fishing_rod" && m_world->is_fishing_bite_active());
         const bool is_active_toggle =
             (ab_id == "auto_attack" && m_world->is_auto_attack_enabled()) ||
             (ab_id == "bone_shield" && m_world->is_bone_shield_active()) ||
-            (ab_id == "blood_frenzy" && m_world->get_blood_frenzy_timer() > 0.0f);
-        const irr::video::SColor border_c = is_active_toggle
-            ? color_f(0.32f, 0.96f, 0.54f)
-            : (hov ? lighten_col(def.color, 0.25f) : darken_col(def.color, 0.18f));
+            (ab_id == "blood_frenzy" && m_world->get_blood_frenzy_timer() > 0.0f) ||
+            (ab_id == "summon_raft" && m_world->is_on_raft()) ||
+            (ab_id == "fishing_rod" && m_world->is_fishing_active());
+        const irr::video::SColor bite_col = (std::sin(m_ui_time * 12.0f) > 0.0f)
+            ? color_f(0.99f, 0.86f, 0.22f)
+            : color_f(0.32f, 0.96f, 0.90f);
+        const irr::video::SColor border_c = fishing_bite
+            ? bite_col
+            : (is_active_toggle ? color_f(0.32f, 0.96f, 0.54f)
+                                : (hov ? lighten_col(def.color, 0.25f) : darken_col(def.color, 0.18f)));
         draw_panel(sr, color_f(0.07f, 0.10f, 0.16f, 0.95f), border_c, 2);
 
         draw_icon(get_ability_icon(ab_id, def.color), make_rect(sx + 3, sy + 3, slot_w - 6, slot_h - 6));
-        m_driver->draw2DRectangle(is_active_toggle ? color_f(0.32f, 0.96f, 0.54f) : def.color, make_rect(sx + 2, sy + 2, slot_w - 4, 3));
+        m_driver->draw2DRectangle(fishing_bite ? bite_col : (is_active_toggle ? color_f(0.32f, 0.96f, 0.54f) : def.color),
+                                  make_rect(sx + 2, sy + 2, slot_w - 4, 3));
 
         // Keybind top-left & cost top-right
         draw_text(m_font_11, key_short(m_keybinds.bar_keys[static_cast<size_t>(i)]),
@@ -2408,113 +2315,6 @@ void GameHUD::render_micro_menu(int sw, int sh) {
                 [this]() { toggle_modal(HudModal::Settings); }, m_font_11);
 }
 
-void GameHUD::render_minion_command_panel(int sw, int sh) {
-    if (!m_world) return;
-    const int stance = m_world->get_minion_stance();
-    const int slot = 42, gap = 4;
-    const int bar_inner_w = ACTION_BAR_COLS * slot + (ACTION_BAR_COLS - 1) * gap;
-    const int total_w = bar_inner_w + 16;
-    const int bar_x = sw / 2 - total_w / 2;
-    const int panel_w = 4 * slot + 3 * gap;
-    const int x0 = bar_x + total_w - panel_w - 8;
-    const int y0 = sh - 127 - slot - 8;
-    const char* labels[4] = {"ALL", "DEF", "FOLLOW", "ATK"};
-    const char* glyphs[4] = {"A", "D", "F", "!"};
-    const irr::video::SColor accents[4] = {
-        stance == 0 ? color_f(0.28f, 0.88f, 0.54f) : color_f(0.34f, 0.48f, 0.54f),
-        stance == 1 ? color_f(0.28f, 0.82f, 0.98f) : color_f(0.34f, 0.48f, 0.54f),
-        stance == 2 ? color_f(0.98f, 0.78f, 0.30f) : color_f(0.34f, 0.48f, 0.54f),
-        color_f(0.94f, 0.34f, 0.28f)
-    };
-    for (int i = 0; i < 4; ++i) {
-        const irr::core::recti sr = make_rect(x0 + i * (slot + gap), y0, slot, slot);
-        const bool active = i < 3 && stance == i;
-        const bool hovered = pt_in_rect(m_mouse_x, m_mouse_y, sr);
-        draw_panel(sr, color_f(0.07f, 0.10f, 0.16f, 0.95f),
-                   active ? accents[i] : (hovered ? lighten_col(accents[i], 0.22f) : darken_col(accents[i], 0.18f)), 2);
-        m_driver->draw2DRectangle(accents[i], make_rect(sr.UpperLeftCorner.X + 2, sr.UpperLeftCorner.Y + 2, slot - 4, 3));
-        draw_text(m_font_14, glyphs[i], make_rect(sr.UpperLeftCorner.X + 3, sr.UpperLeftCorner.Y + 5, slot - 6, 23),
-                  color_f(0.96f, 0.95f, 0.88f), true, true);
-        draw_text(m_font_11, labels[i], make_rect(sr.UpperLeftCorner.X + 2, sr.UpperLeftCorner.Y + 27, slot - 4, 12),
-                  color_f(0.96f, 0.90f, 0.70f), true, true);
-        m_click_zones.push_back(ClickZone{
-            sr,
-            [this, i]() {
-                if (i < 3) m_world->set_minion_stance(i);
-                else m_world->command_minions_attack();
-            },
-            nullptr,
-            [this, i]() {
-                static const char* titles[4] = {"Автоатака", "Защита хозяина", "Следование", "Приказ атаки"};
-                static const char* hints[4] = {
-                    "Миньоны автоматически атакуют ближайших врагов.",
-                    "Миньоны атакуют только врагов, нападающих на вас.",
-                    "Миньоны никого не атакуют и следуют за вами.",
-                    "Отправить миньонов на выбранную цель."
-                };
-                m_tooltip = TooltipData{};
-                m_tooltip.visible = true;
-                m_tooltip.border_col = color_f(0.68f, 0.54f, 0.28f);
-                m_tooltip.title_col = color_f(0.98f, 0.88f, 0.56f);
-                m_tooltip.title = titles[i];
-                m_tooltip.sub = "Управление армией";
-                m_tooltip.stats = hints[i];
-            }
-        });
-    }
-    m_blocking_rects.push_back(make_rect(x0, y0, panel_w, slot));
-}
-
-void GameHUD::render_quest_tracker(int sw, int sh) {
-    if (!m_world) return;
-    const auto& active = m_world->get_active_quests();
-    if (active.empty()) return;
-    const int x = sw - 238;
-    const int y = 270;
-    const int panel_w = 226, row_h = 66;
-    const int visible = std::min(std::max(1, std::min(4, (sh - y - 34) / row_h)), static_cast<int>(active.size()));
-    const int panel_h = 28 + visible * row_h + 6;
-    const irr::core::recti panel(x, y, x + panel_w, std::min(sh - 8, y + panel_h));
-    draw_panel(panel, color_f(0.035f, 0.045f, 0.075f, 0.90f), color_f(0.58f, 0.48f, 0.30f), 1);
-    m_blocking_rects.push_back(panel);
-    draw_text(m_font_14, "ЗАДАНИЯ  (" + std::to_string(active.size()) + ")",
-              make_rect(x + 9, y + 4, panel_w - 18, 20), color_f(0.98f, 0.84f, 0.42f));
-    for (int i = 0; i < visible; ++i) {
-        const auto& aq = active[static_cast<size_t>(i)];
-        const QuestDef* def = GameWorld::find_quest_def(aq.quest_id);
-        if (!def) continue;
-        const int ry = y + 27 + i * row_h;
-        const irr::core::recti row(x + 6, ry, x + panel_w - 6, ry + row_h - 3);
-        draw_panel(row, color_f(0.055f, 0.075f, 0.105f, 0.92f),
-                   aq.ready_to_turn_in ? color_f(0.32f, 0.92f, 0.48f) : color_f(0.25f, 0.48f, 0.58f), 1);
-        const irr::core::recti title_r(x + 12, ry + 3, x + panel_w - 34, ry + 18);
-        draw_text(m_font_11, truncate_utf8_px(m_font_11, def->title, title_r.getWidth()),
-                  title_r, aq.ready_to_turn_in ? color_f(0.42f, 0.98f, 0.56f) : color_f(0.98f, 0.90f, 0.68f),
-                  false, true, true, &title_r);
-        m_click_zones.push_back(ClickZone{row, [this, i]() {
-            m_quest_log_index = i;
-            toggle_modal(HudModal::QuestLog);
-        }, nullptr, nullptr});
-        make_button(make_rect(x + panel_w - 29, ry + 2, 20, 18), "X", color_f(0.78f, 0.24f, 0.22f),
-                    [this, quest_id = aq.quest_id]() { m_world->abandon_quest(quest_id); }, m_font_11, false,
-                    color_f(0.16f, 0.07f, 0.08f, 0.98f));
-        if (aq.ready_to_turn_in) {
-            draw_text(m_font_11, "Готово — вернитесь к NPC",
-                      make_rect(x + 12, ry + 24, panel_w - 24, 16), color_f(0.48f, 0.98f, 0.58f));
-        } else {
-            const int count = std::min(2, static_cast<int>(def->objectives.size()));
-            for (int oi = 0; oi < count; ++oi) {
-                const auto& obj = def->objectives[static_cast<size_t>(oi)];
-                const int progress = oi < static_cast<int>(aq.progress.size()) ? aq.progress[static_cast<size_t>(oi)] : 0;
-                const std::string line = obj.label + "  " + std::to_string(progress) + "/" + std::to_string(obj.required_count);
-                const irr::core::recti line_r = make_rect(x + 12, ry + 22 + oi * 15, panel_w - 24, 14);
-                draw_text(m_font_11, truncate_utf8_px(m_font_11, line, line_r.getWidth()),
-                          line_r, color_f(0.80f, 0.88f, 0.94f), false, true, true, &line_r);
-            }
-        }
-    }
-}
-
 void GameHUD::render_toast(int sw, int sh) {
     if (m_toast_timer > 0.0f && !m_toast_text.empty()) {
         const irr::core::recti tr(sw / 2 - 280, 92, sw / 2 + 280, 124);
@@ -2531,6 +2331,35 @@ void GameHUD::render_toast(int sw, int sh) {
         if (fill.getWidth() > 0) m_driver->draw2DRectangle(color_f(0.18f, 0.83f, 0.75f), fill);
         draw_text(m_font_14, "Создание парных порталов...", make_rect(bar.UpperLeftCorner.X, bar.UpperLeftCorner.Y - 25, bw, 20),
                   color_f(0.88f, 0.96f, 0.98f), true, true);
+    }
+    if (m_world && m_world->is_fishing_active()) {
+        const FishingPhase ph = m_world->get_fishing_phase();
+        std::string rod_key_hint;
+        for (int si = 0; si < ACTION_BAR_SLOTS; ++si) {
+            if (m_slot_abilities[static_cast<size_t>(si)] == "fishing_rod") {
+                rod_key_hint = " [" + key_short(m_keybinds.bar_keys[static_cast<size_t>(si)]) + "]";
+                break;
+            }
+        }
+        if (ph == FishingPhase::Biting) {
+            const float pulse = 0.5f + 0.5f * std::sin(m_ui_time * 11.0f);
+            const irr::core::recti bpanel(sw / 2 - 220, sh / 2 - 122, sw / 2 + 220, sh / 2 - 64);
+            const irr::video::SColor bborder = lerp_color(color_f(0.24f, 0.90f, 0.98f), color_f(0.99f, 0.86f, 0.24f), pulse);
+            draw_panel(bpanel, color_f(0.05f, 0.11f, 0.18f, 0.94f), bborder, 2);
+            draw_text(m_font_18, "КЛЮЁТ! Нажмите «Удочка»" + rod_key_hint,
+                      make_rect(bpanel.UpperLeftCorner.X + 8, bpanel.UpperLeftCorner.Y + 6, bpanel.getWidth() - 16, 26),
+                      color_f(1.0f, 0.92f, 0.42f), true, true);
+            const float bite_frac = clampf(m_world->get_fishing_bite_remaining() / 2.6f, 0.0f, 1.0f);
+            draw_bar(make_rect(bpanel.UpperLeftCorner.X + 16, bpanel.LowerRightCorner.Y - 22, bpanel.getWidth() - 32, 12),
+                     bite_frac, color_f(0.26f, 0.94f, 0.72f), color_f(0.04f, 0.06f, 0.10f, 0.95f),
+                     bborder, "", nullptr);
+        } else {
+            const char* msg = (ph == FishingPhase::Casting) ? "Заброс поплавка..."
+                            : ((ph == FishingPhase::Reeling) ? "Подсечка улова..." : "Ожидание поклёвки... (движение отменяет)");
+            const irr::core::recti fpanel(sw / 2 - 180, sh / 2 - 106, sw / 2 + 180, sh / 2 - 78);
+            draw_panel(fpanel, color_f(0.04f, 0.08f, 0.14f, 0.86f), color_f(0.26f, 0.74f, 0.94f), 1);
+            draw_text(m_font_11, msg, fpanel, color_f(0.84f, 0.95f, 1.0f), true, true);
+        }
     }
 }
 
@@ -2572,7 +2401,7 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
             if (item.upgrade_level > 0) {
                 draw_text(m_font_11, "+" + std::to_string(item.upgrade_level), make_rect(sx + 4, sy + 2, 24, 14), color_f(0.99f, 0.85f, 0.30f));
             }
-            ClickZone zone{
+            m_click_zones.push_back(ClickZone{
                 br,
                 [this, slot_id]() {
                     m_selected_source = "equip";
@@ -2582,20 +2411,11 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
                 },
                 [this, slot_id]() { m_world->unequip_gear(slot_id); },
                 [this, item]() { set_item_tooltip(item, "equip"); }
-            };
-            zone.drag_source = "equip";
-            zone.drag_slot = slot_id;
-            zone.drag_item = item;
-            zone.can_drag = true;
-            m_click_zones.push_back(std::move(zone));
+            });
         } else {
             draw_panel(br, color_f(0.05f, 0.07f, 0.11f, 0.90f), color_f(0.26f, 0.30f, 0.38f), 2);
             draw_icon(get_item_icon(slot_id, color_f(0.32f, 0.36f, 0.44f)), make_rect(sx + 6, sy + 6, 40, 40),
                       irr::video::SColor(95, 130, 140, 160));
-            ClickZone zone{br, nullptr, nullptr, nullptr};
-            zone.drag_source = "equip";
-            zone.drag_slot = slot_id;
-            m_click_zones.push_back(std::move(zone));
         }
         draw_text(m_font_11, LootSystem::get_slot_label(slot_id), make_rect(sx - 6, sy + 53, 64, 14),
                   (it != eq.end() && it->second.valid) ? color_f(0.84f, 0.80f, 0.66f) : color_f(0.55f, 0.60f, 0.68f), true, true);
@@ -2744,23 +2564,14 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
                     draw_text(m_font_11, badge, make_rect(cx + 28, cy + 36, 28, 16), bcol, true, true);
                 }
 
-                ClickZone zone{
+                m_click_zones.push_back(ClickZone{
                     cr,
                     [this, idx]() { m_selected_source = "inv"; m_selected_inv_idx = idx; m_selected_slot_id.clear(); m_selected_bag_idx = -1; },
                     [this, idx]() { m_world->equip_or_use_item(idx); },
                     [this, item]() { set_item_tooltip(item, "inv"); }
-                };
-                zone.drag_source = "inv";
-                zone.drag_index = idx;
-                zone.drag_item = item;
-                zone.can_drag = true;
-                m_click_zones.push_back(std::move(zone));
+                });
             } else {
                 draw_panel(cr, color_f(0.05f, 0.07f, 0.11f, 0.84f), color_f(0.20f, 0.24f, 0.30f), 1);
-                ClickZone zone{cr, nullptr, nullptr, nullptr};
-                zone.drag_source = "inv";
-                zone.drag_index = idx;
-                m_click_zones.push_back(std::move(zone));
             }
         }
     }
@@ -2801,16 +2612,18 @@ void GameHUD::render_modal_inventory(int sw, int sh) {
                   make_rect(insp.UpperLeftCorner.X + 10, insp.UpperLeftCorner.Y + 54, 420, 48), color_f(0.34f, 0.88f, 0.55f));
 
         std::string eq_cap = "Снять в сумку";
+        bool eq_disabled = false;
         if (m_selected_source == "inv") {
             if (sel_item->kind == "consumable") eq_cap = "Использовать";
             else if (sel_item->kind == "bag") eq_cap = "Надеть сумку";
+            else if (sel_item->kind == "fish") { eq_cap = "Продать в лавке"; eq_disabled = true; }
             else eq_cap = "Надеть";
         }
         make_button(make_rect(insp.LowerRightCorner.X - 150, insp.UpperLeftCorner.Y + 8, 140, 28), eq_cap, color_f(0.22f, 0.74f, 0.97f), [this]() {
             if (m_selected_source == "inv" && m_selected_inv_idx >= 0) m_world->equip_or_use_item(m_selected_inv_idx);
             else if (m_selected_source == "equip" && !m_selected_slot_id.empty()) m_world->unequip_gear(m_selected_slot_id);
             else if (m_selected_source == "bag" && m_selected_bag_idx >= 0) m_world->unequip_bag(m_selected_bag_idx);
-        });
+        }, nullptr, eq_disabled);
         char sell_cap[48];
         snprintf(sell_cap, sizeof(sell_cap), "Продать (+%d)", sel_item->gold_value);
         make_button(make_rect(insp.LowerRightCorner.X - 150, insp.UpperLeftCorner.Y + 41, 140, 28), sell_cap, color_f(0.96f, 0.72f, 0.24f),
@@ -2844,12 +2657,11 @@ void GameHUD::render_modal_talents(int sw, int sh) {
     m_blocking_rects.push_back(win);
 
     const char* branch_keys[3] = {"army", "magic", "blood"};
-    const char* branch_titles[4] = {"Повелитель нежити", "Тёмная магия", "Кровь и Кость", "Командование армией"};
-    const irr::video::SColor branch_cols[4] = {
-        color_f(0.18f, 0.85f, 0.72f), color_f(0.24f, 0.76f, 0.98f),
-        color_f(0.92f, 0.30f, 0.38f), color_f(0.98f, 0.70f, 0.24f)
+    const char* branch_titles[3] = {"Повелитель нежити", "Тёмная магия", "Кровь и Кость"};
+    const irr::video::SColor branch_cols[3] = {
+        color_f(0.18f, 0.85f, 0.72f), color_f(0.24f, 0.76f, 0.98f), color_f(0.92f, 0.30f, 0.38f)
     };
-    const irr::video::SColor active_bcol = branch_cols[std::min(3, m_talent_tab)];
+    const irr::video::SColor active_bcol = branch_cols[m_talent_tab];
 
     // Header with portrait, branch accent, Spellbook quick link & close
     draw_panel(make_rect(x0 + 12, y0 + 8, 42, 42), color_f(0.04f, 0.05f, 0.08f), color_f(0.88f, 0.70f, 0.28f), 2);
@@ -2880,14 +2692,12 @@ void GameHUD::render_modal_talents(int sw, int sh) {
         }
     }
 
-    // Three talent specializations plus an independent army-command page.
-    for (int b = 0; b < 4; ++b) {
-        char tb[96];
-        if (b < 3) snprintf(tb, sizeof(tb), "%s (%d/30)", branch_titles[b], spent[b]);
-        else snprintf(tb, sizeof(tb), "%s", branch_titles[b]);
+    // 3 Branch tabs (each 30 total points)
+    for (int b = 0; b < 3; ++b) {
+        char tb[64];
+        snprintf(tb, sizeof(tb), "%s (%d/30)", branch_titles[b], spent[b]);
         const bool sel = (m_talent_tab == b);
-        const int tab_w = 166;
-        const irr::core::recti tab_r = make_rect(x0 + 14 + b * 170, y0 + 57, tab_w, 30);
+        const irr::core::recti tab_r = make_rect(x0 + 14 + b * 226, y0 + 57, 220, 30);
         make_button(tab_r, tb,
                     sel ? branch_cols[b] : color_f(0.36f, 0.34f, 0.28f),
                     [this, b]() { m_talent_tab = b; }, m_font_11, false,
@@ -2900,35 +2710,6 @@ void GameHUD::render_modal_talents(int sw, int sh) {
     draw_icon(get_talent_backdrop_texture(), make_rect(canvas.UpperLeftCorner.X + 2, canvas.UpperLeftCorner.Y + 2,
                                                        canvas.getWidth() - 4, canvas.getHeight() - 4));
 
-    if (m_talent_tab == 3) {
-        const int cx = canvas.UpperLeftCorner.X + 24;
-        const int cy = canvas.UpperLeftCorner.Y + 28;
-        draw_text(m_font_18, "ПРИКАЗЫ ДЛЯ АРМИИ", make_rect(cx, cy, canvas.getWidth() - 48, 28),
-                  color_f(0.99f, 0.84f, 0.42f), true, true);
-        draw_text(m_font_14, "Настройки поведения призванных миньонов. Выбор приказа не расходует очки талантов.",
-                  make_rect(cx + 12, cy + 36, canvas.getWidth() - 72, 42), color_f(0.78f, 0.84f, 0.92f), true, true);
-        const char* command_names[4] = {"Автоатака", "Защита хозяина", "Следовать", "Приказ атаки"};
-        const char* command_desc[4] = {
-            "Армия автоматически атакует ближайших противников.",
-            "Армия атакует только врагов, нападающих на некроманта.",
-            "Миньоны прекращают атаки и следуют за хозяином.",
-            "Отправить армию атаковать выбранную цель."
-        };
-        const int active_stance = m_world->get_minion_stance();
-        for (int i = 0; i < 4; ++i) {
-            const int by = cy + 96 + i * 66;
-            const irr::core::recti row = make_rect(cx + 24, by, canvas.getWidth() - 96, 54);
-            const irr::video::SColor accent = (i < 3 && active_stance == i)
-                ? color_f(0.28f, 0.90f, 0.58f) : (i == 3 ? color_f(0.92f, 0.38f, 0.28f) : color_f(0.42f, 0.58f, 0.72f));
-            draw_panel(row, color_f(0.055f, 0.075f, 0.12f, 0.94f), accent, 2);
-            draw_text(m_font_14, command_names[i], make_rect(row.UpperLeftCorner.X + 12, row.UpperLeftCorner.Y + 4, row.getWidth() - 24, 20), color_f(0.98f, 0.88f, 0.58f));
-            draw_text(m_font_11, command_desc[i], make_rect(row.UpperLeftCorner.X + 12, row.UpperLeftCorner.Y + 26, row.getWidth() - 24, 18), color_f(0.78f, 0.84f, 0.90f));
-            m_click_zones.push_back(ClickZone{row, [this, i]() {
-                if (i < 3) m_world->set_minion_stance(i);
-                else m_world->command_minions_attack();
-            }, nullptr, nullptr});
-        }
-    } else {
     const std::string active_branch = branch_keys[m_talent_tab];
     const int node_w = 48, node_h = 48;
     const int base_x = canvas.UpperLeftCorner.X + 94;
@@ -2991,8 +2772,9 @@ void GameHUD::render_modal_talents(int sw, int sh) {
         if (td.branch != active_branch) continue;
         const irr::core::position2di p = node_pos(td.col, td.row);
         const int cur = ranks.count(td.id) ? ranks.at(td.id) : 0;
+        const bool req_met = td.req_id.empty() || ((ranks.count(td.req_id) ? ranks.at(td.req_id) : 0) >= td.req_rank);
         const bool lvl_met = (plvl >= td.min_level);
-        const bool can_learn = m_world->can_allocate_talent(td.id);
+        const bool can_learn = (pts > 0 && cur < td.max_rank && lvl_met && req_met);
         const bool is_sel = (m_selected_talent_id == td.id);
 
         irr::video::SColor bd = color_f(0.34f, 0.38f, 0.46f);
@@ -3004,6 +2786,9 @@ void GameHUD::render_modal_talents(int sw, int sh) {
         } else if (can_learn) {
             bd = color_f(0.24f, 0.94f, 0.48f);
             bg = color_f(0.07f, 0.20f, 0.12f, 0.98f);
+        } else if (cur > 0) {
+            bd = color_f(0.88f, 0.70f, 0.26f);
+            bg = color_f(0.11f, 0.14f, 0.20f, 0.98f);
         } else {
             tint = irr::video::SColor(220, 92, 98, 114);
         }
@@ -3038,7 +2823,7 @@ void GameHUD::render_modal_talents(int sw, int sh) {
         draw_panel(cap_bg, color_f(0.03f, 0.04f, 0.08f, 0.80f),
                    is_sel ? active_bcol : color_f(0.22f, 0.26f, 0.34f, 0.55f), 1);
         const irr::video::SColor cap_c = (cur >= td.max_rank) ? color_f(0.98f, 0.86f, 0.44f)
-            : (can_learn ? color_f(0.38f, 0.96f, 0.58f) : color_f(0.66f, 0.72f, 0.80f));
+            : (can_learn ? color_f(0.38f, 0.96f, 0.58f) : ((cur > 0) ? color_f(0.88f, 0.92f, 0.96f) : color_f(0.66f, 0.72f, 0.80f)));
         draw_text(m_font_11, truncate_utf8_px(m_font_11, td.name, cap_bg.getWidth() - 6), cap_bg, cap_c, true, true, true, &cap_bg);
 
         const std::string tid = td.id;
@@ -3115,8 +2900,6 @@ void GameHUD::render_modal_talents(int sw, int sh) {
         }});
     }
 
-    } // talent specialization vs army-command page
-
     // Footer bar
     const int fy = y0 + h - 41;
     const int respec_c = m_world->get_respec_cost();
@@ -3129,8 +2912,6 @@ void GameHUD::render_modal_talents(int sw, int sh) {
     make_button(make_rect(x0 + 14, fy, 170, 30), rtxt, color_f(0.76f, 0.28f, 0.22f),
                 [this]() { m_world->respec_talents(); });
 
-    const int pts = m_world->get_talent_points();
-    const int plvl = m_world->get_level();
     char pstr[96];
     snprintf(pstr, sizeof(pstr), "Очков: %d · Армия: %d/%d (Ур. %d)",
                   pts, m_world->get_army_count(), m_world->compute_squad_caps().total, plvl);
@@ -3141,7 +2922,7 @@ void GameHUD::render_modal_talents(int sw, int sh) {
 }
 
 void GameHUD::render_modal_spellbook(int sw, int sh) {
-    const int w = 780, h = 472;
+    const int w = 780, h = 524;
     const int x0 = (sw - w) / 2;
     const int y0 = std::max(8, (sh - 134 - h) / 2);
     const irr::core::recti win(x0, y0, x0 + w, y0 + h);
@@ -3159,7 +2940,7 @@ void GameHUD::render_modal_spellbook(int sw, int sh) {
 
     const auto& defs = action_defs();
     const auto& order = spellbook_order();
-    const int cw = 368, ch = 42;
+    const int cw = 368, ch = 47;
 
     for (size_t i = 0; i < order.size(); ++i) {
         const std::string& ab_id = order[i];
@@ -3170,10 +2951,11 @@ void GameHUD::render_modal_spellbook(int sw, int sh) {
         const int col = static_cast<int>(i % 2);
         const int row = static_cast<int>(i / 2);
         const int cx = body.UpperLeftCorner.X + 8 + col * (cw + 8);
-        const int cy = body.UpperLeftCorner.Y + 6 + row * (ch + 2);
+        const int cy = body.UpperLeftCorner.Y + 6 + row * (ch + 3);
         const irr::core::recti card(cx, cy, cx + cw, cy + ch);
 
         const bool unlocked = m_world->is_ability_unlocked(ab_id);
+        const bool is_fish_skill = (ab_id == "fishing_rod" || ab_id == "summon_raft");
         const bool hov = pt_in_rect(m_mouse_x, m_mouse_y, card);
         const irr::video::SColor bd = unlocked ? (hov ? lighten_col(def.color, 0.25f) : def.color) : color_f(0.34f, 0.36f, 0.44f);
         const irr::video::SColor bg = unlocked ? color_f(0.07f, 0.09f, 0.15f, 0.96f) : color_f(0.05f, 0.06f, 0.09f, 0.88f);
@@ -3189,11 +2971,17 @@ void GameHUD::render_modal_spellbook(int sw, int sh) {
         std::string badge;
         irr::video::SColor bcol = color_f(0.38f, 0.82f, 1.0f);
         if (!unlocked) {
-            badge = "В талантах";
+            badge = is_fish_skill ? "У Рыболова" : "В талантах";
             bcol = color_f(0.90f, 0.42f, 0.42f);
         } else if (ab_id == "auto_attack") {
             badge = m_world->is_auto_attack_enabled() ? "АВТО: ВКЛ" : "АВТО: ВЫКЛ";
             bcol = m_world->is_auto_attack_enabled() ? color_f(0.32f, 0.94f, 0.56f) : color_f(0.75f, 0.78f, 0.84f);
+        } else if (ab_id == "summon_raft") {
+            badge = m_world->is_on_raft() ? "НА ПЛОТУ" : "Готово";
+            bcol = m_world->is_on_raft() ? color_f(0.32f, 0.94f, 0.56f) : color_f(0.34f, 0.90f, 0.62f);
+        } else if (ab_id == "fishing_rod") {
+            badge = m_world->is_fishing_active() ? "В ПРОЦЕССЕ" : "Готово";
+            bcol = m_world->is_fishing_active() ? color_f(0.99f, 0.86f, 0.24f) : color_f(0.34f, 0.90f, 0.62f);
         } else if (def.cost != "0") {
             badge = def.cost + " МП";
         } else {
@@ -3219,11 +3007,13 @@ void GameHUD::render_modal_spellbook(int sw, int sh) {
             [this, ab_id]() {
                 if (m_world) m_world->trigger_ability(ab_id);
             },
-            [this, def, unlocked]() {
+            [this, def, unlocked, is_fish_skill]() {
                 set_ability_tooltip(def);
                 m_tooltip.hint = unlocked
                     ? "Перетащите ЛКМ на слот панели действий · ПКМ — применить"
-                    : "Откройте умение в окне Талантов [N] · можно вынести на панель заранее";
+                    : (is_fish_skill
+                        ? "Изучите у Старого Рыболова в Святилище · можно вынести на панель заранее"
+                        : "Откройте умение в окне Талантов [N] · можно вынести на панель заранее");
             }
         });
     }
@@ -3314,7 +3104,7 @@ void GameHUD::render_modal_quest_log(int sw, int sh) {
         const irr::core::recti info_r(left_p.UpperLeftCorner.X + 8, left_p.LowerRightCorner.Y - 56, left_p.LowerRightCorner.X - 8, left_p.LowerRightCorner.Y - 8);
         draw_panel(info_r, color_f(0.06f, 0.09f, 0.14f, 0.95f), color_f(0.28f, 0.68f, 0.64f), 1);
         char avb[96];
-        snprintf(avb, sizeof(avb), "Доступно у NPC (ур. %d): %zu", m_world->get_level(), avail.size());
+        std::snprintf(avb, sizeof(avb), "Доступно у NPC (ур. %d): %zu", m_world->get_level(), avail.size());
         draw_text(m_font_11, avb, make_rect(info_r.UpperLeftCorner.X + 8, info_r.UpperLeftCorner.Y + 6, info_r.getWidth() - 16, 18), color_f(0.36f, 0.94f, 0.88f));
         draw_text(m_font_11, "Святилище: рядом с Моргрейном", make_rect(info_r.UpperLeftCorner.X + 8, info_r.UpperLeftCorner.Y + 25, info_r.getWidth() - 16, 18), color_f(0.84f, 0.86f, 0.92f));
     }
@@ -3355,7 +3145,7 @@ void GameHUD::render_modal_quest_log(int sw, int sh) {
                 const int cur = (oi < aq.progress.size()) ? aq.progress[oi] : 0;
                 const bool done = cur >= obj.required_count;
                 char obuf[160];
-                snprintf(obuf, sizeof(obuf), "%s%s: %d / %d", done ? "[V] " : "• ", obj.label.c_str(), cur, obj.required_count);
+                std::snprintf(obuf, sizeof(obuf), "%s%s: %d / %d", done ? "[V] " : "• ", obj.label.c_str(), cur, obj.required_count);
                 const float frac = static_cast<float>(cur) / static_cast<float>(std::max(1, obj.required_count));
                 draw_bar(make_rect(rx, ry, rw, 22), frac,
                          done ? color_f(0.22f, 0.80f, 0.42f) : color_f(0.20f, 0.62f, 0.88f),
@@ -3383,7 +3173,7 @@ void GameHUD::render_modal_quest_log(int sw, int sh) {
                     nav_dist_line = "Вы уже рядом с Хранителем! Закройте папку и нажмите на него ЛКМ.";
                 } else {
                     char nb[160];
-                    snprintf(nb, sizeof(nb), "Направление: %s · ~%d м от вас", compass_bearing_ru(dx, dz).c_str(), static_cast<int>(std::lround(d)));
+                    std::snprintf(nb, sizeof(nb), "Направление: %s · ~%d м от вас", compass_bearing_ru(dx, dz).c_str(), static_cast<int>(std::lround(d)));
                     nav_dist_line = nb;
                 }
             } else {
@@ -3407,13 +3197,13 @@ void GameHUD::render_modal_quest_log(int sw, int sh) {
                 nav_title = "Ориентир: " + zone_nav_name(def->target_zone);
                 if (pr >= min_r && pr <= max_r + 3.0f) {
                     char nb[160];
-                    snprintf(nb, sizeof(nb), "Вы в нужной зоне (радиус %d м из %d–%d м). Ищите цели вокруг!",
+                    std::snprintf(nb, sizeof(nb), "Вы в нужной зоне (радиус %d м из %d–%d м). Ищите цели вокруг!",
                                   static_cast<int>(std::lround(pr)), static_cast<int>(std::lround(min_r)), static_cast<int>(std::lround(max_r)));
                     nav_dist_line = nb;
                 } else {
                     const float dist_to_edge = (pr < min_r) ? (min_r - pr) : (pr - max_r);
                     char nb[160];
-                    snprintf(nb, sizeof(nb), "Двигайтесь %s (%s от центра) · ~%d м до границы зоны",
+                    std::snprintf(nb, sizeof(nb), "Двигайтесь %s (%s от центра) · ~%d м до границы зоны",
                                   (pr < min_r) ? "от центра острова" : "ближе к центру",
                                   compass_bearing_ru(dx, dz).c_str(),
                                   static_cast<int>(std::lround(dist_to_edge)));
@@ -3468,7 +3258,7 @@ void GameHUD::render_modal_quest_log(int sw, int sh) {
         draw_text(m_font_18, "Поручения Святилища", make_rect(rx, ry, rw, 28), color_f(0.98f, 0.86f, 0.44f));
         ry += 38;
         char nb[256];
-        snprintf(nb, sizeof(nb),
+        std::snprintf(nb, sizeof(nb),
                       "Хранитель Заветов ждёт вас в Святилище рядом с Интендантом Моргрейном.\n\nНаправление до Святилища: %s (~%d м от вас).\nПодойдите вплотную к нему и нажмите ЛКМ, чтобы выбрать квест вашего уровня!",
                       compass_bearing_ru(dx, dz).c_str(), static_cast<int>(std::lround(d)));
         draw_text(m_font_14, nb, make_rect(rx, ry, rw, 160), color_f(0.88f, 0.92f, 0.96f));
@@ -3576,9 +3366,9 @@ void GameHUD::render_modal_quest_giver(int sw, int sh) {
         const int cur = (oi < sel_e.progress.size()) ? sel_e.progress[oi] : 0;
         char obuf[160];
         if (sel_e.mode == 1) {
-            snprintf(obuf, sizeof(obuf), "• %s: %d", obj.label.c_str(), obj.required_count);
+            std::snprintf(obuf, sizeof(obuf), "• %s: %d", obj.label.c_str(), obj.required_count);
         } else {
-            snprintf(obuf, sizeof(obuf), "• %s: %d / %d", obj.label.c_str(), cur, obj.required_count);
+            std::snprintf(obuf, sizeof(obuf), "• %s: %d / %d", obj.label.c_str(), cur, obj.required_count);
         }
         draw_text(m_font_11, obuf, make_rect(rx + 6, ry, rw - 12, 20),
                   (cur >= obj.required_count) ? color_f(0.42f, 0.98f, 0.56f) : color_f(0.88f, 0.92f, 0.96f));
@@ -3609,58 +3399,38 @@ void GameHUD::render_modal_quest_giver(int sw, int sh) {
 }
 
 void GameHUD::render_modal_world_map(int sw, int sh) {
-    const int w = std::min(980, sw - 32);
-    const int h = std::min(700, sh - 32);
+    const int w = 760, h = 540;
     const int x0 = (sw - w) / 2;
     const int y0 = (sh - h) / 2;
     const irr::core::recti win(x0, y0, x0 + w, y0 + h);
-    draw_panel(win, color_f(0.035f, 0.055f, 0.095f, 0.98f), color_f(0.20f, 0.88f, 0.82f), 2);
+    draw_panel(win, color_f(0.06f, 0.08f, 0.13f, 0.96f), color_f(0.18f, 0.83f, 0.75f), 2);
     m_blocking_rects.push_back(win);
 
-    draw_text(m_font_18, "АТЛАС ОСТРОВА  /  7 РЕГИОНОВ", make_rect(x0 + 18, y0 + 12, 600, 28),
-              color_f(0.38f, 0.94f, 0.86f));
-    make_button(make_rect(x0 + w - 142, y0 + 12, 124, 30), "Закрыть [" + key_short(m_keybinds.map_win) + "]",
+    draw_text(m_font_18, "Карта острова (7 биомов и Святилище)", make_rect(x0 + 16, y0 + 12, 560, 28), color_f(0.18f, 0.83f, 0.75f));
+    make_button(make_rect(x0 + w - 130, y0 + 12, 114, 30), "Закрыть [" + key_short(m_keybinds.map_win) + "]",
                 color_f(0.94f, 0.27f, 0.27f), [this]() { m_modal = HudModal::None; });
 
-    const int map_size = std::max(180, std::min(h - 96, w - 250));
-    const irr::core::recti map_box(x0 + 16, y0 + 54, x0 + 16 + map_size, y0 + 54 + map_size);
+    const irr::core::recti map_box(x0 + 16, y0 + 54, x0 + 16 + 466, y0 + 54 + 466);
     m_world_map_rect = map_box;
-    draw_panel(map_box, color_f(0.025f, 0.075f, 0.105f, 0.98f), color_f(0.28f, 0.78f, 0.78f), 2);
     render_radar_contents(map_box, true, 1.0f);
-    draw_text(m_font_11, "КОЛЕСО — МАСШТАБ   ·   ЛКМ — ПЕРЕМЕЩЕНИЕ",
-              make_rect(map_box.UpperLeftCorner.X + 10, map_box.LowerRightCorner.Y - 22, map_box.getWidth() - 20, 16),
-              color_f(0.91f, 0.95f, 0.98f), true, true);
+    draw_text(m_font_11, "Колесо: масштаб  ·  ЛКМ: перемещение",
+              make_rect(map_box.UpperLeftCorner.X + 8, map_box.LowerRightCorner.Y - 20, map_box.getWidth() - 16, 16),
+              color_f(0.90f, 0.94f, 0.98f), true, true);
 
-    const int tx = map_box.LowerRightCorner.X + 18;
-    const int side_w = x0 + w - 16 - tx;
-    draw_text(m_font_14, "КАРТА МИРА", make_rect(tx, y0 + 58, side_w, 22), color_f(0.96f, 0.86f, 0.54f));
-    const irr::core::vector3df player_pos = m_world->get_player_pos();
-    char pos_buf[80];
-    snprintf(pos_buf, sizeof(pos_buf), "Позиция: X %.0f  /  Z %.0f", player_pos.X, player_pos.Z);
-    draw_text(m_font_11, pos_buf, make_rect(tx, y0 + 86, side_w, 18), color_f(0.42f, 0.92f, 0.86f));
-    draw_text(m_font_11, "Щёлкни по любой точке карты, чтобы проложить маршрут.\nПеретаскивай ЛКМ для осмотра; колесо меняет масштаб.",
-              make_rect(tx, y0 + 112, side_w, 48), color_f(0.82f, 0.89f, 0.95f));
-    if (m_world->has_navigation_target()) {
-        make_button(make_rect(tx, y0 + 166, std::min(150, side_w), 26), "Отменить маршрут",
-                    color_f(0.90f, 0.32f, 0.24f), [this]() { m_world->clear_navigation_target(); }, m_font_11);
-    }
-
-    draw_text(m_font_14, "РЕГИОНЫ", make_rect(tx, y0 + 190, side_w, 22), color_f(0.96f, 0.86f, 0.54f));
+    const int tx = x0 + 498;
+    draw_text(m_font_14, "Обозначения зон:", make_rect(tx, y0 + 56, 240, 22), color_f(0.95f, 0.90f, 0.72f));
+    draw_text(m_font_11, "Карта служит для осмотра мира.\nНажатие на область карты не\nперемещает персонажа.", make_rect(tx, y0 + 88, 244, 66), color_f(0.82f, 0.88f, 0.94f));
     const auto& specs = WorldData::get_zone_specs();
-    int legend_y = y0 + 220;
+    int legend_y = y0 + 170;
     for (const auto& sp : specs) {
         draw_panel(make_rect(tx, legend_y + 3, 12, 12), sp.accent, sp.accent, 1);
         draw_text(m_font_11, std::to_string(sp.level) + ". " + sp.biome_name,
-                  make_rect(tx + 20, legend_y, side_w - 22, 20), color_f(0.88f, 0.92f, 0.97f));
-        legend_y += 27;
+                  make_rect(tx + 20, legend_y, 218, 20), color_f(0.86f, 0.90f, 0.96f));
+        legend_y += 34;
     }
-    draw_panel(make_rect(tx, legend_y + 3, 12, 12), color_f(1.0f, 0.67f, 0.16f), color_f(1.0f, 0.67f, 0.16f), 1);
-    draw_text(m_font_11, "Боссы и мини-боссы",
-              make_rect(tx + 20, legend_y, side_w - 22, 20), color_f(0.98f, 0.78f, 0.32f));
-    legend_y += 28;
-    draw_panel(make_rect(tx, legend_y + 3, 12, 12), color_f(0.99f, 0.94f, 0.46f), color_f(0.99f, 0.94f, 0.46f), 1);
-    draw_text(m_font_11, "Текущее положение героя",
-              make_rect(tx + 20, legend_y, side_w - 22, 20), color_f(0.92f, 0.94f, 0.98f));
+    draw_panel(make_rect(tx, legend_y + 3, 12, 12), color_f(0.96f, 0.62f, 0.04f), color_f(0.96f, 0.62f, 0.04f), 1);
+    draw_text(m_font_11, "7. Плато Цитадели · боссы",
+              make_rect(tx + 20, legend_y, 218, 20), color_f(0.98f, 0.78f, 0.32f));
 }
 
 void GameHUD::render_modal_shop(int sw, int sh) {
@@ -3861,6 +3631,111 @@ void GameHUD::render_modal_shop(int sw, int sh) {
                         [this, &valid_indices, vis]() { m_shop_scroll_row = std::min(static_cast<int>(valid_indices.size()) - vis, m_shop_scroll_row + 1); });
         }
     }
+}
+
+void GameHUD::render_modal_fishing_trainer(int sw, int sh) {
+    if (!m_world->is_near_angler_npc()) {
+        m_modal = HudModal::None;
+        return;
+    }
+
+    const int w = 660, h = 396;
+    const int x0 = (sw - w) / 2;
+    const int y0 = std::max(8, (sh - h) / 2);
+    const irr::core::recti win(x0, y0, x0 + w, y0 + h);
+    draw_panel(win, color_f(0.05f, 0.08f, 0.14f, 0.97f), color_f(0.28f, 0.82f, 0.96f), 2);
+    m_blocking_rects.push_back(win);
+
+    draw_panel(make_rect(x0 + 12, y0 + 10, w - 134, 36), color_f(0.08f, 0.12f, 0.19f, 0.96f), color_f(0.26f, 0.70f, 0.90f), 1);
+    draw_text(m_font_18, "Старый Рыболов — Обучение",
+              make_rect(x0 + 22, y0 + 10, w - 260, 36), color_f(0.42f, 0.92f, 1.0f), false, true);
+
+    const int gold = m_world->get_gold();
+    char gb[48];
+    snprintf(gb, sizeof(gb), "Золото: %d", gold);
+    draw_text(m_font_14, gb, make_rect(x0 + w - 246, y0 + 12, 118, 32), color_f(0.99f, 0.86f, 0.34f), true, true);
+    make_button(make_rect(x0 + w - 118, y0 + 10, 106, 36), "Закрыть [Esc]",
+                color_f(0.94f, 0.27f, 0.27f), [this]() { m_modal = HudModal::None; }, m_font_11);
+
+    draw_text(m_font_11,
+              "У меня вы можете отдельно обучиться рыбалке или построить плот. Нажмите кнопку «Изучить» под нужным навыком.",
+              make_rect(x0 + 16, y0 + 54, w - 32, 22), color_f(0.84f, 0.90f, 0.96f), false, true);
+
+    const irr::core::recti body(x0 + 14, y0 + 82, x0 + w - 14, y0 + h - 46);
+    draw_panel(body, color_f(0.035f, 0.055f, 0.10f, 0.94f), color_f(0.28f, 0.42f, 0.58f), 1);
+
+    struct SkillOffer {
+        std::string ability_id;
+        std::string title;
+        std::string desc;
+        int cost;
+        bool learned;
+        irr::video::SColor accent;
+        std::function<void()> on_buy;
+    };
+
+    const int fish_cost = m_world->get_fishing_skill_cost();
+    const int raft_cost = m_world->get_raft_skill_cost();
+    const SkillOffer offers[2] = {
+        {
+            "fishing_rod",
+            "Рыбалка (Удочка)",
+            "Позволяет забрасывать удочку в воду у берега или стоя на плоту, вытаскивать рыбу разных редкостей при поклёвке и продавать улов Интенданту Моргрейну.",
+            fish_cost,
+            m_world->has_learned_fishing(),
+            color_f(0.22f, 0.82f, 0.96f),
+            [this]() { m_world->buy_fishing_skill(); }
+        },
+        {
+            "summon_raft",
+            "Брёвенчатый плот",
+            "Позволяет призывать прочный плот на водной глади для быстрого перемещения по озёрам и прибрежным водам. Вы можете ловить рыбу прямо с плота!",
+            raft_cost,
+            m_world->has_learned_raft(),
+            color_f(0.32f, 0.74f, 0.96f),
+            [this]() { m_world->buy_raft_skill(); }
+        }
+    };
+
+    for (int i = 0; i < 2; ++i) {
+        const SkillOffer& of = offers[i];
+        const int cy = body.UpperLeftCorner.Y + 12 + i * 124;
+        const irr::core::recti card(body.UpperLeftCorner.X + 12, cy, body.LowerRightCorner.X - 12, cy + 114);
+        draw_panel(card, color_f(0.06f, 0.10f, 0.16f, 0.96f),
+                   of.learned ? color_f(0.32f, 0.92f, 0.54f) : of.accent, 2);
+
+        draw_icon(get_ability_icon(of.ability_id, of.accent), make_rect(card.UpperLeftCorner.X + 12, cy + 25, 64, 64));
+
+        const int tx = card.UpperLeftCorner.X + 90;
+        const int tw = card.getWidth() - 270;
+        draw_text(m_font_18, of.title, make_rect(tx, cy + 10, tw, 24),
+                  of.learned ? color_f(0.42f, 0.96f, 0.62f) : lighten_col(of.accent, 0.24f), false, true);
+
+        const std::vector<std::string> dlines = wrap_utf8_lines(m_font_11, of.desc, {tw, tw, tw});
+        for (size_t li = 0; li < dlines.size() && li < 3; ++li) {
+            draw_text(m_font_11, dlines[li], make_rect(tx, cy + 40 + static_cast<int>(li) * 18, tw, 18),
+                      color_f(0.86f, 0.92f, 0.98f), false, true);
+        }
+
+        const int bx = card.LowerRightCorner.X - 168;
+        if (of.learned) {
+            const irr::core::recti badge(bx, cy + 38, bx + 154, cy + 76);
+            draw_panel(badge, color_f(0.08f, 0.22f, 0.14f, 0.96f), color_f(0.34f, 0.94f, 0.54f), 2);
+            draw_text(m_font_14, "Изучено", badge, color_f(0.56f, 1.0f, 0.70f), true, true);
+        } else {
+            char pbuf[48];
+            snprintf(pbuf, sizeof(pbuf), "Стоимость: %d зол.", of.cost);
+            draw_text(m_font_11, pbuf, make_rect(bx, cy + 18, 154, 18),
+                      (gold >= of.cost) ? color_f(0.99f, 0.86f, 0.36f) : color_f(0.94f, 0.42f, 0.42f), true, true);
+            make_button(make_rect(bx, cy + 42, 154, 40),
+                        "Изучить (" + std::to_string(of.cost) + " з.)",
+                        of.accent, of.on_buy, m_font_14, gold < of.cost);
+        }
+    }
+
+    draw_text(m_font_11,
+              "Изученные навыки автоматически добавятся на свободную ячейку панели и всегда доступны в Книге умений [" + key_short(m_keybinds.spellbook_win) + "].",
+              make_rect(x0 + 16, y0 + h - 34, w - 32, 22), color_f(0.72f, 0.84f, 0.94f), true, true);
 }
 
 
@@ -4093,6 +3968,7 @@ void GameHUD::render_modal_settings(int sw, int sh) {
             {"skeleton_mage", "Скелет-маг"},
             {"skeleton_crossbow", "Скелет-арбалетчик"},
             {"quest_npc", "NPC · Хранитель квестов"},
+            {"angler_npc", "NPC · Старый Рыболов"},
             {"bunny", "Зона 1 · Кролик"}, {"frog", "Зоны 1–2 · Лягушка"},
             {"birb", "Зона 1 · Птица"}, {"mushroom_king", "Зона 1 · Король грибов"},
             {"cactoro", "Зона 2 · Какторо"}, {"tribal", "Зоны 2–3 · Племенной воин"},
@@ -4318,13 +4194,6 @@ void GameHUD::render_tooltip(int sw, int sh) {
 }
 
 void GameHUD::render_drag_preview() {
-    if (m_drag_item_active) {
-        const irr::video::SColor rc = LootSystem::get_rarity_color(m_drag_item_preview.rarity);
-        const irr::core::recti dr(m_mouse_x - 26, m_mouse_y - 26, m_mouse_x + 26, m_mouse_y + 26);
-        draw_panel(dr, LootSystem::get_rarity_bg(m_drag_item_preview.rarity), rc, 2);
-        draw_icon(get_item_icon(m_drag_item_preview.icon_key, rc), make_rect(m_mouse_x - 22, m_mouse_y - 22, 44, 44));
-        return;
-    }
     if (!m_drag_active) return;
     std::string ab_id;
     if (!m_drag_ability.empty()) {
@@ -4356,7 +4225,9 @@ void GameHUD::set_item_tooltip(const Item& item, const std::string& source_kind)
     m_tooltip.stats = LootSystem::format_item_stats(item);
 
     if (source_kind == "inv") {
-        m_tooltip.hint = (item.kind == "consumable") ? "ПКМ — использовать" : "ПКМ — надеть · ЛКМ — выбрать/перетащить";
+        if (item.kind == "consumable") m_tooltip.hint = "ПКМ — использовать";
+        else if (item.kind == "fish") m_tooltip.hint = "Улов · Продайте Интенданту Моргрейну [P]";
+        else m_tooltip.hint = "ПКМ — надеть · ЛКМ — выбрать";
     } else if (source_kind == "shop") {
         char shb[64];
         snprintf(shb, sizeof(shb), "Товар лавки · Цена покупки: %d зол.", item.buy_price);
@@ -4368,11 +4239,6 @@ void GameHUD::set_item_tooltip(const Item& item, const std::string& source_kind)
     if ((source_kind == "inv" || source_kind == "shop") && item.kind == "equipment") {
         const auto& eq = m_world->get_equipped_gear();
         auto eq_it = eq.find(item.slot);
-        if ((item.slot == "ring1" || item.slot == "ring2") && eq_it != eq.end() && eq_it->second.valid) {
-            const std::string other_slot = (item.slot == "ring1") ? "ring2" : "ring1";
-            auto other = eq.find(other_slot);
-            if (other != eq.end() && !other->second.valid) eq_it = other;
-        }
         const Item* cur_eq = (eq_it != eq.end() && eq_it->second.valid) ? &eq_it->second : nullptr;
         std::ostringstream os;
         if (cur_eq) os << "При замене (" << cur_eq->name << "):\n";
@@ -4454,17 +4320,7 @@ void GameHUD::toggle_modal(HudModal target) {
     m_drag_ability.clear();
     m_drag_slot = -1;
     m_drag_active = false;
-    m_drag_item_source.clear();
-    m_drag_item_index = -1;
-    m_drag_item_slot.clear();
-    m_drag_item_pending = false;
-    m_drag_item_active = false;
-    const bool opening_world_map = (target == HudModal::WorldMap && m_modal != HudModal::WorldMap);
     m_modal = (m_modal == target) ? HudModal::None : target;
-    if (opening_world_map && m_modal == HudModal::WorldMap) {
-        m_world_map_zoom = 1.0f;
-        m_world_map_pan.set(0.0f, 0.0f);
-    }
     if (m_audio) m_audio->play_ui_click();
 }
 
@@ -4552,18 +4408,7 @@ bool GameHUD::OnEvent(const irr::SEvent& event) {
             return handle_mouse_release(m.X, m.Y, true);
         } else if (m.Event == irr::EMIE_MOUSE_WHEEL) {
             if (m_modal == HudModal::WorldMap && pt_in_rect(m_mouse_x, m_mouse_y, m_world_map_rect)) {
-                const float old_zoom = m_world_map_zoom;
-                const float new_zoom = clampf(old_zoom * (m.Wheel > 0.0f ? 1.22f : (1.0f / 1.22f)), 0.40f, 12.0f);
-                const float base_scale = (static_cast<float>(std::min(m_world_map_rect.getWidth(), m_world_map_rect.getHeight())) * 0.46f) / ISLAND_SHORE_RADIUS;
-                const float old_scale = base_scale * old_zoom;
-                const float new_scale = base_scale * new_zoom;
-                const float cx = static_cast<float>(m_world_map_rect.UpperLeftCorner.X + m_world_map_rect.getWidth() / 2);
-                const float cy = static_cast<float>(m_world_map_rect.UpperLeftCorner.Y + m_world_map_rect.getHeight() / 2);
-                const float world_x = (static_cast<float>(m_mouse_x) - cx - m_world_map_pan.X) / old_scale;
-                const float world_z = (static_cast<float>(m_mouse_y) - cy - m_world_map_pan.Y) / old_scale;
-                m_world_map_zoom = new_zoom;
-                m_world_map_pan.X = static_cast<float>(m_mouse_x) - cx - world_x * new_scale;
-                m_world_map_pan.Y = static_cast<float>(m_mouse_y) - cy - world_z * new_scale;
+                m_world_map_zoom = clampf(m_world_map_zoom * (m.Wheel > 0.0f ? 1.18f : (1.0f / 1.18f)), 0.55f, 8.0f);
             } else if (m_modal == HudModal::Inventory && pt_in_rect(m_mouse_x, m_mouse_y, m_inv_scroll_rect)) {
                 m_inv_scroll_row = std::max(0, m_inv_scroll_row + (m.Wheel < 0.0f ? 1 : -1));
             } else if (m_modal == HudModal::Shop && pt_in_rect(m_mouse_x, m_mouse_y, m_shop_scroll_rect)) {
@@ -4612,18 +4457,12 @@ void GameHUD::handle_mouse_move(int x, int y) {
     }
 
     if (m_lmb_down && m_modal == HudModal::WorldMap && m_world_map_dragging) {
-        if (std::hypot(static_cast<float>(x - m_world_map_press_pos.X), static_cast<float>(y - m_world_map_press_pos.Y)) >= 5.0f)
-            m_world_map_drag_moved = true;
         m_world_map_pan.X += static_cast<float>(x - m_world_map_drag_last.X);
         m_world_map_pan.Y += static_cast<float>(y - m_world_map_drag_last.Y);
         m_world_map_drag_last.set(x, y);
     }
     if (m_lmb_down && m_paperdoll_dragging) {
         m_paperdoll_spin_deg += static_cast<float>(x - m_last_mouse_x) * 0.85f;
-    }
-    if (m_lmb_down && m_drag_item_pending && !m_drag_item_active &&
-        std::hypot(static_cast<float>(x - m_drag_start_x), static_cast<float>(y - m_drag_start_y)) > 6.0f) {
-        m_drag_item_active = true;
     }
     if (m_lmb_down && (m_drag_slot >= 0 || !m_drag_ability.empty()) && !m_drag_active) {
         if (std::hypot(static_cast<float>(x - m_drag_start_x), static_cast<float>(y - m_drag_start_y)) > 6.0f) {
@@ -4684,19 +4523,7 @@ bool GameHUD::handle_mouse_press(int x, int y, bool is_rmb) {
     if (!is_rmb) {
         if (m_modal == HudModal::WorldMap && pt_in_rect(x, y, m_world_map_rect)) {
             m_world_map_dragging = true;
-            m_world_map_drag_moved = false;
-            m_world_map_press_pos.set(x, y);
             m_world_map_drag_last.set(x, y);
-            return true;
-        }
-        if (m_modal == HudModal::None && pt_in_rect(x, y, m_minimap_radar_rect)) {
-            const int cx = m_minimap_radar_rect.UpperLeftCorner.X + m_minimap_radar_rect.getWidth() / 2;
-            const int cy = m_minimap_radar_rect.UpperLeftCorner.Y + m_minimap_radar_rect.getHeight() / 2;
-            const float view_r = 190.0f / std::max(0.4f, m_minimap_zoom);
-            const float scale = (static_cast<float>(std::min(m_minimap_radar_rect.getWidth(), m_minimap_radar_rect.getHeight())) * 0.5f) / view_r;
-            const irr::core::vector3df player = m_world->get_player_pos();
-            m_world->set_navigation_target(player.X + static_cast<float>(x - cx) / scale,
-                                           player.Z + static_cast<float>(y - cy) / scale);
             return true;
         }
         if (m_modal == HudModal::Inventory && pt_in_rect(x, y, m_paperdoll_vp_rect)) {
@@ -4756,16 +4583,6 @@ bool GameHUD::handle_mouse_press(int x, int y, bool is_rmb) {
 
         for (auto it = m_click_zones.rbegin(); it != m_click_zones.rend(); ++it) {
             if (pt_in_rect(x, y, it->rect)) {
-                if (it->can_drag) {
-                    m_drag_item_source = it->drag_source;
-                    m_drag_item_index = it->drag_index;
-                    m_drag_item_slot = it->drag_slot;
-                    m_drag_item_preview = it->drag_item;
-                    m_drag_item_pending = true;
-                    m_drag_item_active = false;
-                    m_drag_start_x = x;
-                    m_drag_start_y = y;
-                }
                 if (it->on_lmb) {
                     it->on_lmb();
                     if (m_audio) m_audio->play_ui_click();
@@ -4823,17 +4640,6 @@ bool GameHUD::handle_mouse_release(int x, int y, bool is_rmb) {
     }
     if (m_world_map_dragging) {
         m_world_map_dragging = false;
-        if (!m_world_map_drag_moved && m_world && m_world_map_rect.getWidth() > 0) {
-            const irr::core::vector3df player = m_world->get_player_pos();
-            const float scale = (static_cast<float>(std::min(m_world_map_rect.getWidth(), m_world_map_rect.getHeight())) * 0.46f * m_world_map_zoom) / ISLAND_SHORE_RADIUS;
-            const float cx = static_cast<float>(m_world_map_rect.UpperLeftCorner.X + m_world_map_rect.getWidth() / 2);
-            const float cy = static_cast<float>(m_world_map_rect.UpperLeftCorner.Y + m_world_map_rect.getHeight() / 2);
-            const float ox = cx + m_world_map_pan.X;
-            const float oy = cy + m_world_map_pan.Y;
-            m_world->set_navigation_target((static_cast<float>(x) - ox) / scale,
-                                            (static_cast<float>(y) - oy) / scale);
-        }
-        m_world_map_drag_moved = false;
         return true;
     }
     if (m_left_drag_look) {
@@ -4848,27 +4654,6 @@ bool GameHUD::handle_mouse_release(int x, int y, bool is_rmb) {
     if (m_left_drag_pending) {
         m_left_drag_pending = false;
         if (m_world && !is_ui_blocking_world()) m_world->handle_world_left_click(x, y);
-        return true;
-    }
-    if (m_drag_item_pending) {
-        const bool was_drag = m_drag_item_active;
-        const std::string source_type = m_drag_item_source;
-        const int source_index = m_drag_item_index;
-        const std::string source_slot = m_drag_item_slot;
-        m_drag_item_source.clear();
-        m_drag_item_index = -1;
-        m_drag_item_slot.clear();
-        m_drag_item_pending = false;
-        m_drag_item_active = false;
-        if (was_drag && m_world) {
-            for (auto it = m_click_zones.rbegin(); it != m_click_zones.rend(); ++it) {
-                if (pt_in_rect(x, y, it->rect) && !it->drag_source.empty()) {
-                    m_world->move_item(source_type, source_index, source_slot,
-                                       it->drag_source, it->drag_index, it->drag_slot);
-                    break;
-                }
-            }
-        }
         return true;
     }
     m_paperdoll_dragging = false;

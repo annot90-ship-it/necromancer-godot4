@@ -670,6 +670,86 @@ void AudioSystem::play_level_up() {
     }
 }
 
+void AudioSystem::play_fishing_cast() {
+    SfxVoice swish;
+    swish.f0 = 320.0f;
+    swish.f1 = 860.0f;
+    swish.dur = 0.20f;
+    swish.amp = 0.16f;
+    swish.wave = SfxWave::Triangle;
+    swish.noise_mix = 0.45f;
+    swish.lp_alpha = 0.48f;
+    swish.pitch_curve = 1.5f;
+    push_voice(swish);
+
+    SfxVoice plop;
+    plop.f0 = 540.0f;
+    plop.f1 = 220.0f;
+    plop.dur = 0.12f;
+    plop.delay = 0.16f;
+    plop.amp = 0.18f;
+    plop.wave = SfxWave::Sine;
+    plop.pitch_curve = 0.45f;
+    push_voice(plop);
+}
+
+void AudioSystem::play_water_splash() {
+    SfxVoice splash;
+    splash.f0 = 420.0f;
+    splash.f1 = 150.0f;
+    splash.dur = 0.22f;
+    splash.amp = 0.16f;
+    splash.wave = SfxWave::Sine;
+    splash.noise_mix = 0.72f;
+    splash.lp_alpha = 0.34f;
+    splash.env_decay = 1.6f;
+    push_voice(splash);
+
+    SfxVoice bubble;
+    bubble.f0 = 620.0f;
+    bubble.f1 = 920.0f;
+    bubble.dur = 0.09f;
+    bubble.delay = 0.04f;
+    bubble.amp = 0.12f;
+    bubble.wave = SfxWave::Sine;
+    push_voice(bubble);
+}
+
+void AudioSystem::play_fishing_bite() {
+    play_water_splash();
+    static constexpr float notes[2] = {880.0f, 1174.66f};
+    for (int i = 0; i < 2; ++i) {
+        SfxVoice ping;
+        ping.f0 = notes[i];
+        ping.f1 = notes[i] * 1.04f;
+        ping.dur = 0.14f;
+        ping.delay = static_cast<float>(i) * 0.07f;
+        ping.amp = 0.19f;
+        ping.wave = SfxWave::Triangle;
+        ping.harm2 = 0.28f;
+        ping.env_decay = 2.0f;
+        push_voice(ping);
+    }
+}
+
+void AudioSystem::play_fishing_catch() {
+    play_water_splash();
+    static constexpr float notes[3] = {523.25f, 659.25f, 1046.50f};
+    for (int i = 0; i < 3; ++i) {
+        SfxVoice chime;
+        chime.f0 = notes[i];
+        chime.f1 = notes[i] * 1.02f;
+        chime.dur = 0.20f;
+        chime.delay = static_cast<float>(i) * 0.055f;
+        chime.amp = 0.18f;
+        chime.wave = SfxWave::Triangle;
+        chime.harm2 = 0.24f;
+        chime.env_decay = 1.6f;
+        chime.pan = (i == 0) ? -0.15f : ((i == 2) ? 0.15f : 0.0f);
+        push_voice(chime);
+    }
+}
+
 void AudioSystem::synthesize_frames(int16_t* stereo_pcm, int num_frames) {
     const bool muted = m_muted.load();
     const float s_vol = muted ? 0.0f : m_sfx_volume.load();

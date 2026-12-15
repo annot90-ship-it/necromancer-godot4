@@ -315,6 +315,79 @@ Item LootSystem::make_quest_reward_item(int zone_level, const std::string& rarit
     return generate_equipment(slot_id, rarity, clampi(zone_level, 1, 7), tier_hint, clampi(item_level, 1, 30));
 }
 
+Item LootSystem::make_caught_fish(int zone_level) {
+    const int z = clampi(zone_level, 1, 7);
+    const float r = randf01();
+    std::string rarity = "common";
+    if (r < (0.015f + static_cast<float>(z) * 0.008f)) {
+        rarity = "legendary";
+    } else if (r < (0.07f + static_cast<float>(z) * 0.02f)) {
+        rarity = "epic";
+    } else if (r < (0.24f + static_cast<float>(z) * 0.03f)) {
+        rarity = "rare";
+    } else if (r < 0.62f) {
+        rarity = "uncommon";
+    } else if (r < 0.90f) {
+        rarity = "common";
+    } else {
+        rarity = "poor";
+    }
+
+    static const char* common_names[] = {
+        "Речной карась", "Серебристая плотва", "Тихий голавль", "Тростниковый окунь"
+    };
+    static const char* uncommon_names[] = {
+        "Серебряная форель", "Лазурный хариус", "Зеркальный карп", "Янтарный лещ"
+    };
+    static const char* rare_names[] = {
+        "Призрачный угорь", "Глубинный судак", "Хрустальная сёмга", "Рубиновый голец"
+    };
+    static const char* epic_names[] = {
+        "Ледяная рыба-луна", "Сумеречный осётр", "Королевский марлин"
+    };
+    static const char* legendary_names[] = {
+        "Древний лосось Нордскола", "Золотой Левиафан глубин", "Корона Бездны"
+    };
+
+    const char* name = "Речная рыбка";
+    if (rarity == "poor") {
+        name = "Мелкий пескарь";
+    } else if (rarity == "common") {
+        name = common_names[randi_range(0, 3)];
+    } else if (rarity == "uncommon") {
+        name = uncommon_names[randi_range(0, 3)];
+    } else if (rarity == "rare") {
+        name = rare_names[randi_range(0, 3)];
+    } else if (rarity == "epic") {
+        name = epic_names[randi_range(0, 2)];
+    } else {
+        name = legendary_names[randi_range(0, 2)];
+    }
+
+    const int weight_g = randi_range(220, 4800) + z * 350;
+    const float r_mult = rarity_mult(rarity);
+    const int gold_val = std::max(6, static_cast<int>(std::lround((7.0f + static_cast<float>(z) * 4.8f) * r_mult)));
+
+    Item fish;
+    fish.uid = next_uid("fish");
+    fish.kind = "fish";
+    fish.slot = "fish";
+    fish.icon_key = "fish_" + rarity;
+    fish.name = name;
+    fish.base_name = name;
+    fish.rarity = rarity;
+    fish.item_level = clampi((z - 1) * 5 + 3, 1, 30);
+    fish.gold_value = gold_val;
+    fish.count = 1;
+    char desc_buf[160];
+    std::snprintf(desc_buf, sizeof(desc_buf),
+                  "Свежий улов (Зона %d, вес %.1f кг).\nМожно выгодно продать Интенданту Моргрейну.",
+                  z, static_cast<double>(weight_g) * 0.001);
+    fish.desc = desc_buf;
+    fish.valid = true;
+    return fish;
+}
+
 std::vector<Item> LootSystem::generate_merchant_stock(int player_level) {
     std::vector<Item> stock;
     const int p_lvl = clampi(player_level, 1, 30);
@@ -402,7 +475,7 @@ GearBonuses LootSystem::compute_gear_bonuses(const std::unordered_map<std::strin
 float LootSystem::get_item_score(const Item& item) {
     if (!item.valid) return 0.0f;
     if (item.kind == "bag") return static_cast<float>(item.bag_capacity) * 10.0f;
-    if (item.kind == "consumable") return static_cast<float>(item.gold_value);
+    if (item.kind == "consumable" || item.kind == "fish") return static_cast<float>(item.gold_value);
     return static_cast<float>(item.stats.intellect) * 3.0f +
            static_cast<float>(item.stats.stamina) * 2.2f +
            static_cast<float>(item.stats.spell_power) * 2.8f +
@@ -441,6 +514,7 @@ std::string LootSystem::get_rarity_label(const std::string& rarity) {
 std::string LootSystem::get_slot_label(const std::string& slot_id) {
     if (slot_id == "bag") return "Сумка";
     if (slot_id == "consumable") return "Расходник";
+    if (slot_id == "fish") return "Улов";
     static const std::unordered_map<std::string, std::string> labels = {
         {"head", "Голова"}, {"neck", "Шея"}, {"shoulder", "Плечи"}, {"chest", "Грудь"},
         {"waist", "Пояс"}, {"hands", "Кисти рук"}, {"legs", "Ноги"}, {"feet", "Ступни"},
@@ -458,6 +532,9 @@ std::string LootSystem::format_item_stats(const Item& item) {
     }
     if (item.kind == "consumable") {
         return item.desc.empty() ? std::string("Расходный предмет") : item.desc;
+    }
+    if (item.kind == "fish") {
+        return item.desc.empty() ? std::string("Улов для продажи торговцу") : item.desc;
     }
     std::string out;
     auto add = [&](int val, const char* label) {
