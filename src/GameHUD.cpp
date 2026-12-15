@@ -4301,7 +4301,8 @@ void GameHUD::render_modal_settings(int sw, int sh) {
             {"mob.all.ranged", "Все мобы · Дальний бой (общий)"},
             {"fishing.cast", "Рыбалка · Заброс"},
             {"fishing.bite", "Рыбалка · Поклёвка"},
-            {"fishing.reel", "Рыбалка · Подсечка / вытягивание"},
+            {"fishing.hook", "Рыбалка · Подсечка"},
+            {"fishing.reel", "Рыбалка · Вытягивание"},
             {"fishing.catch", "Рыбалка · Улов"},
             {"raft.move", "Плот · Движение по воде"}
         };
@@ -4315,6 +4316,15 @@ void GameHUD::render_modal_settings(int sw, int sh) {
         for (const auto& mob : mobs) {
             entries.push_back({"mob." + mob.first + ".melee", mob.second + " · Ближняя атака"});
             entries.push_back({"mob." + mob.first + ".ranged", mob.second + " · Дальняя атака"});
+        }
+        const std::vector<std::pair<std::string, std::string>> bosses = {
+            {"mushroom_king", "Босс · Король грибов"}, {"orc_skull", "Босс · Орк-череп"},
+            {"demon", "Босс · Демон"}, {"yeti", "Босс · Йети"},
+            {"blue_demon", "Босс · Синий демон"}, {"orc", "Босс · Орк"}
+        };
+        for (const auto& boss : bosses) {
+            entries.push_back({"mob.boss_" + boss.first + ".melee", boss.second + " · Ближняя атака"});
+            entries.push_back({"mob.boss_" + boss.first + ".ranged", boss.second + " · Дальняя атака"});
         }
 
         m_admin_sound_index = clamp_i(m_admin_sound_index, 0, static_cast<int>(entries.size()) - 1);
@@ -4675,7 +4685,7 @@ bool GameHUD::OnEvent(const irr::SEvent& event) {
                 m_model_setting_index = clamp_i(m_model_setting_index + (m.Wheel < 0.0f ? 1 : -1), 0, count - 1);
             } else if (m_modal == HudModal::Settings && m_settings_tab == 5 && pt_in_rect(m_mouse_x, m_mouse_y, m_admin_sound_list_rect)) {
                 m_admin_sound_scroll_row = std::max(0, m_admin_sound_scroll_row + (m.Wheel < 0.0f ? 1 : -1));
-                m_admin_sound_index = clamp_i(m_admin_sound_scroll_row, 0, 48);
+                m_admin_sound_index = clamp_i(m_admin_sound_scroll_row, 0, 61);
             } else if (m_world && !is_ui_blocking_world()) {
                 m_world->on_mouse_wheel(m.Wheel);
             }
