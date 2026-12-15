@@ -1658,6 +1658,11 @@ void GameWorld::update(float delta, const KeyBindings& keys, const bool* key_dow
                         e.attack_cooldown = e.attack_interval;
                         e.attack_anim_timer = 0.45f;
                         play_enemy_clip(e, e.is_ranged ? "attack_ranged" : "attack", 1.15f, true);
+                        if (m_audio &&
+                            !m_audio->play_custom_sound(std::string("mob.") + e.variant_id + (e.is_ranged ? ".ranged" : ".melee")) &&
+                            !m_audio->play_custom_sound(e.is_ranged ? "mob.all.ranged" : "mob.all.melee")) {
+                            m_audio->play_enemy_hit();
+                        }
                         const float eff_dmg = e.damage * std::max(0.30f, 1.0f - e.curse_weaken);
                         if (e.is_ranged) {
                             spawn_enemy_orb(e.pos + irr::core::vector3df(0, 1.3f, 0),
@@ -2011,11 +2016,20 @@ void GameWorld::update_player(float delta, const KeyBindings& keys, const bool* 
         m_raft_wake_timer -= delta;
         if (m_raft_wake_timer <= 0.0f) {
             m_raft_wake_timer = 0.28f;
+            m_raft_audio_timer -= 0.28f;
+            if (m_raft_audio_timer <= 0.0f) {
+                m_raft_audio_timer = 1.8f;
+                if (m_audio) m_audio->play_raft_move();
+            }
             const float wake_x = m_player_pos.X - std::sin(m_raft_yaw) * 1.15f;
             const float wake_z = m_player_pos.Z - std::cos(m_raft_yaw) * 1.15f;
             spawn_pulse_ring(irr::core::vector3df(wake_x, next_water_y + 0.04f, wake_z), color_f(0.68f, 0.94f, 1.0f, 0.62f), 2.5f);
         }
-    } else if ((m_is_swimming || in_shallow) && horiz_spd > 0.6f) {
+    } else {
+        m_raft_audio_timer = 0.0f;
+    }
+
+    if ((m_is_swimming || in_shallow) && horiz_spd > 0.6f) {
         m_water_ripple_timer -= delta;
         if (m_water_ripple_timer <= 0.0f) {
             m_water_ripple_timer = m_is_swimming ? 0.34f : 0.42f;
@@ -2405,10 +2419,14 @@ void GameWorld::set_minion_command_mode(MinionCommandMode mode) {
         push_toast(m_minions.empty()
             ? "Режим миньонов: Автоагрессия (призовите отряд)"
             : "Режим миньонов: Автоагрессия — каждый атакует ближайшего врага");
-    } else {
+    } else if (mode == MinionCommandMode::DefendNecromancer) {
         push_toast(m_minions.empty()
             ? "Режим миньонов: Защита некроманта (призовите отряд)"
             : "Режим миньонов: Защита — атакуют только врагов, нацеленных на вас");
+    } else {
+        push_toast(m_minions.empty()
+            ? "Режим миньонов: Бездействие (призовите отряд)"
+            : "Режим миньонов: Бездействие — следуют за некромантом и не атакуют");
     }
 }
 
@@ -2452,7 +2470,11 @@ void GameWorld::update_minions(float delta) {
         u.clip_hold_timer = std::max(0.0f, u.clip_hold_timer - delta);
         u.ai_timer -= delta;
 
-        if (m_minion_command_mode == MinionCommandMode::DefendNecromancer) {
+        if (m_minion_command_mode == MinionCommandMode::FollowOnly) {
+            u.cached_target_idx = -1;
+            u.pending_target_idx = -1;
+            u.windup_timer = 0.0f;
+        } else if (m_minion_command_mode == MinionCommandMode::DefendNecromancer) {
             if (u.cached_target_idx >= 0) {
                 const EnemyUnit& current = m_enemies[static_cast<size_t>(u.cached_target_idx)];
                 if (current.dead || current.is_culled ||
@@ -2538,13 +2560,16 @@ void GameWorld::update_minions(float delta) {
                     const float eff_hit = u.damage * (m_crit ? m_crit_damage_mult : 1.0f);
                     if (u.unit_type == "mage") {
                         spawn_minion_proj(u.pos + irr::core::vector3df(0, 0.92f, 0), tgt.pos + irr::core::vector3df(0, 0.85f, 0), color_f(0.75f, 0.52f, 0.99f), false, u.pending_target_idx, eff_hit);
-                        if (m_audio) m_audio->play_minion_hit(true);
+                        if (m_audio && !m_audio->play_custom_sound("skeleton_mage.cast")) m_audio->play_minion_hit(true);
                     } else if (u.unit_type == "crossbow") {
                         spawn_minion_proj(u.pos + irr::core::vector3df(0, 0.92f, 0), tgt.pos + irr::core::vector3df(0, 0.85f, 0), color_f(0.18f, 0.88f, 0.72f), true, u.pending_target_idx, eff_hit);
-                        if (m_audio) m_audio->play_bolt_shot();
+                        if (m_audio && !m_audio->play_custom_sound("skeleton_crossbow.shot")) m_audio->play_bolt_shot();
                     } else if (u.pos.getDistanceFrom(tgt.pos) <= u.attack_range + 1.35f) {
                         damage_enemy(u.pending_target_idx, eff_hit, 1, m_crit);
-                        if (m_audio) m_audio->play_minion_hit(false);
+                        if (m_audio) {
+                            const std::string sound_key = (u.unit_type == "tank") ? "skeleton_tank.melee" : "skeleton_minion.melee";
+                            if (!m_audio->play_custom_sound(sound_key)) m_audio->play_minion_hit(false);
+                        }
                         float total_dealt = eff_hit;
                         if (legion_rank > 0) {
                             const float cleave_dmg = eff_hit * 0.40f;
@@ -3532,6 +3557,7 @@ void GameWorld::damage_minion(int minion_idx, float amount, int attacker_enemy_i
     u.hp = std::max(0.0f, u.hp - applied);
     spawn_floating_damage(u.pos + irr::core::vector3df(0.0f, 1.55f, 0.0f), applied, color_f(0.98f, 0.22f, 0.22f), false);
     if (u.unit_type == "tank" && attacker_enemy_idx >= 0 && attacker_enemy_idx < static_cast<int>(m_enemies.size())) {
+        if (m_audio) m_audio->play_custom_sound("skeleton_tank.shield");
         // Armored tank reflects 15% melee damage back onto its attacker.
         damage_enemy(attacker_enemy_idx, applied * 0.15f, 1, false);
     }
@@ -5928,7 +5954,7 @@ void GameWorld::cancel_fishing(bool with_toast) {
 void GameWorld::try_reel_fish() {
     if (m_fishing_phase != FishingPhase::Biting) return;
     const Item fish = LootSystem::make_caught_fish(m_fishing_zone_level);
-    if (m_audio) m_audio->play_fishing_catch();
+    if (m_audio) { m_audio->play_fishing_reel(); m_audio->play_fishing_catch(); }
     spawn_pulse_ring(m_fishing_bobber_pos, color_f(0.45f, 0.94f, 1.0f, 0.85f), 2.8f);
 
     if (add_item_to_inventory(fish)) {
