@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstring>
 #include <cwchar>
+#include <fstream>
+#include <iomanip>
 #include <string>
 
 #ifdef _WIN32
@@ -24,6 +26,20 @@ namespace {
 constexpr int AUDIO_SAMPLE_RATE = 22050;
 constexpr int AUDIO_BUF_FRAMES = 1024;
 constexpr int AUDIO_NUM_BUFS = 4;
+
+std::wstring utf8_to_wide(const std::string& value) {
+#ifdef _WIN32
+    if (value.empty()) return {};
+    const int count = MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, nullptr, 0);
+    if (count <= 1) return std::wstring(value.begin(), value.end());
+    std::wstring out(static_cast<size_t>(count), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, out.data(), count);
+    if (!out.empty() && out.back() == L'\0') out.pop_back();
+    return out;
+#else
+    return std::wstring(value.begin(), value.end());
+#endif
+}
 
 float sample_wave(SfxWave w, float p) {
     const float fp = p - std::floor(p);
@@ -60,6 +76,13 @@ AudioSystem::~AudioSystem() {
 
 void AudioSystem::init() {
     if (m_platform) return;
+    {
+        std::ifstream in("custom_sounds.ini");
+        std::string key, path;
+        while (in >> std::quoted(key) >> std::quoted(path)) {
+            if (!key.empty() && !path.empty()) m_custom_sounds[key] = path;
+        }
+    }
     m_platform = new PlatformState();
 #ifdef _WIN32
     WAVEFORMATEX wfx{};
@@ -92,7 +115,15 @@ void AudioSystem::shutdown() {
 #ifdef _WIN32
     mciSendStringW(L"stop necro_user_music", nullptr, 0, nullptr);
     mciSendStringW(L"close necro_user_music", nullptr, 0, nullptr);
+    for (const auto& entry : m_custom_sound_aliases) {
+        const std::wstring alias(entry.second.begin(), entry.second.end());
+        const std::wstring stop = L"stop " + alias;
+        const std::wstring close = L"close " + alias;
+        mciSendStringW(stop.c_str(), nullptr, 0, nullptr);
+        mciSendStringW(close.c_str(), nullptr, 0, nullptr);
+    }
 #endif
+    m_custom_sound_aliases.clear();
     if (!m_platform) return;
 #ifdef _WIN32
     if (m_platform->h_wave) {
@@ -123,6 +154,55 @@ void AudioSystem::update(float delta) {
             waveOutWrite(m_platform->h_wave, &hdr, sizeof(WAVEHDR));
         }
     }
+#endif
+}
+
+void AudioSystem::set_custom_sound(const std::string& event_id, const std::string& path) {
+    if (event_id.empty()) return;
+#ifdef _WIN32
+    const auto alias_it = m_custom_sound_aliases.find(event_id);
+    if (alias_it != m_custom_sound_aliases.end()) {
+        const std::wstring alias(alias_it->second.begin(), alias_it->second.end());
+        const std::wstring stop = L"stop " + alias;
+        const std::wstring close = L"close " + alias;
+        mciSendStringW(stop.c_str(), nullptr, 0, nullptr);
+        mciSendStringW(close.c_str(), nullptr, 0, nullptr);
+        m_custom_sound_aliases.erase(alias_it);
+    }
+#endif
+    if (path.empty()) m_custom_sounds.erase(event_id);
+    else m_custom_sounds[event_id] = path;
+    std::ofstream out("custom_sounds.ini", std::ios::trunc);
+    for (const auto& entry : m_custom_sounds)
+        out << std::quoted(entry.first) << ' ' << std::quoted(entry.second) << '\n';
+}
+
+std::string AudioSystem::get_custom_sound_path(const std::string& event_id) const {
+    const auto it = m_custom_sounds.find(event_id);
+    return (it == m_custom_sounds.end()) ? std::string() : it->second;
+}
+
+bool AudioSystem::play_custom_sound(const std::string& event_id) {
+    const auto it = m_custom_sounds.find(event_id);
+    if (it == m_custom_sounds.end() || it->second.empty() || m_muted.load()) return false;
+#ifdef _WIN32
+    std::string alias_name;
+    auto alias_it = m_custom_sound_aliases.find(event_id);
+    if (alias_it == m_custom_sound_aliases.end()) {
+        alias_name = "necro_custom_" + std::to_string(m_next_custom_sound_alias++);
+        const std::wstring alias(alias_name.begin(), alias_name.end());
+        const std::wstring path = utf8_to_wide(it->second);
+        const std::wstring open = L"open \"" + path + L"\" type waveaudio alias " + alias;
+        if (mciSendStringW(open.c_str(), nullptr, 0, nullptr) != 0) return false;
+        m_custom_sound_aliases[event_id] = alias_name;
+    } else {
+        alias_name = alias_it->second;
+    }
+    const std::wstring alias(alias_name.begin(), alias_name.end());
+    const std::wstring play = L"play " + alias + L" from 0";
+    return mciSendStringW(play.c_str(), nullptr, 0, nullptr) == 0;
+#else
+    return false;
 #endif
 }
 
@@ -254,6 +334,7 @@ void AudioSystem::play_cast() {
 }
 
 void AudioSystem::play_skull_cast() {
+    if (play_custom_sound("necromancer.skull_cast")) return;
     SfxVoice air;
     air.f0 = 420.0f;
     air.f1 = 960.0f;
@@ -281,6 +362,7 @@ void AudioSystem::play_skull_cast() {
 }
 
 void AudioSystem::play_skull_impact(bool is_crit) {
+    if (play_custom_sound("necromancer.skull_impact")) return;
     SfxVoice thud;
     thud.f0 = is_crit ? 190.0f : 165.0f;
     thud.f1 = 48.0f;
@@ -321,6 +403,7 @@ void AudioSystem::play_skull_impact(bool is_crit) {
 }
 
 void AudioSystem::play_bone_blast() {
+    if (play_custom_sound("necromancer.bone_blast")) return;
     SfxVoice boom;
     boom.f0 = 165.0f;
     boom.f1 = 38.0f;
@@ -671,6 +754,7 @@ void AudioSystem::play_level_up() {
 }
 
 void AudioSystem::play_fishing_cast() {
+    if (play_custom_sound("fishing.cast")) return;
     SfxVoice swish;
     swish.f0 = 320.0f;
     swish.f1 = 860.0f;
@@ -716,6 +800,7 @@ void AudioSystem::play_water_splash() {
 }
 
 void AudioSystem::play_fishing_bite() {
+    if (play_custom_sound("fishing.bite")) return;
     play_water_splash();
     static constexpr float notes[2] = {880.0f, 1174.66f};
     for (int i = 0; i < 2; ++i) {
@@ -732,7 +817,18 @@ void AudioSystem::play_fishing_bite() {
     }
 }
 
+void AudioSystem::play_fishing_reel() {
+    if (play_custom_sound("fishing.reel")) return;
+    play_tone(280.0f, 640.0f, 0.16f, 0.14f);
+}
+
+void AudioSystem::play_raft_move() {
+    if (play_custom_sound("raft.move")) return;
+    play_water_splash();
+}
+
 void AudioSystem::play_fishing_catch() {
+    if (play_custom_sound("fishing.catch")) return;
     play_water_splash();
     static constexpr float notes[3] = {523.25f, 659.25f, 1046.50f};
     for (int i = 0; i < 3; ++i) {
